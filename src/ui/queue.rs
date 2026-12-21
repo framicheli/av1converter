@@ -56,7 +56,7 @@ pub fn render_queue(f: &mut Frame, app: &mut App) {
     // Title with progress header
     let total_to_encode = app.queue.total_jobs_to_encode;
 
-    let title_text = if app.analysis_receiver.is_some() {
+    let title_text = if app.analysis_active() {
         let analyzed = app
             .queue
             .jobs
@@ -202,7 +202,7 @@ pub fn render_queue(f: &mut Frame, app: &mut App) {
                 .estimated_time_remaining()
                 .map_or_else(|| "--:--".to_string(), format_duration);
 
-            let crf_str = job.crf.map(|c| format!("  CRF: {c}")).unwrap_or_default();
+            let crf_str = job.crf.map_or_default(|c| format!("  CRF: {c}"));
 
             let label = format!(
                 "{progress:.1}%  |  {}: {elapsed_str}  |  {}: {eta_str}{crf_str}",
@@ -321,7 +321,7 @@ pub fn render_queue(f: &mut Frame, app: &mut App) {
         help_spans.push(Span::styled("Enter", Style::default().fg(Color::Yellow)));
         help_spans.push(Span::raw(format!(
             "\u{a0}{}  ",
-            t(lang, Msg::WebConfirmTracks)
+            t(lang, Msg::ConfirmTracks)
         )));
     } else if !app.work_active() {
         help_spans.push(Span::styled("Enter", Style::default().fg(Color::Yellow)));
@@ -329,10 +329,7 @@ pub fn render_queue(f: &mut Frame, app: &mut App) {
     }
     if app.is_track_configurable(app.queue_cursor) {
         help_spans.push(Span::styled("t", Style::default().fg(Color::Yellow)));
-        help_spans.push(Span::raw(format!(
-            "\u{a0}{}  ",
-            t(lang, Msg::WebTracksTitle)
-        )));
+        help_spans.push(Span::raw(format!("\u{a0}{}  ", t(lang, Msg::TracksTitle))));
     }
     help_spans.push(Span::styled("a", Style::default().fg(Color::Yellow)));
     help_spans.push(Span::raw(format!("\u{a0}{}  ", t(lang, Msg::AddToQueue))));
@@ -340,14 +337,14 @@ pub fn render_queue(f: &mut Frame, app: &mut App) {
         help_spans.push(Span::styled("C", Style::default().fg(Color::Yellow)));
         help_spans.push(Span::raw(format!(
             "\u{a0}{}  ",
-            t(lang, Msg::WebClearFinished)
+            t(lang, Msg::ClearFinished)
         )));
     }
     if app.can_remove_job(app.queue_cursor) {
         help_spans.push(Span::styled("x", Style::default().fg(Color::Yellow)));
         help_spans.push(Span::raw(format!(
             "\u{a0}{}  ",
-            t(lang, Msg::WebRemoveFromQueue)
+            t(lang, Msg::RemoveFromQueue)
         )));
     }
     if app.queue.can_move_ready_up(app.queue_cursor) {
@@ -364,7 +361,7 @@ pub fn render_queue(f: &mut Frame, app: &mut App) {
         help_spans.push(Span::styled("Esc", Style::default().fg(Color::Yellow)));
         let cancel_action = if app.disc_operation_active() {
             Msg::CancelDiscTitle
-        } else if app.analysis_receiver.is_some() {
+        } else if app.analysis_active() {
             Msg::CancelAnalysisTitle
         } else {
             Msg::CancelEncodingTitle
@@ -374,14 +371,14 @@ pub fn render_queue(f: &mut Frame, app: &mut App) {
         help_spans.push(Span::styled("Esc", Style::default().fg(Color::Yellow)));
         help_spans.push(Span::raw(format!("\u{a0}{}  ", t(lang, Msg::Back))));
     }
-    if app.analysis_receiver.is_some() && app.disc_operation_active() {
+    if app.analysis_active() && app.disc_operation_active() {
         help_spans.push(Span::styled("A", Style::default().fg(Color::Yellow)));
         help_spans.push(Span::raw(format!(
             "\u{a0}{}  ",
             t(lang, Msg::CancelAnalysisTitle)
         )));
     }
-    if app.encoding_active && (app.disc_operation_active() || app.analysis_receiver.is_some()) {
+    if app.encoding_active && (app.disc_operation_active() || app.analysis_active()) {
         help_spans.push(Span::styled("E", Style::default().fg(Color::Yellow)));
         help_spans.push(Span::raw(format!(
             "\u{a0}{}  ",
@@ -432,7 +429,7 @@ fn create_queue_item(
     };
     let prefix = if is_cursor { "> " } else { "  " };
 
-    let crf_str = crf.map(|c| format!(" [CRF:{c}]")).unwrap_or_default();
+    let crf_str = crf.map_or_default(|c| format!(" [CRF:{c}]"));
 
     match status {
         JobStatus::Pending => ListItem::new(format!("{prefix}○ {name}"))

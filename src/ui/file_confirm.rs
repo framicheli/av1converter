@@ -53,8 +53,7 @@ pub fn render_file_confirm(f: &mut Frame, app: &mut App) {
         .map(|(i, job)| {
             let size_str = job
                 .source_size
-                .map(|s| format!("  [{}]", format_file_size(s)))
-                .unwrap_or_default();
+                .map_or_default(|s| format!("  [{}]", format_file_size(s)));
 
             let is_highlighted = i == app.file_confirm_scroll;
             let style = if is_highlighted {

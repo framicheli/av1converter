@@ -397,18 +397,16 @@ impl Default for OutputConfig {
     }
 }
 
-/// Daemon / web UI configuration
+/// Daemon configuration
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DaemonConfig {
-    /// Whether `--start` is allowed to start the daemon
-    pub enabled: bool,
-    /// Bind address for the web server. Defaults to loopback; reaching the
-    /// network is opt-in.
+    /// Bind address for the daemon's HTTP server. Defaults to loopback;
+    /// reaching the network is opt-in.
     pub bind_address: String,
-    /// TCP port for the web server
+    /// TCP port for the daemon's HTTP server
     pub port: u16,
-    /// Directory the web file browser is confined to. Empty means the whole
+    /// Directory the file browser is confined to. Empty means the whole
     /// filesystem.
     #[serde(default)]
     pub browse_root: String,
@@ -420,8 +418,8 @@ pub struct DaemonConfig {
     /// daemon refuses a public bind address.
     #[serde(default)]
     pub allow_insecure_lan: bool,
-    /// Treats every web request as remote, which makes the `[daemon]` and
-    /// `[disc]` settings and autostart read-only in every browser.
+    /// Treats every request as remote, which makes the `[daemon]` and
+    /// `[disc]` settings and autostart read-only in every remote client.
     #[serde(default)]
     pub behind_proxy: bool,
 }
@@ -432,41 +430,6 @@ impl DaemonConfig {
             |_| format!("{}:{}", self.bind_address, self.port),
             |ip| std::net::SocketAddr::new(ip, self.port).to_string(),
         )
-    }
-
-    /// The URL to open the web UI with, carrying the access token when one is
-    /// set, which authorises the browser that follows the link.
-    ///
-    /// A wildcard bind is shown as loopback: `http://0.0.0.0:8399/` is an
-    /// address to listen on, not one a browser can open.
-    pub fn url(&self) -> String {
-        let host = match self.bind_address.parse::<std::net::IpAddr>() {
-            Ok(ip) if ip.is_unspecified() && ip.is_ipv4() => "127.0.0.1".to_string(),
-            Ok(ip) if ip.is_unspecified() => "[::1]".to_string(),
-            Ok(ip) => std::net::SocketAddr::new(ip, self.port)
-                .to_string()
-                .rsplit_once(':')
-                .map_or_else(|| self.bind_address.clone(), |(host, _)| host.to_string()),
-            Err(_) => self.bind_address.clone(),
-        };
-        let authority = format!("{host}:{}", self.port);
-        if self.auth_token.is_empty() {
-            format!("http://{authority}/")
-        } else {
-            let token = self
-                .auth_token
-                .bytes()
-                .fold(String::new(), |mut out, byte| {
-                    use std::fmt::Write;
-                    if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
-                        out.push(char::from(byte));
-                    } else {
-                        let _ = write!(out, "%{byte:02X}");
-                    }
-                    out
-                });
-            format!("http://{authority}/#token={token}")
-        }
     }
 
     /// A fresh 128-bit access token, hex encoded.
@@ -491,7 +454,6 @@ impl DaemonConfig {
 impl Default for DaemonConfig {
     fn default() -> Self {
         Self {
-            enabled: false,
             bind_address: "127.0.0.1".to_string(),
             port: 8399,
             browse_root: String::new(),

@@ -42,11 +42,7 @@ fn render_single_file_finish(f: &mut Frame, app: &App) {
         }
         _ => (Msg::ConversionComplete, Color::Green),
     };
-    let elapsed_str = app
-        .queue
-        .elapsed_time()
-        .map(format_duration)
-        .unwrap_or_default();
+    let elapsed_str = app.queue.elapsed_time().map_or_default(format_duration);
 
     let mut lines = vec![
         Line::from(vec![Span::styled(
@@ -252,7 +248,7 @@ fn render_single_file_finish(f: &mut Frame, app: &App) {
     if let Some(picture) = job.picture.and_then(|picture| picture.summary(lang)) {
         lines.push(Line::from(vec![
             Span::styled(
-                format!("{}: ", t(lang, Msg::WebGroupVideo)),
+                format!("{}: ", t(lang, Msg::GroupVideo)),
                 Style::default().fg(Color::DarkGray),
             ),
             Span::raw(picture),
@@ -317,11 +313,7 @@ fn render_multi_file_finish(f: &mut Frame, app: &mut App) {
 
     // Summary with space saved
     let (total_saved, saved_str) = app.queue.total_space_saved();
-    let elapsed_str = app
-        .queue
-        .elapsed_time()
-        .map(format_duration)
-        .unwrap_or_default();
+    let elapsed_str = app.queue.elapsed_time().map_or_default(format_duration);
     let (heading, heading_color) = if app.queue.error_count > 0 {
         (Msg::Errors, Color::Red)
     } else if app.queue.skipped_count > 0

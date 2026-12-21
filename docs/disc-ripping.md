@@ -1,6 +1,6 @@
 # Disc ripping
 
-Titles can be imported straight from a DVD or Blu-ray: pick **Rip DVD / Blu-ray** on the home menu, or **+ Disc** in the web UI. Selected titles are extracted one at a time to a staging directory, then analyzed, track-configured and encoded exactly like a file you opened yourself. Ripping and encoding overlap (the next title reads from the disc while the previous one encodes), so peak disk use stays at one rip plus one encode.
+Titles can be imported straight from a DVD or Blu-ray: pick **Rip DVD / Blu-ray** on the home menu. Selected titles are extracted one at a time to a staging directory, then analyzed, track-configured and encoded exactly like a file you opened yourself. Ripping and encoding overlap (the next title reads from the disc while the previous one encodes), so peak disk use stays at one rip plus one encode.
 
 Besides a physical drive, a disc folder (`VIDEO_TS` / `BDMV`) or an `.iso` image can be opened. Titles shorter than 60 seconds are hidden, and output is named `<disc label>_t<NN>` plus the configured suffix.
 
@@ -23,7 +23,7 @@ DVD decryption is free permanently. Blu-ray needs a purchased MakeMKV licence or
 - An existing output directory must be configured before a rip can start. A disc job cannot write next to its source (the staging directory), so disc jobs write there even when `same_directory` is on.
 - Set `staging_directory` to a scratch drive: a Blu-ray title needs 100 GB or more.
 - The staging file is deleted once its encode succeeds. It is kept when the encode fails, scores under the VMAF threshold, or its VMAF check cannot run. With `vmaf_enabled = false` nothing judges the output, so a finished encode deletes the rip: leave verification on for a disc you cannot rip again.
-- Staging directories left behind by an interrupted rip are removed when the TUI or the daemon starts and whenever a disc run ends. Only the folders AV1Converter created for a rip are removed; anything else in the staging directory is left alone.
+- Closing the TUI leaves active rips and queued titles with the daemon. The daemon checks for abandoned staging directories on startup and after each disc run. Only the folders AV1Converter created for a rip are removed; anything else in the staging directory is left alone.
 
 ## Cropping and deinterlacing
 

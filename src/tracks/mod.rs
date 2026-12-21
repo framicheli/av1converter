@@ -263,11 +263,7 @@ pub struct AudioTrack {
 impl AudioTrack {
     pub fn display_name(&self) -> String {
         let lang = self.language.as_deref().unwrap_or("Unknown");
-        let title = self
-            .title
-            .as_ref()
-            .map(|t| format!(" - {t}"))
-            .unwrap_or_default();
+        let title = self.title.as_ref().map_or_default(|t| format!(" - {t}"));
         let channels_str = match self.channels {
             Some(1) => "Mono",
             Some(2) => "Stereo",
@@ -331,11 +327,7 @@ pub struct SubtitleTrack {
 impl SubtitleTrack {
     pub fn display_name(&self) -> String {
         let lang = self.language.as_deref().unwrap_or("Unknown");
-        let title = self
-            .title
-            .as_ref()
-            .map(|t| format!(" - {t}"))
-            .unwrap_or_default();
+        let title = self.title.as_ref().map_or_default(|t| format!(" - {t}"));
         let forced_str = if self.forced { " [Forced]" } else { "" };
         format!(
             "{}: {} ({}){}{}",

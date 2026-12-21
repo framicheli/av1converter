@@ -326,7 +326,7 @@ pub(crate) fn systemd_unit(exe: &Path, env: &[(&str, String)]) -> String {
     let exe = systemd_quote(&exe.to_string_lossy());
     let mut unit = format!(
         "[Unit]\n\
-         Description=AV1Converter web UI daemon\n\
+         Description=AV1Converter daemon\n\
          \n\
          [Service]\n\
          ExecStart={exe} --start-foreground\n\

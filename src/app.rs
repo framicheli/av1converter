@@ -1,21 +1,13 @@
-use crate::analyzer::{self, AnalysisResult, DvMode, HdrType, is_av1_codec};
+use crate::analyzer::{DvMode, HdrType};
 use crate::config::{AppConfig, Encoder};
 use crate::daemon::client::{ClientError, ClientEvent, ClientRequest, RequestKind};
-use crate::disc::worker::DiscEvent;
-use crate::disc::{DiscDrive, DiscError, DiscSource, DiscTitle};
-use crate::error::AppError;
-use crate::queue::{
-    EncodingJob, JobStatus, QueueState, WorkerJob, WorkerMessage, auto_select_tracks,
-    is_video_file, make_output_paths_unique, run_worker,
-};
+use crate::disc::{DiscDrive, DiscSource, DiscTitle};
+use crate::queue::{EncodingJob, JobStatus, QueueState, is_video_file};
 use crate::utils::DependencyStatus;
 use ratatui::widgets::ListState;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
-use std::thread;
 use std::time::Instant;
 use tracing::{info, warn};
 
@@ -31,6 +23,7 @@ pub enum Screen {
     Queue,
     Finish,
     Configuration,
+    Dependencies,
 }
 
 /// Current disc discovery, scan, or rip UI state.
@@ -101,7 +94,6 @@ pub enum ConfirmAction {
     CancelEncoding,
     CancelDisc,
     ExitApp,
-    AbandonTrackConfig,
     DiscardConfigChanges,
     CancelAnalysis,
     NewConversion,
@@ -121,7 +113,6 @@ impl ConfirmAction {
                 | Self::CancelEncoding
                 | Self::CancelAnalysis
                 | Self::CancelDisc
-                | Self::AbandonTrackConfig
         )
     }
 }
@@ -132,14 +123,6 @@ pub enum MessageKind {
     Success,
     Warning,
     Error,
-}
-
-/// Where the queue runs and encodes.
-pub enum Backend {
-    /// In this process.
-    Local,
-    /// In the running daemon.
-    Remote(RemoteSession),
 }
 
 /// Connection to the daemon this TUI is attached to.
@@ -262,37 +245,11 @@ pub struct App {
     /// Title ids marked with Space, in the order they were marked.
     pub disc_selected: Vec<u32>,
     pub disc_state: DiscState,
-    pub disc_drive_receiver: Option<Receiver<Result<Vec<DiscDrive>, DiscError>>>,
-    pub disc_receiver: Option<Receiver<DiscEvent>>,
-    pub disc_cancel_flag: Arc<AtomicBool>,
-    /// Queue indices of titles in the current rip, in request order.
-    disc_job_indices: Vec<usize>,
     /// What the current scan or rip is reading from.
     pub disc_source: Option<DiscSource>,
 
     // Encoding
     pub encoding_active: bool,
-    /// Lock file held while this TUI encodes locally.
-    pub tui_lock: Option<crate::daemon::lifecycle::TuiLockGuard>,
-    /// Process id of a running daemon, checked before a local encode starts.
-    pub daemon_running: fn() -> Option<u32>,
-    pub progress_receiver: Option<Receiver<WorkerMessage>>,
-    pub cancel_flag: Arc<AtomicBool>,
-    /// Queue indices assigned to the current encoding worker session.
-    encoding_session_indices: Vec<usize>,
-
-    // Background analysis. Results are keyed by job index: a title that has
-    // just finished ripping joins the same channel while others still probe.
-    pub analysis_receiver: Option<Receiver<(usize, Result<AnalysisResult, AppError>)>>,
-    analysis_sender: Option<mpsc::Sender<(usize, Result<AnalysisResult, AppError>)>>,
-    /// Probes handed out and not yet applied.
-    analysis_outstanding: usize,
-    /// Ask the analysis thread to stop spawning new ffprobe calls
-    pub analysis_cancel_flag: Arc<AtomicBool>,
-
-    // Folder scan state
-    pub folder_scan_receiver: Option<Receiver<Result<Vec<PathBuf>, String>>>,
-    pub folder_scan_cancel_flag: Arc<AtomicBool>,
 
     // Configuration
     pub config: AppConfig,
@@ -323,40 +280,28 @@ pub struct App {
     /// choices read it; the Settings screen edits `config`.
     pub saved_config: AppConfig,
 
+    // Dependencies screen state
+    /// Prerequisite report captured when the screen was opened.
+    pub deps_report: Vec<crate::utils::DependencyReport>,
+    pub deps_selected: usize,
+
     // Finish screen
     pub finish_cursor: usize,
     pub finish_list_state: ListState,
 
-    pub backend: Backend,
-}
-
-impl Default for App {
-    fn default() -> Self {
-        Self::new()
-    }
+    pub session: RemoteSession,
 }
 
 impl App {
-    pub fn new() -> Self {
-        let (config, load_error) = AppConfig::load_reporting();
-        Self::with_config(config, load_error)
-    }
-
     /// An app attached to the daemon, showing its first snapshot; sends `SettingsAccess`.
     pub fn attached(
         config: AppConfig,
         session: RemoteSession,
         first: &crate::daemon::client::RemoteSnapshot,
     ) -> Self {
-        let mut app = Self::with_config(config, None);
         let (queue, ids) = first.queue_state();
-        app.queue = queue;
-        app.encoding_active = first.encoding_active;
-        if first.encoding_active {
-            app.current_screen = Screen::Queue;
-        }
         let _ = session.requests.send(ClientRequest::SettingsAccess);
-        app.backend = Backend::Remote(RemoteSession {
+        let session = RemoteSession {
             ids,
             last_taken_ms: first.taken_ms,
             instance: first.instance,
@@ -364,53 +309,39 @@ impl App {
             was_encoding: first.encoding_active,
             disc_active: first.disc.active,
             ..session
-        });
-        let analyzing = app.analysis_active();
-        if let Some(remote) = app.remote_mut() {
-            remote.was_analyzing = analyzing;
+        };
+        let mut app = Self::with_config(config, session);
+        app.queue = queue;
+        app.encoding_active = first.encoding_active;
+        app.mirror_disc(&first.disc);
+        if first.encoding_active {
+            app.current_screen = Screen::Queue;
+        }
+        app.session.was_analyzing = app.analysis_active();
+        if let Some(kept) = &first.unreadable_queue {
+            let msg = crate::i18n::t(app.config.language, crate::i18n::Msg::QueueUnreadable)
+                .replace("{path}", kept);
+            app.set_message(&msg);
         }
         app
     }
 
-    fn remote_mut(&mut self) -> Option<&mut RemoteSession> {
-        match &mut self.backend {
-            Backend::Remote(remote) => Some(remote),
-            Backend::Local => None,
-        }
+    pub fn send_to_daemon(&self, request: ClientRequest) {
+        let _ = self.session.requests.send(request);
     }
 
-    /// Sends `request` to the attached daemon; returns whether this app is attached.
-    pub fn send_to_daemon(&self, request: ClientRequest) -> bool {
-        let Backend::Remote(remote) = &self.backend else {
-            return false;
-        };
-        let _ = remote.requests.send(request);
-        true
-    }
-
-    /// The daemon id of the job at `index`.
     fn daemon_id(&self, index: usize) -> Option<u64> {
-        match &self.backend {
-            Backend::Remote(remote) => remote.ids.get(index).copied(),
-            Backend::Local => None,
-        }
+        self.session.ids.get(index).copied()
     }
 
-    /// Whether the attached daemon treats this TUI as a remote client.
     pub fn host_settings_read_only(&self) -> bool {
-        matches!(&self.backend, Backend::Remote(remote) if remote.host_settings_read_only)
+        self.session.host_settings_read_only
     }
 
-    pub fn is_attached(&self) -> bool {
-        matches!(self.backend, Backend::Remote(_))
-    }
-
-    /// Asks to quit: an attached app with work running in the daemon and no
-    /// unsaved settings quits at once, any other app opens the exit
-    /// confirmation.
+    /// Leaving a busy daemon does not cancel its work.
     pub fn request_exit(&mut self) {
         let unsaved = self.current_screen == Screen::Configuration && self.config_is_dirty();
-        if self.is_attached() && self.work_active() && !unsaved {
+        if self.work_active() && !unsaved {
             self.should_quit = true;
         } else {
             self.confirm_dialog = Some((ConfirmAction::ExitApp, false));
@@ -426,9 +357,7 @@ impl App {
     /// The status line shown while the attached daemon is blocked.
     fn blocked_status(&self) -> Option<String> {
         use crate::i18n::{Msg, t};
-        let Backend::Remote(remote) = &self.backend else {
-            return None;
-        };
+        let remote = &self.session;
         let lang = self.config.language;
         if let Some(version) = &remote.version_mismatch {
             Some(
@@ -447,9 +376,7 @@ impl App {
 
     /// Applies every pending event from the attached daemon without blocking.
     pub fn process_client_events(&mut self) {
-        let Backend::Remote(remote) = &self.backend else {
-            return;
-        };
+        let remote = &self.session;
         let events: Vec<ClientEvent> = remote.events.try_iter().collect();
         let before = self.blocked_status();
         for event in events {
@@ -457,17 +384,17 @@ impl App {
                 ClientEvent::Snapshot(snapshot) => self.apply_snapshot(&snapshot),
                 ClientEvent::Unreachable(reason) => {
                     warn!("Daemon unreachable: {reason}");
-                    self.set_reachable(false);
-                    self.set_token_rejected(false);
+                    self.session.reachable = false;
+                    self.session.token_rejected = false;
                 }
                 ClientEvent::TokenRejected => {
                     warn!("Daemon rejected the access token");
-                    self.set_reachable(true);
-                    self.set_token_rejected(true);
+                    self.session.reachable = true;
+                    self.session.token_rejected = true;
                 }
                 ClientEvent::Reachable => {
-                    self.set_reachable(true);
-                    self.set_token_rejected(false);
+                    self.session.reachable = true;
+                    self.session.token_rejected = false;
                     self.send_to_daemon(ClientRequest::SettingsAccess);
                 }
                 ClientEvent::Reply { request, result } => self.apply_reply(request, result),
@@ -490,18 +417,15 @@ impl App {
 
     /// Applies the daemon's answer to a request this app sent.
     fn apply_reply(&mut self, request: RequestKind, result: Result<Value, ClientError>) {
-        if request == RequestKind::AddPreview
-            && let Some(remote) = self.remote_mut()
-            && remote.cancelled_previews > 0
-        {
-            remote.cancelled_previews -= 1;
+        if request == RequestKind::AddPreview && self.session.cancelled_previews > 0 {
+            self.session.cancelled_previews -= 1;
             return;
         }
         let value = match result {
             Ok(value) => value,
             Err(error) => {
                 match &error {
-                    ClientError::Http { status: 401, .. } => self.set_token_rejected(true),
+                    ClientError::Http { status: 401, .. } => self.session.token_rejected = true,
                     ClientError::Http { error, .. } => self.set_timed_error(error, 5),
                     ClientError::Unreachable(_) | ClientError::BadResponse(_) => {
                         let message = crate::i18n::t(
@@ -522,7 +446,7 @@ impl App {
             RequestKind::AddPreview => self.accept_previewed_files(&value),
             RequestKind::ClearFinished => {
                 let removed = value["removed"].as_u64().unwrap_or(0);
-                let message = crate::i18n::t(lang, crate::i18n::Msg::WebRemovedFinished)
+                let message = crate::i18n::t(lang, crate::i18n::Msg::RemovedFinished)
                     .replace("{n}", &removed.to_string());
                 self.set_timed_success(&message, 3);
             }
@@ -542,16 +466,10 @@ impl App {
             RequestKind::SettingsSet => self.load_daemon_settings(value, true),
             RequestKind::SettingsAccess => {
                 let local = value["local"].as_bool().unwrap_or(false);
-                if let Some(remote) = self.remote_mut() {
-                    remote.host_settings_read_only = !local;
-                }
+                self.session.host_settings_read_only = !local;
             }
             RequestKind::ServiceSet => {
                 let installed = value["enabled"].as_bool().unwrap_or(false);
-                if let Some(enabled) = value["daemon_enabled"].as_bool() {
-                    self.config.daemon.enabled = enabled;
-                    self.saved_config.daemon.enabled = enabled;
-                }
                 let msg = if installed {
                     crate::i18n::Msg::DaemonServiceInstalled
                 } else {
@@ -561,10 +479,7 @@ impl App {
             }
             RequestKind::Add | RequestKind::AddFolder => {
                 if value["added"].as_u64() == Some(0) {
-                    self.set_timed_message(
-                        crate::i18n::t(lang, crate::i18n::Msg::WebNothingAdded),
-                        4,
-                    );
+                    self.set_timed_message(crate::i18n::t(lang, crate::i18n::Msg::NothingAdded), 4);
                 }
             }
             RequestKind::Remove
@@ -586,14 +501,10 @@ impl App {
                 self.refresh_dir_entries();
             }
             RequestKind::AddPreview => {
-                if let Some(remote) = self.remote_mut() {
-                    remote.pending_folder = None;
-                }
+                self.session.pending_folder = None;
             }
             RequestKind::SetTracks => {
-                if let Some(remote) = self.remote_mut() {
-                    remote.tracks_in_flight = None;
-                }
+                self.session.tracks_in_flight = None;
                 if self.current_screen == Screen::TrackConfig {
                     self.navigate_to_queue();
                 }
@@ -640,12 +551,8 @@ impl App {
 
     /// Shows the files a folder preview found, when the explorer still waits for them.
     fn accept_previewed_files(&mut self, preview: &Value) {
-        let waiting =
-            matches!(&self.backend, Backend::Remote(remote) if remote.pending_folder.is_some());
-        if !waiting || self.current_screen != Screen::FileExplorer {
-            if let Some(remote) = self.remote_mut() {
-                remote.pending_folder = None;
-            }
+        if self.session.pending_folder.is_none() || self.current_screen != Screen::FileExplorer {
+            self.session.pending_folder = None;
             return;
         }
         let paths = preview["files"]
@@ -661,9 +568,7 @@ impl App {
     /// Marks the confirmed job Ready and, when it is still the one on Track
     /// Config, moves on.
     fn tracks_applied(&mut self, applied: &Value) {
-        let Some(remote) = self.remote_mut() else {
-            return;
-        };
+        let remote = &mut self.session;
         let Some((id, apply_to_remaining)) = remote.tracks_in_flight.take() else {
             return;
         };
@@ -678,7 +583,7 @@ impl App {
         }
         if apply_to_remaining {
             let count = applied["applied"].as_u64().unwrap_or(1);
-            let message = crate::i18n::t(self.config.language, crate::i18n::Msg::WebTracksApplied)
+            let message = crate::i18n::t(self.config.language, crate::i18n::Msg::TracksApplied)
                 .replace("{n}", &count.to_string());
             self.detail_scroll = 0;
             self.navigate_to_queue();
@@ -713,32 +618,21 @@ impl App {
         }
     }
 
-    fn set_reachable(&mut self, reachable: bool) {
-        if let Backend::Remote(remote) = &mut self.backend {
-            remote.reachable = reachable;
-        }
-    }
-
-    fn set_token_rejected(&mut self, rejected: bool) {
-        if let Backend::Remote(remote) = &mut self.backend {
-            remote.token_rejected = rejected;
-        }
-    }
-
     /// Mirrors a daemon snapshot newer than the last one applied, keeping the
     /// job open on Track Config and the jobs pending on File Confirm.
     fn apply_snapshot(&mut self, snapshot: &crate::daemon::client::RemoteSnapshot) {
-        let Backend::Remote(remote) = &mut self.backend else {
-            return;
-        };
+        let remote = &mut self.session;
         let restarted = remote.follow_instance(snapshot);
         let stale = remote.version_mismatch.is_some() || snapshot.taken_ms < remote.last_taken_ms;
         if restarted {
             self.leave_previous_run();
+            if let Some(kept) = &snapshot.unreadable_queue {
+                let msg = crate::i18n::t(self.config.language, crate::i18n::Msg::QueueUnreadable)
+                    .replace("{path}", kept);
+                self.set_message(&msg);
+            }
         }
-        let Backend::Remote(remote) = &mut self.backend else {
-            return;
-        };
+        let remote = &mut self.session;
         if stale {
             return;
         }
@@ -798,9 +692,7 @@ impl App {
             self.navigate_to_finish();
         }
         let analyzing = self.analysis_active();
-        let was_analyzing = self
-            .remote_mut()
-            .is_some_and(|remote| std::mem::replace(&mut remote.was_analyzing, analyzing));
+        let was_analyzing = std::mem::replace(&mut self.session.was_analyzing, analyzing);
         if was_analyzing
             && !restarted
             && !analyzing
@@ -858,7 +750,7 @@ impl App {
     }
 
     #[allow(clippy::too_many_lines)]
-    fn with_config(config: AppConfig, load_error: Option<String>) -> Self {
+    fn with_config(config: AppConfig, session: RemoteSession) -> Self {
         let current_dir = std::env::current_dir().unwrap_or_else(|_| {
             std::env::var_os("HOME")
                 .or_else(|| std::env::var_os("USERPROFILE"))
@@ -898,17 +790,9 @@ impl App {
 
         info!("Using encoder: {}", config.encoder);
 
-        let encoder_warning_expires = load_error.is_none() && !encoder_deps;
-        let (message, message_kind) = if let Some(error) = load_error {
-            (
-                Some(format!(
-                    "{} ({})",
-                    crate::i18n::t(config.language, crate::i18n::Msg::ConfigLoadFailed),
-                    error.lines().next().unwrap_or_default()
-                )),
-                MessageKind::Warning,
-            )
-        } else if !encoder_deps {
+        let (message, message_kind) = if encoder_deps {
+            (None, MessageKind::Info)
+        } else {
             (
                 Some(
                     crate::i18n::t(config.language, crate::i18n::Msg::EncoderUnavailable)
@@ -916,8 +800,6 @@ impl App {
                 ),
                 MessageKind::Warning,
             )
-        } else {
-            (None, MessageKind::Info)
         };
 
         Self {
@@ -949,34 +831,15 @@ impl App {
             disc_list_state,
             disc_selected: Vec::new(),
             disc_state: DiscState::Ready,
-            disc_drive_receiver: None,
-            disc_receiver: None,
-            disc_cancel_flag: Arc::new(AtomicBool::new(false)),
-            disc_job_indices: Vec::new(),
             disc_source: None,
             encoding_active: false,
-            tui_lock: None,
-            daemon_running: if cfg!(test) {
-                || None
-            } else {
-                crate::daemon::lifecycle::running_pid
-            },
-            progress_receiver: None,
-            cancel_flag: Arc::new(AtomicBool::new(false)),
-            encoding_session_indices: Vec::new(),
-            analysis_receiver: None,
-            analysis_sender: None,
-            analysis_outstanding: 0,
-            analysis_cancel_flag: Arc::new(AtomicBool::new(false)),
-            folder_scan_receiver: None,
-            folder_scan_cancel_flag: Arc::new(AtomicBool::new(false)),
             deps,
             vmaf_deps,
             opus_deps,
             encoder_deps,
             message,
             message_kind,
-            message_expiry: encoder_warning_expires
+            message_expiry: (!encoder_deps)
                 .then(|| Instant::now() + std::time::Duration::from_secs(8)),
             confirm_dialog: None,
             dv_dialog: None,
@@ -985,10 +848,12 @@ impl App {
             config_edit_buffer: None,
             config_edit_cursor: 0,
             saved_config: config.clone(),
+            deps_report: Vec::new(),
+            deps_selected: 0,
             config,
             finish_cursor: 0,
             finish_list_state,
-            backend: Backend::Local,
+            session,
         }
     }
 
@@ -1187,19 +1052,6 @@ impl App {
         if self.queue.jobs.is_empty() || self.work_active() || !self.queue.all_completed() {
             return;
         }
-        // Update output sizes for all jobs that produced an output file
-        for job in &mut self.queue.jobs {
-            if matches!(
-                job.status,
-                JobStatus::Done
-                    | JobStatus::DoneWithVmaf { .. }
-                    | JobStatus::DoneVmafFailed { .. }
-                    | JobStatus::QualityWarning { .. }
-            ) && let Some(ref output_path) = job.output_path
-            {
-                job.output_size = std::fs::metadata(output_path).ok().map(|m| m.len());
-            }
-        }
         self.dismiss_stale_cancel_confirm();
         self.finish_cursor = 0;
         self.detail_scroll = 0;
@@ -1215,7 +1067,7 @@ impl App {
         let stale = match action {
             ConfirmAction::CancelEncoding => !self.encoding_active,
             ConfirmAction::CancelAnalysis => !self.analysis_active(),
-            ConfirmAction::CancelDisc => !self.disc_run_active(),
+            ConfirmAction::CancelDisc => !self.disc_operation_active(),
             _ => false,
         };
         if stale {
@@ -1230,6 +1082,13 @@ impl App {
         self.current_screen = Screen::Configuration;
     }
 
+    /// Refresh the prerequisite report and open the Dependencies screen.
+    pub fn navigate_to_dependencies(&mut self) {
+        self.deps_report = crate::utils::dependency_report();
+        self.deps_selected = 0;
+        self.current_screen = Screen::Dependencies;
+    }
+
     /// Whether the live config has diverged from the saved one.
     pub fn config_is_dirty(&self) -> bool {
         self.saved_config != self.config
@@ -1241,31 +1100,20 @@ impl App {
     }
 
     pub fn disc_operation_active(&self) -> bool {
-        self.disc_drive_receiver.is_some() || self.disc_run_active()
+        self.session.disc_active
     }
 
-    /// Whether a disc scan or rip runs here, or any disc work in the attached daemon.
-    pub fn disc_run_active(&self) -> bool {
-        self.disc_receiver.is_some()
-            || matches!(&self.backend, Backend::Remote(remote) if remote.disc_active)
-    }
-
-    /// Whether probes run here, or the attached daemon has jobs waiting for them.
+    /// Pending file-confirmation drafts are not in the daemon's queue yet.
     pub fn analysis_active(&self) -> bool {
-        self.analysis_receiver.is_some()
-            || matches!(&self.backend, Backend::Remote(remote) if self
-                .queue
-                .jobs
-                .iter()
-                .take(remote.ids.len())
-                .any(|job| matches!(job.status, JobStatus::Analyzing | JobStatus::Pending)))
+        self.queue
+            .jobs
+            .iter()
+            .take(self.session.ids.len())
+            .any(|job| matches!(job.status, JobStatus::Analyzing | JobStatus::Pending))
     }
 
     pub fn work_active(&self) -> bool {
-        self.encoding_active
-            || self.analysis_active()
-            || self.disc_operation_active()
-            || self.folder_scan_receiver.is_some()
+        self.encoding_active || self.analysis_active() || self.disc_operation_active()
     }
 
     /// Move the queue list cursor up (`forward = false`) or down (`forward =
@@ -1282,16 +1130,8 @@ impl App {
     }
 
     pub fn queue_move_selected_up(&mut self) {
-        if self.is_attached() {
-            if let Some(id) = self.daemon_id(self.queue_cursor) {
-                self.send_to_daemon(ClientRequest::MoveUp(id));
-            }
-            return;
-        }
-        if let Some(index) = self.queue.move_ready_up(self.queue_cursor) {
-            self.queue_cursor = index;
-            self.queue_list_state.select(Some(index));
-            self.detail_scroll = 0;
+        if let Some(id) = self.daemon_id(self.queue_cursor) {
+            self.send_to_daemon(ClientRequest::MoveUp(id));
         }
     }
 
@@ -1310,60 +1150,12 @@ impl App {
 
     // File explorer
 
-    /// Lists `current_dir`; while attached, asks the daemon and keeps the
-    /// current rows until its listing arrives.
+    /// Keep the current rows until the listing arrives.
     pub fn refresh_dir_entries(&mut self) {
-        if self.send_to_daemon(ClientRequest::Browse {
+        self.send_to_daemon(ClientRequest::Browse {
             path: self.current_dir.to_string_lossy().into_owned(),
             show_hidden: true,
-        }) {
-            return;
-        }
-        self.dir_entries.clear();
-
-        // Add parent directory
-        if let Some(parent) = self.current_dir.parent()
-            && parent != self.current_dir
-        {
-            self.dir_entries.push(Entry::parent());
-        }
-
-        // Cached directory rows.
-        if let Ok(entries) = std::fs::read_dir(&self.current_dir) {
-            let mut found: Vec<Entry> = entries
-                .filter_map(Result::ok)
-                .filter_map(|e| {
-                    let path = e.path();
-                    let is_dir = e.file_type().map_or_else(
-                        |_| path.is_dir(),
-                        |file_type| file_type.is_dir() || (file_type.is_symlink() && path.is_dir()),
-                    );
-                    let selectable_disc_image = self.selection_mode == SelectionMode::DiscFolder
-                        && crate::disc::is_iso(&path);
-                    if !is_dir && !is_video_file(&path) && !selectable_disc_image {
-                        return None;
-                    }
-                    let size = if is_dir {
-                        None
-                    } else {
-                        e.metadata().ok().map(|m| m.len())
-                    };
-                    Some(Entry { path, is_dir, size })
-                })
-                .collect();
-
-            // Sort: directories first, then files
-            found.sort_by(|a, b| match (a.is_dir, b.is_dir) {
-                (true, false) => std::cmp::Ordering::Less,
-                (false, true) => std::cmp::Ordering::Greater,
-                _ => a.path.file_name().cmp(&b.path.file_name()),
-            });
-
-            self.dir_entries.extend(found);
-        }
-
-        self.explorer_index = 0;
-        self.explorer_list_state.select(Some(0));
+        });
     }
 
     pub fn explorer_move_up(&mut self) {
@@ -1407,10 +1199,8 @@ impl App {
 
     /// Navigate back from file confirm to the explorer
     pub fn cancel_file_confirm(&mut self) {
-        if let Some(remote) = self.remote_mut() {
-            remote.pending.clear();
-            remote.pending_folder = None;
-        }
+        self.session.pending.clear();
+        self.session.pending_folder = None;
         let batch_start = self.batch_start.min(self.queue.jobs.len());
         if self.selection_mode == SelectionMode::File {
             self.selected_files = self.queue.jobs[batch_start..]
@@ -1499,118 +1289,40 @@ impl App {
                     self.current_dir.clone()
                 };
                 let recursive = self.selection_mode == SelectionMode::FolderRecursive;
-                self.scan_folder(folder, recursive);
+                self.scan_folder(&folder, recursive);
             }
         }
     }
 
-    pub fn scan_folder(&mut self, folder: PathBuf, recursive: bool) {
-        if self.folder_scan_receiver.is_some() {
-            return;
-        }
+    fn scan_folder(&mut self, folder: &Path, recursive: bool) {
         let scanning = crate::i18n::t(self.config.language, crate::i18n::Msg::ScanningFiles);
-        if let Some(remote) = self.remote_mut() {
-            if remote.pending_folder.is_some() {
-                return;
-            }
-            let path = folder.to_string_lossy().into_owned();
-            let mode = if recursive {
-                "folder_recursive"
-            } else {
-                "folder"
-            };
-            remote.pending_folder = Some((path.clone(), mode));
-            let _ = remote
-                .requests
-                .send(ClientRequest::AddPreview { path, mode });
-            self.set_info_message(scanning);
+        let remote = &mut self.session;
+        if remote.pending_folder.is_some() {
             return;
         }
-        self.folder_scan_cancel_flag = Arc::new(AtomicBool::new(false));
-        let cancel = self.folder_scan_cancel_flag.clone();
-        let (tx, rx) = mpsc::channel();
-        self.folder_scan_receiver = Some(rx);
-        self.set_info_message(crate::i18n::t(
-            self.config.language,
-            crate::i18n::Msg::ScanningFiles,
-        ));
-
-        thread::spawn(move || {
-            let result = (|| -> std::io::Result<Vec<PathBuf>> {
-                let mut paths = Vec::new();
-                if recursive {
-                    crate::queue::collect_video_files_cancellable_result(
-                        &folder, &mut paths, &cancel,
-                    )?;
-                } else {
-                    for entry in std::fs::read_dir(&folder)? {
-                        if cancel.load(Ordering::Acquire) {
-                            break;
-                        }
-                        let path = entry?.path();
-                        if is_video_file(&path) {
-                            paths.push(path);
-                        }
-                    }
-                }
-                paths.sort();
-                Ok(paths)
-            })()
-            .map_err(|error| format!("{}: {error}", folder.display()));
-            let _ = tx.send(result);
-        });
-    }
-
-    /// Whether a folder scan, or a daemon folder preview, is running.
-    pub fn folder_scan_active(&self) -> bool {
-        self.folder_scan_receiver.is_some()
-            || matches!(&self.backend, Backend::Remote(remote) if remote.pending_folder.is_some())
-    }
-
-    /// Stops the folder scan; a daemon preview's reply is then ignored.
-    pub fn cancel_folder_scan(&mut self) {
-        if let Some(remote) = self.remote_mut() {
-            if remote.pending_folder.take().is_some() {
-                remote.cancelled_previews += 1;
-            }
-            self.clear_message();
-            return;
-        }
-        self.folder_scan_cancel_flag.store(true, Ordering::Release);
-        self.set_info_message(crate::i18n::t(
-            self.config.language,
-            crate::i18n::Msg::Cancelling,
-        ));
-    }
-
-    pub fn process_folder_scan(&mut self) {
-        let result =
-            self.folder_scan_receiver
-                .as_ref()
-                .and_then(|receiver| match receiver.try_recv() {
-                    Ok(result) => Some(result),
-                    Err(mpsc::TryRecvError::Empty) => None,
-                    Err(mpsc::TryRecvError::Disconnected) => Some(Err(String::new())),
-                });
-        let Some(result) = result else {
-            return;
-        };
-        self.folder_scan_receiver = None;
-
-        if self.folder_scan_cancel_flag.load(Ordering::Acquire) {
-            self.clear_message();
-            return;
-        }
-        let Err(error) = &result else {
-            self.accept_scanned_files(result.unwrap_or_default());
-            return;
-        };
-        let failed = crate::i18n::t(self.config.language, crate::i18n::Msg::FolderScanFailed);
-        if error.is_empty() {
-            self.set_timed_error(failed, 8);
+        let path = folder.to_string_lossy().into_owned();
+        let mode = if recursive {
+            "folder_recursive"
         } else {
-            self.set_timed_error(&format!("{failed}: {error}"), 8);
+            "folder"
+        };
+        remote.pending_folder = Some((path.clone(), mode));
+        let _ = remote
+            .requests
+            .send(ClientRequest::AddPreview { path, mode });
+        self.set_info_message(scanning);
+    }
+
+    pub fn folder_scan_active(&self) -> bool {
+        self.session.pending_folder.is_some()
+    }
+
+    pub fn cancel_folder_scan(&mut self) {
+        let remote = &mut self.session;
+        if remote.pending_folder.take().is_some() {
+            remote.cancelled_previews += 1;
         }
+        self.clear_message();
     }
 
     /// Queue the files a folder scan found: one goes straight to analysis,
@@ -1618,6 +1330,7 @@ impl App {
     fn accept_scanned_files(&mut self, paths: Vec<PathBuf>) {
         self.clear_message();
         if paths.is_empty() {
+            self.session.pending_folder = None;
             let msg = crate::i18n::t(self.config.language, crate::i18n::Msg::NoVideoFiles);
             self.set_message(msg);
         } else if self.append_jobs(paths) {
@@ -1629,273 +1342,35 @@ impl App {
         }
     }
 
-    /// Append `paths` to the queue as a new batch, skipping any already queued
-    /// and not finished. Returns whether anything was added; when nothing was,
-    /// says so in the status line. While attached, the batch is held as
-    /// pending jobs for the daemon.
+    /// Keep unconfirmed jobs separate from the daemon's snapshot.
     fn append_jobs(&mut self, paths: Vec<PathBuf>) -> bool {
-        if self.is_attached() {
-            let jobs: Vec<EncodingJob> = paths.into_iter().map(EncodingJob::new).collect();
-            self.batch_start = self.queue.jobs.len();
-            self.queue.jobs.extend(jobs.iter().cloned());
-            let added = !jobs.is_empty();
-            if let Some(remote) = self.remote_mut() {
-                remote.pending = jobs;
-            }
-            return added;
-        }
-        self.queue.reset_session_if_finished();
-        let resolved = |path: &PathBuf| path.canonicalize().unwrap_or_else(|_| path.clone());
-        let queued: std::collections::HashSet<PathBuf> = self
-            .queue
-            .jobs
-            .iter()
-            .filter(|job| !job.status.is_terminal())
-            .map(|job| resolved(&job.path))
-            .collect();
+        self.session.pending = paths.into_iter().map(EncodingJob::new).collect();
         self.batch_start = self.queue.jobs.len();
-        for path in paths {
-            if !queued.contains(&resolved(&path)) {
-                self.queue.jobs.push(EncodingJob::new(path));
-            }
-        }
-        let added = self.queue.jobs.len() > self.batch_start;
-        if !added {
-            self.set_timed_message(
-                crate::i18n::t(self.config.language, crate::i18n::Msg::WebNothingAdded),
-                4,
-            );
-        }
-        added
+        self.queue.jobs.extend(self.session.pending.iter().cloned());
+        !self.session.pending.is_empty()
     }
 
-    /// Probes the current batch; while attached, sends it to the daemon instead.
     fn analyze_jobs(&mut self) {
-        if let Some(remote) = self.remote_mut() {
-            let pending = std::mem::take(&mut remote.pending);
-            let request = match remote.pending_folder.take() {
-                Some((path, mode)) => ClientRequest::AddFolder { path, mode },
-                None => ClientRequest::Add {
-                    paths: pending
-                        .iter()
-                        .map(|job| job.path.to_string_lossy().into_owned())
-                        .collect(),
-                },
-            };
-            let _ = remote.requests.send(request);
-            self.queue.jobs.truncate(self.batch_start);
-            self.navigate_to_queue();
-            return;
-        }
-        let indices: Vec<usize> = (self.batch_start..self.queue.jobs.len()).collect();
-        self.analyze_indices(&indices);
+        let remote = &mut self.session;
+        let pending = std::mem::take(&mut remote.pending);
+        let request = match remote.pending_folder.take() {
+            Some((path, mode)) => ClientRequest::AddFolder { path, mode },
+            None => ClientRequest::Add {
+                paths: pending
+                    .iter()
+                    .map(|job| job.path.to_string_lossy().into_owned())
+                    .collect(),
+            },
+        };
+        let _ = remote.requests.send(request);
+        self.queue.jobs.truncate(self.batch_start);
         self.navigate_to_queue();
-    }
-
-    /// Probe the jobs at `indices` on a worker thread. Probes already running
-    /// keep going: a title that has just finished ripping joins them without
-    /// waiting for a round to end.
-    fn analyze_indices(&mut self, indices: &[usize]) {
-        let non_utf8 = crate::i18n::t(self.config.language, crate::i18n::Msg::NonUtf8Path);
-        let mut work: Vec<(usize, String)> = Vec::new();
-        for &index in indices {
-            let Some(job) = self.queue.jobs.get_mut(index) else {
-                continue;
-            };
-            // A job that already failed or was skipped has nothing to probe,
-            // and keeps the status it reached.
-            if job.status.is_terminal() {
-                continue;
-            }
-            if let Some(path) = job.path.to_str() {
-                work.push((index, path.to_string()));
-                job.status = JobStatus::Analyzing;
-            } else {
-                job.status = JobStatus::Error {
-                    message: non_utf8.to_string(),
-                };
-                self.queue.error_count += 1;
-            }
-        }
-        if work.is_empty() {
-            return;
-        }
-
-        if self.analysis_receiver.is_none() {
-            let (tx, rx) = mpsc::channel();
-            self.analysis_receiver = Some(rx);
-            self.analysis_sender = Some(tx);
-            self.analysis_cancel_flag = Arc::new(AtomicBool::new(false));
-        }
-        let Some(tx) = self.analysis_sender.clone() else {
-            return;
-        };
-        let cancel_flag = self.analysis_cancel_flag.clone();
-        self.analysis_outstanding += work.len();
-
-        thread::spawn(move || {
-            let paths: Vec<Result<String, AppError>> =
-                work.iter().map(|(_, path)| Ok(path.clone())).collect();
-            // A panic in the batch is turned into one error per probe.
-            let results = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                analyze_batch(&paths, &cancel_flag)
-            }))
-            .unwrap_or_else(|_| {
-                work.iter()
-                    .map(|_| Err(AppError::AnalysisThreadPanicked))
-                    .collect()
-            });
-            for ((index, _), result) in work.into_iter().zip(results) {
-                let _ = tx.send((index, result));
-            }
-        });
-    }
-
-    /// Apply one completed probe to its job.
-    fn apply_analysis_result(&mut self, index: usize, result: Result<AnalysisResult, AppError>) {
-        let output_config = self.saved_config.output.clone();
-        let track_config = self.saved_config.tracks.clone();
-        let audio_config = self.saved_config.audio.clone();
-        let lang = self.config.language;
-        let Some(job) = self.queue.jobs.get_mut(index) else {
-            return;
-        };
-        if !job.status.awaits_analysis() {
-            return;
-        }
-
-        match result {
-            Ok(analysis) => {
-                let is_av1 = is_av1_codec(&analysis.metadata.codec_name);
-                job.source_size = Some(analysis.source_identity.size_bytes());
-                job.source_identity = Some(analysis.source_identity);
-                job.metadata = Some(analysis.metadata);
-                job.audio_tracks = analysis.audio_tracks;
-                job.subtitle_tracks = analysis.subtitle_tracks;
-                job.remux_only = is_av1;
-                auto_select_tracks(job, &track_config, &audio_config);
-                job.generate_output_path(&output_config);
-                if job.temporary && job.output_path.is_none() {
-                    job.status = JobStatus::Error {
-                        message: crate::disc::DiscError::NoDestination.message(lang),
-                    };
-                    self.queue.error_count += 1;
-                    return;
-                }
-                job.status = JobStatus::AwaitingConfig;
-            }
-            Err(AppError::Cancelled) => {
-                job.status = JobStatus::Skipped {
-                    reason: "Cancelled".to_string(),
-                };
-                self.queue.skipped_count += 1;
-                self.queue.cancelled_count += 1;
-            }
-            Err(e) => {
-                job.status = JobStatus::Error {
-                    message: e.message(lang),
-                };
-                self.queue.error_count += 1;
-            }
-        }
-    }
-
-    /// Every probe handed out has come back: settle the queue and move on.
-    fn finish_analysis_round(&mut self) {
-        self.analysis_receiver = None;
-        self.analysis_sender = None;
-        make_output_paths_unique(&mut self.queue.jobs);
-
-        let next_to_configure = self
-            .queue
-            .jobs
-            .iter()
-            .position(|j| matches!(j.status, JobStatus::AwaitingConfig));
-        // A Track Config screen already open keeps its job, its cursors and
-        // any open DV dialog; later probe rounds leave it alone.
-        if self.current_screen != Screen::TrackConfig {
-            self.queue.config_job_index = next_to_configure.unwrap_or(0);
-        }
-
-        // Other screens, and an encode already running, keep the screen; the
-        // jobs wait on the queue for the user to open them.
-        let follow = self.follows_background_work() && !self.encoding_active;
-        if next_to_configure.is_some() {
-            if follow && self.current_screen != Screen::TrackConfig {
-                self.navigate_to_track_config();
-            }
-        } else if follow && self.disc_receiver.is_none() {
-            // A rip still running has more titles to add to this queue.
-            self.navigate_to_finish();
-        }
-        self.dismiss_stale_cancel_confirm();
-    }
-
-    /// Poll the analysis channel; called every frame from the main loop.
-    pub fn process_analysis_messages(&mut self) {
-        let mut results = Vec::new();
-        if let Some(ref rx) = self.analysis_receiver {
-            while let Ok(result) = rx.try_recv() {
-                results.push(result);
-            }
-        } else {
-            return;
-        }
-        if results.is_empty() {
-            return;
-        }
-
-        for (index, result) in results {
-            self.analysis_outstanding = self.analysis_outstanding.saturating_sub(1);
-            self.apply_analysis_result(index, result);
-        }
-        if self.analysis_outstanding == 0 {
-            self.finish_analysis_round();
-        }
-    }
-
-    /// Detach the current analysis round: late probe results are dropped.
-    fn drop_analysis_round(&mut self) {
-        self.analysis_cancel_flag.store(true, Ordering::Release);
-        self.analysis_receiver = None;
-        self.analysis_sender = None;
-        self.analysis_outstanding = 0;
     }
 
     /// Cancel every outstanding probe, keeping analysed jobs and concurrent
     /// work. No-op once the analysis round has ended.
     pub fn cancel_analysis(&mut self) {
-        if self.send_to_daemon(ClientRequest::CancelAnalysis) {
-            return;
-        }
-        if self.analysis_receiver.is_none() {
-            return;
-        }
-        self.drop_analysis_round();
-        for job in &mut self.queue.jobs {
-            if matches!(job.status, JobStatus::Analyzing) {
-                job.status = JobStatus::Skipped {
-                    reason: "Cancelled".to_string(),
-                };
-                self.queue.skipped_count += 1;
-                self.queue.cancelled_count += 1;
-            }
-        }
-        // A batch left with nothing to configure, encode or show, and no
-        // ripped title, goes home.
-        let nothing_left = self.queue.jobs.iter().all(|job| {
-            !job.temporary
-                && matches!(
-                    job.status,
-                    JobStatus::Skipped { .. } | JobStatus::Error { .. }
-                )
-        });
-        if nothing_left && !self.work_active() {
-            self.clear_queue();
-            self.navigate_to_home();
-        } else {
-            self.finish_analysis_round();
-        }
+        self.send_to_daemon(ClientRequest::CancelAnalysis);
     }
 
     // Track configuration
@@ -1920,7 +1395,7 @@ impl App {
             .get(index)
             .is_some_and(|job| match job.status {
                 JobStatus::AwaitingConfig => true,
-                JobStatus::Ready => !self.encoding_session_indices.contains(&index),
+                JobStatus::Ready => !self.encoding_active || index != self.queue.current_job_index,
                 _ => false,
             })
     }
@@ -1929,15 +1404,7 @@ impl App {
         if !self.is_track_configurable(self.queue.config_job_index) {
             return;
         }
-        if self.is_attached() {
-            self.send_track_selection(false);
-            return;
-        }
-        self.queue.jobs[self.queue.config_job_index].status = JobStatus::Ready;
-        if !self.encoding_active {
-            self.start_encoding();
-        }
-        self.advance_track_config();
+        self.send_track_selection(false);
     }
 
     /// Open the next job awaiting its tracks, wrapping around to earlier
@@ -1961,9 +1428,8 @@ impl App {
     fn send_track_selection(&mut self, apply_to_remaining: bool) {
         let index = self.queue.config_job_index;
         let id = self.daemon_id(index);
-        let (Some(id), Some(job), Backend::Remote(remote)) =
-            (id, self.queue.jobs.get(index), &mut self.backend)
-        else {
+        let remote = &mut self.session;
+        let (Some(id), Some(job)) = (id, self.queue.jobs.get(index)) else {
             return;
         };
         if remote.tracks_in_flight.is_some() {
@@ -1990,55 +1456,11 @@ impl App {
         if !self.is_track_configurable(index) {
             return;
         }
-        if self.is_attached() {
-            self.send_track_selection(true);
-            return;
-        }
-        let job = &self.queue.jobs[index];
-        let current_awaiting = matches!(job.status, JobStatus::AwaitingConfig);
-        let (audio_modes, subtitle_selected) = crate::queue::job::track_choices(job);
-        let dv_mode = job.dv_mode;
-        let source_dv_profile = job.metadata.as_ref().and_then(|meta| meta.dv_profile);
-        let applied = crate::queue::job::apply_to_remaining(
-            &mut self.queue.jobs,
-            &audio_modes,
-            &subtitle_selected,
-            dv_mode,
-            source_dv_profile,
-            &self.saved_config.output,
-            self.saved_config.encoder,
-        );
-        make_output_paths_unique(&mut self.queue.jobs);
-        let configured = applied - usize::from(current_awaiting) + 1;
-        self.confirm_track_config();
-        let message = crate::i18n::t(self.config.language, crate::i18n::Msg::WebTracksApplied)
-            .replace("{n}", &configured.to_string());
-        self.set_timed_success(&message, 4);
+        self.send_track_selection(true);
     }
 
-    /// Abandon every job not yet finished, keeping finished ones, and return
-    /// to the queue, or to Home when nothing is left. While attached, the
-    /// jobs stay in the daemon and the queue opens.
     pub fn cancel_track_config(&mut self) {
-        if self.encoding_active || self.disc_operation_active() || self.is_attached() {
-            self.navigate_to_queue();
-            return;
-        }
-        self.drop_analysis_round();
-        let root = crate::disc::staging::staging_root(&self.config);
-        for job in &self.queue.jobs {
-            if job.temporary && !job.status.is_terminal() {
-                crate::disc::staging::discard_staged(&root, &job.path);
-            }
-        }
-        self.queue.jobs.retain(|job| job.status.is_terminal());
-        if self.queue.jobs.is_empty() {
-            self.clear_queue();
-            self.navigate_to_home();
-        } else {
-            self.queue.config_job_index = 0;
-            self.navigate_to_queue();
-        }
+        self.navigate_to_queue();
     }
 
     /// Move to the previous (`forward = false`) or next (`forward = true`)
@@ -2071,182 +1493,8 @@ impl App {
         }
     }
 
-    // Encoding
-
-    #[allow(clippy::too_many_lines)]
-    pub fn start_encoding(&mut self) {
-        if self.is_attached() {
-            return;
-        }
-        if let Some(pid) = (self.daemon_running)() {
-            warn!("Not encoding locally: the daemon runs as PID {pid}");
-            let msg = crate::i18n::t(
-                self.config.language,
-                crate::i18n::Msg::DaemonStartedElsewhere,
-            );
-            self.set_message(msg);
-            return;
-        }
-        info!("Starting encoding process");
-        let follow_active = self.current_screen != Screen::Queue
-            || self.queue_cursor == self.queue.current_job_index;
-
-        let output_config = self.saved_config.output.clone();
-        let audio_config = self.saved_config.audio.clone();
-
-        // Collect jobs to encode
-        let worker_jobs: Vec<WorkerJob> = self
-            .queue
-            .jobs
-            .iter()
-            .enumerate()
-            .filter(|(_, j)| matches!(j.status, JobStatus::Ready))
-            .filter_map(|(i, j)| {
-                let metadata = j.metadata.clone()?;
-                let source_identity = j.source_identity.clone()?;
-                // A ripped file has no next-to-the-source fallback: that is the
-                // staging directory.
-                let output = if j.temporary {
-                    j.output_path.clone()?
-                } else {
-                    j.output_path.clone().unwrap_or_else(|| {
-                        let stem = j.path.file_stem().unwrap_or_default().to_string_lossy();
-                        let parent = j.path.parent().unwrap_or(std::path::Path::new("."));
-                        parent.join(format!(
-                            "{}{}.{}",
-                            stem, output_config.suffix, output_config.container
-                        ))
-                    })
-                };
-                let selected_subs = crate::tracks::selected_subtitles(
-                    &j.subtitle_tracks,
-                    &j.track_selection.subtitle_indices,
-                );
-                Some(WorkerJob {
-                    index: i,
-                    subtitle_codecs: crate::tracks::subtitle_codecs_for(&output, &selected_subs),
-                    tracks: crate::tracks::OutputTracks {
-                        external_subtitles: selected_subs
-                            .iter()
-                            .filter(|track| track.external.is_some())
-                            .cloned()
-                            .collect(),
-                        ..j.track_selection
-                            .resolve_for(&j.audio_tracks, &audio_config, &output)
-                    },
-                    input: j.path.clone(),
-                    disc_rip: j.temporary,
-                    output,
-                    source_identity,
-                    metadata,
-                    dv_mode: j.dv_mode.unwrap_or_default(),
-                    remux_only: j.remux_only,
-                })
-            })
-            .take(1)
-            .collect();
-
-        info!("Jobs to encode: {}", worker_jobs.len());
-
-        // Mirror the daemon: an empty session is never armed. Temporary Ready
-        // jobs without a destination are skipped by the filter_map above.
-        if worker_jobs.is_empty() {
-            let lang = self.config.language;
-            for job in &mut self.queue.jobs {
-                if matches!(job.status, JobStatus::Ready)
-                    && job.temporary
-                    && job.output_path.is_none()
-                {
-                    job.status = JobStatus::Error {
-                        message: crate::disc::DiscError::NoDestination.message(lang),
-                    };
-                    self.queue.error_count += 1;
-                }
-            }
-            self.encoding_active = false;
-            self.progress_receiver = None;
-            self.encoding_session_indices.clear();
-            return;
-        }
-
-        self.encoding_active = true;
-        self.tui_lock = match crate::daemon::lifecycle::write_tui_lock() {
-            Ok(guard) => Some(guard),
-            Err(e) => {
-                warn!("Could not write the TUI lock file: {e}");
-                None
-            }
-        };
-        self.cancel_flag = Arc::new(AtomicBool::new(false));
-
-        let (tx, rx) = mpsc::channel();
-        self.progress_receiver = Some(rx);
-
-        self.encoding_session_indices = worker_jobs.iter().map(|job| job.index).collect();
-        if let Some(&index) = self.encoding_session_indices.first() {
-            self.queue.current_job_index = index;
-            if follow_active {
-                self.queue_cursor = index;
-                self.queue_list_state.select(Some(index));
-            }
-        }
-
-        let ready = self
-            .queue
-            .jobs
-            .iter()
-            .filter(|job| matches!(job.status, JobStatus::Ready))
-            .count();
-        self.queue.total_jobs_to_encode = self.queue.encoding_progress_done + ready;
-        // The elapsed clock counts encoding time only; the idle gap since the
-        // last session ended is shifted out of it.
-        let now = std::time::Instant::now();
-        match (self.queue.start_time, self.queue.end_time) {
-            (Some(start), Some(end)) => {
-                self.queue.start_time = Some(start + now.duration_since(end));
-            }
-            (None, _) => self.queue.start_time = Some(now),
-            (Some(_), None) => {}
-        }
-        self.queue.end_time = None;
-        if let Some(&index) = self.encoding_session_indices.first()
-            && let Some(job) = self.queue.jobs.get_mut(index)
-        {
-            job.status = JobStatus::Encoding { progress: 0.0 };
-        }
-
-        let cancel_flag = self.cancel_flag.clone();
-        let config = self.saved_config.clone();
-
-        thread::spawn(move || {
-            run_worker(worker_jobs, &config, &cancel_flag, &tx);
-        });
-    }
-
     pub fn cancel_encoding(&mut self) {
-        if self.send_to_daemon(ClientRequest::Cancel) {
-            return;
-        }
-        self.cancel_flag.store(true, Ordering::Release);
-        let ready = self
-            .queue
-            .jobs
-            .iter()
-            .filter(|job| matches!(job.status, JobStatus::Ready))
-            .count();
-        if self.encoding_active {
-            self.queue.total_jobs_to_encode = self.queue.encoding_progress_done + 1 + ready;
-        }
-        for job in &mut self.queue.jobs {
-            if matches!(job.status, JobStatus::Ready) {
-                job.status = JobStatus::Skipped {
-                    reason: "Cancelled".to_string(),
-                };
-                self.queue.skipped_count += 1;
-                self.queue.cancelled_count += 1;
-                self.queue.encoding_progress_done += 1;
-            }
-        }
+        self.send_to_daemon(ClientRequest::Cancel);
     }
 
     // Disc ripping
@@ -2257,86 +1505,12 @@ impl App {
             self.navigate_to_queue();
             return;
         }
-        if self.send_to_daemon(ClientRequest::DiscsList) {
-            self.disc_state = DiscState::Discovering;
-            self.disc_drives.clear();
-            self.disc_drive_cursor = 0;
-            self.disc_drive_list_state.select(Some(0));
-            self.current_screen = Screen::DiscDrives;
-            return;
-        }
-        let lang = self.config.language;
-        let bin = match crate::disc::find_makemkvcon(&self.config) {
-            Ok(bin) => bin,
-            Err(e) => {
-                self.set_timed_error(&e.message(lang), 8);
-                return;
-            }
-        };
-
-        self.disc_cancel_flag = Arc::new(AtomicBool::new(false));
-        let cancel = self.disc_cancel_flag.clone();
-        let (tx, rx) = mpsc::channel();
-        self.disc_drive_receiver = Some(rx);
+        self.send_to_daemon(ClientRequest::DiscsList);
         self.disc_state = DiscState::Discovering;
         self.disc_drives.clear();
         self.disc_drive_cursor = 0;
         self.disc_drive_list_state.select(Some(0));
         self.current_screen = Screen::DiscDrives;
-
-        thread::spawn(move || {
-            let _ = tx.send(crate::disc::list_drives(&bin, &cancel));
-        });
-    }
-
-    pub fn process_disc_drive_events(&mut self) {
-        let result =
-            self.disc_drive_receiver
-                .as_ref()
-                .and_then(|receiver| match receiver.try_recv() {
-                    Ok(result) => Some(result),
-                    Err(mpsc::TryRecvError::Empty) => None,
-                    Err(mpsc::TryRecvError::Disconnected) => Some(Err(DiscError::Failed(
-                        crate::i18n::t(
-                            self.config.language,
-                            crate::i18n::Msg::DriveDiscoveryStopped,
-                        )
-                        .to_string(),
-                    ))),
-                });
-        let Some(result) = result else {
-            return;
-        };
-        self.disc_drive_receiver = None;
-
-        if self.disc_state == DiscState::Cancelling {
-            self.disc_state = DiscState::Ready;
-            self.navigate_to_home();
-            return;
-        }
-
-        match result {
-            Ok(drives) => {
-                self.disc_drives = drives;
-                self.clear_message();
-            }
-            Err(DiscError::NoDrive) => {
-                self.disc_drives.clear();
-                self.set_message(crate::i18n::t(
-                    self.config.language,
-                    crate::i18n::Msg::DiscNoDrive,
-                ));
-            }
-            Err(error) => {
-                self.disc_drives.clear();
-                self.set_timed_error(&error.message(self.config.language), 8);
-            }
-        }
-        self.disc_state = DiscState::Ready;
-        // A single drive is scanned without asking.
-        if self.disc_drives.len() == 1 {
-            self.scan_disc(0);
-        }
     }
 
     /// Start scanning the drive at `index`, or open the file explorer for the
@@ -2352,23 +1526,11 @@ impl App {
         let Some(drive) = self.disc_drives.get(index).cloned() else {
             return;
         };
-        if self.is_attached() {
-            self.request_disc_scan(json!({"drive": drive.id}));
-            return;
-        }
-        self.begin_disc_scan(DiscSource::Drive(drive));
+        self.request_disc_scan(json!({"drive": drive.id}));
     }
 
-    /// Scan a ripped disc folder or ISO image picked in the explorer.
     pub fn scan_disc_folder(&mut self, path: &Path) {
-        if self.is_attached() {
-            self.request_disc_scan(json!({"folder": path.to_string_lossy()}));
-            return;
-        }
-        match DiscSource::folder(path) {
-            Ok(source) => self.begin_disc_scan(source),
-            Err(e) => self.set_timed_error(&e.message(self.config.language), 8),
-        }
+        self.request_disc_scan(json!({"folder": path.to_string_lossy()}));
     }
 
     /// Asks the daemon to scan the disc `body` names and shows the title screen.
@@ -2379,38 +1541,6 @@ impl App {
         self.disc_cursor = 0;
         self.disc_list_state.select(Some(0));
         self.disc_state = DiscState::Scanning;
-        self.current_screen = Screen::DiscTitles;
-    }
-
-    /// Start scanning `source` and show the title screen.
-    ///
-    /// One disc, one run: a scan or rip already going is left alone.
-    fn begin_disc_scan(&mut self, source: DiscSource) {
-        let lang = self.config.language;
-        if self.disc_receiver.is_some() {
-            return;
-        }
-        // A missing binary is reported as the title screen's failure state.
-        let bin = match crate::disc::find_makemkvcon(&self.config) {
-            Ok(bin) => bin,
-            Err(e) => {
-                self.disc_state = DiscState::Failed(e.message(lang));
-                self.current_screen = Screen::DiscTitles;
-                return;
-            }
-        };
-
-        self.disc_source = Some(source.clone());
-        self.disc_titles.clear();
-        self.disc_selected.clear();
-        self.disc_cursor = 0;
-        self.disc_list_state.select(Some(0));
-        self.disc_state = DiscState::Scanning;
-        self.disc_cancel_flag = Arc::new(AtomicBool::new(false));
-
-        let (tx, rx) = mpsc::channel();
-        self.disc_receiver = Some(rx);
-        let _scan = crate::disc::worker::spawn_scan(bin, source, &self.disc_cancel_flag, tx);
         self.current_screen = Screen::DiscTitles;
     }
 
@@ -2470,73 +1600,23 @@ impl App {
     /// Queue every marked title and start extracting them.
     pub fn start_disc_rip(&mut self) {
         let lang = self.config.language;
-        if self.disc_state != DiscState::Ready || self.disc_receiver.is_some() {
+        if self.disc_state != DiscState::Ready || self.disc_operation_active() {
             return;
         }
         if self.disc_selected.is_empty() {
             self.set_message(crate::i18n::t(lang, crate::i18n::Msg::DiscNothingSelected));
             return;
         }
-        if self.is_attached() {
-            let body = match &self.disc_source {
-                Some(DiscSource::Drive(drive)) => {
-                    json!({"drive": drive.id, "titles": self.disc_selected})
-                }
-                Some(DiscSource::Folder(path)) => {
-                    json!({"folder": path.to_string_lossy(), "titles": self.disc_selected})
-                }
-                None => return,
-            };
-            self.send_to_daemon(ClientRequest::DiscsRip(body));
-            self.navigate_to_queue();
-            return;
-        }
-        if let Err(e) = crate::disc::staging::require_destination(&self.config) {
-            self.disc_state = DiscState::Failed(e.message(lang));
-            return;
-        }
-        let bin = match crate::disc::find_makemkvcon(&self.config) {
-            Ok(bin) => bin,
-            Err(e) => {
-                self.disc_state = DiscState::Failed(e.message(lang));
-                return;
+        let body = match &self.disc_source {
+            Some(DiscSource::Drive(drive)) => {
+                json!({"drive": drive.id, "titles": self.disc_selected})
             }
+            Some(DiscSource::Folder(path)) => {
+                json!({"folder": path.to_string_lossy(), "titles": self.disc_selected})
+            }
+            None => return,
         };
-        let Some(source) = self.disc_source.clone() else {
-            return;
-        };
-
-        let titles: Vec<DiscTitle> = self
-            .disc_titles
-            .iter()
-            .filter(|title| self.disc_selected.contains(&title.id))
-            .cloned()
-            .collect();
-
-        // Each title is a queue job from the start, renders in the queue
-        // screen and shares its cancellation. The path is the title's name
-        // until the file it extracts to is known.
-        self.queue.reset_session_if_finished();
-        self.disc_job_indices.clear();
-        for title in &titles {
-            let mut job = EncodingJob::new(PathBuf::from(title.name.clone()));
-            job.status = JobStatus::Ripping { progress: 0.0 };
-            job.temporary = true;
-            self.disc_job_indices.push(self.queue.jobs.len());
-            self.queue.jobs.push(job);
-        }
-
-        self.disc_cancel_flag = Arc::new(AtomicBool::new(false));
-        let (tx, rx) = mpsc::channel();
-        self.disc_receiver = Some(rx);
-        let _rip = crate::disc::worker::spawn_rips(
-            bin,
-            self.config.clone(),
-            source,
-            titles,
-            &self.disc_cancel_flag,
-            tx,
-        );
+        self.send_to_daemon(ClientRequest::DiscsRip(body));
         self.navigate_to_queue();
     }
 
@@ -2556,170 +1636,8 @@ impl App {
 
     pub fn cancel_disc_operation(&mut self) {
         if self.disc_operation_active() {
-            if !self.send_to_daemon(ClientRequest::DiscsCancel) {
-                self.disc_cancel_flag.store(true, Ordering::Release);
-            }
+            self.send_to_daemon(ClientRequest::DiscsCancel);
             self.disc_state = DiscState::Cancelling;
-        }
-    }
-
-    /// Poll the disc channel; called every frame from the main loop.
-    pub fn process_disc_events(&mut self) {
-        let lang = self.config.language;
-        let mut events = Vec::new();
-        let mut worker_gone = false;
-        if let Some(ref rx) = self.disc_receiver {
-            loop {
-                match rx.try_recv() {
-                    Ok(event) => events.push(event),
-                    Err(mpsc::TryRecvError::Empty) => break,
-                    Err(mpsc::TryRecvError::Disconnected) => {
-                        worker_gone = true;
-                        break;
-                    }
-                }
-            }
-        } else {
-            return;
-        }
-
-        for event in events {
-            match event {
-                DiscEvent::TitlesFound(_) if self.disc_state == DiscState::Cancelling => {
-                    self.finish_disc_cancellation();
-                }
-                DiscEvent::TitlesFound(scan) => {
-                    self.disc_titles = scan.titles;
-                    self.disc_state = DiscState::Ready;
-                    self.disc_receiver = None;
-                }
-                DiscEvent::Ripping { index, progress } => {
-                    if let Some(&job_index) = self.disc_job_indices.get(index) {
-                        if let Some(job) = self.queue.jobs.get_mut(job_index)
-                            && matches!(job.status, JobStatus::Ripping { .. })
-                        {
-                            job.status = JobStatus::Ripping { progress };
-                        }
-                        // A concurrent encode owns `current_job_index` and the
-                        // cursor-follow; the rip row only claims them when no
-                        // encode is running.
-                        if !self.encoding_active {
-                            if self.queue_cursor == self.queue.current_job_index {
-                                self.queue_cursor = job_index;
-                                self.queue_list_state.select(Some(job_index));
-                            }
-                            self.queue.current_job_index = job_index;
-                        }
-                    }
-                }
-                // Probing starts now, while the drive moves on to the next
-                // title; peak disk holds at one rip plus one encode input.
-                DiscEvent::TitleReady { index, path } => {
-                    if let Some(&job_index) = self.disc_job_indices.get(index)
-                        && let Some(job) = self.queue.jobs.get_mut(job_index)
-                        && matches!(job.status, JobStatus::Ripping { .. })
-                    {
-                        job.source_size = std::fs::metadata(&path).ok().map(|m| m.len());
-                        job.path = path;
-                        job.status = JobStatus::Pending;
-                        self.analyze_indices(&[job_index]);
-                    }
-                }
-                DiscEvent::Error { index, error } => {
-                    self.disc_receiver = None;
-                    self.fail_disc_run(index, &error.message(lang));
-                }
-                DiscEvent::Cancelled => {
-                    self.finish_disc_cancellation();
-                }
-                DiscEvent::Finished => {
-                    self.disc_receiver = None;
-                    self.settle_after_rips();
-                    self.dismiss_stale_cancel_confirm();
-                }
-            }
-        }
-
-        if worker_gone && self.disc_receiver.is_some() {
-            self.disc_receiver = None;
-            if self.disc_state == DiscState::Cancelling {
-                self.finish_disc_cancellation();
-            } else {
-                let message = crate::disc::DiscError::Failed(
-                    crate::i18n::t(lang, crate::i18n::Msg::DiscRunStopped).to_string(),
-                )
-                .message(lang);
-                // The failure lands on the title that was being extracted:
-                // the first job still in `Ripping`.
-                let failed = self
-                    .disc_job_indices
-                    .iter()
-                    .position(|&job_index| {
-                        self.queue
-                            .jobs
-                            .get(job_index)
-                            .is_some_and(|job| matches!(job.status, JobStatus::Ripping { .. }))
-                    })
-                    .unwrap_or(0);
-                self.fail_disc_run(failed, &message);
-            }
-        }
-    }
-
-    /// Complete a cancelled title scan or rip run.
-    fn finish_disc_cancellation(&mut self) {
-        let return_to_drives = self.current_screen == Screen::DiscTitles;
-        self.disc_receiver = None;
-        self.disc_state = DiscState::Ready;
-        self.skip_remaining_rips();
-        if return_to_drives {
-            self.current_screen = Screen::DiscDrives;
-        } else {
-            self.settle_after_rips();
-        }
-        self.dismiss_stale_cancel_confirm();
-    }
-
-    /// Report a failure where the user is looking: on the title screen while
-    /// scanning, on the queue once titles are being extracted.
-    fn fail_disc_run(&mut self, index: usize, message: &str) {
-        if self.disc_state == DiscState::Cancelling {
-            self.finish_disc_cancellation();
-            return;
-        }
-        if matches!(self.disc_state, DiscState::Scanning)
-            || self.current_screen == Screen::DiscTitles
-        {
-            self.disc_state = DiscState::Failed(message.to_string());
-            return;
-        }
-        self.disc_state = DiscState::Ready;
-        self.fail_remaining_rips(index, message);
-        self.settle_after_rips();
-    }
-
-    /// Record the failure on the title that hit it, and close out the ones
-    /// behind it: the worker stops at the first failure.
-    fn fail_remaining_rips(&mut self, index: usize, message: &str) {
-        let failed = self.disc_job_indices.get(index).copied();
-        for &job_index in &self.disc_job_indices {
-            let Some(job) = self.queue.jobs.get_mut(job_index) else {
-                continue;
-            };
-            if !matches!(job.status, JobStatus::Ripping { .. }) {
-                continue;
-            }
-            if Some(job_index) == failed {
-                job.status = JobStatus::Error {
-                    message: message.to_string(),
-                };
-                self.queue.error_count += 1;
-            } else {
-                job.status = JobStatus::Skipped {
-                    reason: message.to_string(),
-                };
-                self.queue.skipped_count += 1;
-            }
         }
     }
 
@@ -2750,230 +1668,6 @@ impl App {
         self.navigate_to_track_config();
     }
 
-    /// Titles that were queued but never extracted.
-    fn skip_remaining_rips(&mut self) {
-        for job in &mut self.queue.jobs {
-            if matches!(job.status, JobStatus::Ripping { .. }) {
-                job.status = JobStatus::Skipped {
-                    reason: "Cancelled".to_string(),
-                };
-                self.queue.skipped_count += 1;
-                self.queue.cancelled_count += 1;
-            }
-        }
-    }
-
-    /// The rip run is over. Probes for the titles it produced may still be
-    /// running, and they carry the queue on from here.
-    fn settle_after_rips(&mut self) {
-        if self.analysis_receiver.is_none()
-            && self.follows_background_work()
-            && self.current_screen != Screen::TrackConfig
-        {
-            self.navigate_to_queue();
-        }
-    }
-
-    #[allow(clippy::too_many_lines)]
-    /// Mark a session job as successfully finished and record the output size.
-    fn finish_job(&mut self, idx: usize, status: JobStatus) {
-        let Some(job) = self.queue.jobs.get_mut(idx) else {
-            return;
-        };
-        job.status = status;
-        if let Some(ref output_path) = job.output_path {
-            job.output_size = std::fs::metadata(output_path).ok().map(|m| m.len());
-        }
-        self.queue.converted_count += 1;
-        self.queue.encoding_progress_done += 1;
-    }
-
-    #[allow(clippy::too_many_lines)]
-    pub fn process_progress_messages(&mut self) {
-        let mut worker_gone = false;
-        let messages: Vec<WorkerMessage> = if let Some(ref rx) = self.progress_receiver {
-            let mut msgs = Vec::new();
-            loop {
-                match rx.try_recv() {
-                    Ok(msg) => msgs.push(msg),
-                    Err(mpsc::TryRecvError::Empty) => break,
-                    // The worker thread is gone; nothing more is coming.
-                    Err(mpsc::TryRecvError::Disconnected) => {
-                        worker_gone = true;
-                        break;
-                    }
-                }
-            }
-            msgs
-        } else {
-            return;
-        };
-
-        let mut session_finished = false;
-
-        for msg in messages {
-            match msg {
-                WorkerMessage::Progress(idx, progress) => {
-                    if let Some(job) = self.queue.jobs.get_mut(idx) {
-                        job.status = JobStatus::Encoding { progress };
-                        // The cursor follows the active job until manually
-                        // scrolled elsewhere.
-                        if self.queue_cursor == self.queue.current_job_index {
-                            self.queue_cursor = idx;
-                        }
-                        self.queue.current_job_index = idx;
-                    }
-                }
-                WorkerMessage::Done(idx) => {
-                    self.finish_job(idx, JobStatus::Done);
-                }
-                WorkerMessage::DoneWithVmaf(idx, score) => {
-                    self.finish_job(idx, JobStatus::DoneWithVmaf { score });
-                }
-                WorkerMessage::Error(idx, msg) => {
-                    if let Some(job) = self.queue.jobs.get_mut(idx) {
-                        job.status = JobStatus::Error { message: msg };
-                        self.queue.error_count += 1;
-                        self.queue.encoding_progress_done += 1;
-                    }
-                }
-                WorkerMessage::QualityWarning(idx, vmaf, min_score, threshold) => {
-                    self.finish_job(
-                        idx,
-                        JobStatus::QualityWarning {
-                            vmaf,
-                            min_score,
-                            threshold,
-                        },
-                    );
-                }
-                WorkerMessage::Verifying(idx) => {
-                    if let Some(job) = self.queue.jobs.get_mut(idx) {
-                        job.status = JobStatus::Verifying;
-                    }
-                }
-                WorkerMessage::Searching(idx, progress) => {
-                    if let Some(job) = self.queue.jobs.get_mut(idx) {
-                        job.status = JobStatus::Searching { progress };
-                    }
-                }
-                WorkerMessage::Crf(idx, value) => {
-                    if let Some(job) = self.queue.jobs.get_mut(idx) {
-                        job.crf = Some(value);
-                    }
-                }
-                WorkerMessage::DoneVmafFailed(idx, reason) => {
-                    self.finish_job(idx, JobStatus::DoneVmafFailed { reason });
-                }
-                WorkerMessage::SourceDeleted(idx) => {
-                    if let Some(job) = self.queue.jobs.get_mut(idx) {
-                        job.source_deleted = true;
-                    }
-                }
-                WorkerMessage::SourceKeptLowVmaf(idx, vmaf, _min) => {
-                    if let Some(job) = self.queue.jobs.get_mut(idx) {
-                        job.source_kept_vmaf = Some(vmaf);
-                    }
-                }
-                WorkerMessage::SourceKept(idx, reason) => {
-                    if let Some(job) = self.queue.jobs.get_mut(idx) {
-                        job.source_kept_reason = Some(reason);
-                    }
-                }
-                WorkerMessage::Picture(idx, filter) => {
-                    if let Some(job) = self.queue.jobs.get_mut(idx) {
-                        job.set_picture(filter);
-                    }
-                }
-                WorkerMessage::Cancelled => {
-                    for &index in &self.encoding_session_indices {
-                        if let Some(job) = self.queue.jobs.get_mut(index)
-                            && !job.status.is_terminal()
-                        {
-                            job.status = JobStatus::Skipped {
-                                reason: "Cancelled".to_string(),
-                            };
-                            self.queue.skipped_count += 1;
-                            self.queue.cancelled_count += 1;
-                            self.queue.encoding_progress_done += 1;
-                        }
-                    }
-                    self.encoding_active = false;
-                    session_finished = true;
-                }
-                WorkerMessage::Finished => {
-                    self.encoding_active = false;
-                    session_finished = true;
-                }
-            }
-        }
-
-        // The worker is gone; close out whatever it left unfinished.
-        if worker_gone && self.encoding_active {
-            let stopped = crate::i18n::t(self.config.language, crate::i18n::Msg::EncodingStopped);
-            self.progress_receiver = None;
-            for &index in &self.encoding_session_indices {
-                if let Some(job) = self.queue.jobs.get_mut(index)
-                    && !job.status.is_terminal()
-                {
-                    job.status = JobStatus::Error {
-                        message: stopped.to_string(),
-                    };
-                    self.queue.error_count += 1;
-                    self.queue.encoding_progress_done += 1;
-                }
-            }
-            self.encoding_active = false;
-            session_finished = true;
-        }
-
-        crate::disc::staging::cleanup_finished(
-            &crate::disc::staging::staging_root(&self.config),
-            &mut self.queue.jobs,
-        );
-
-        if session_finished {
-            self.tui_lock = None;
-            self.progress_receiver = None;
-            self.encoding_session_indices.clear();
-            // Set on every session end; the next session start subtracts the
-            // idle gap from the elapsed clock.
-            self.queue.end_time = Some(std::time::Instant::now());
-            if self.should_quit {
-                return;
-            }
-            if self
-                .queue
-                .jobs
-                .iter()
-                .any(|job| matches!(job.status, JobStatus::Ready))
-            {
-                self.start_encoding();
-            } else if self.disc_receiver.is_none()
-                && self.analysis_receiver.is_none()
-                && self.queue.all_completed()
-            {
-                self.queue.end_time = Some(std::time::Instant::now());
-                if self.follows_background_work() {
-                    self.navigate_to_finish();
-                }
-            }
-            self.dismiss_stale_cancel_confirm();
-        }
-    }
-
-    /// Delete the staging directory of every ripped title in the queue; does
-    /// nothing while attached.
-    pub fn discard_staged_jobs(&self) {
-        if self.is_attached() {
-            return;
-        }
-        let root = crate::disc::staging::staging_root(&self.config);
-        for job in self.queue.jobs.iter().filter(|job| job.temporary) {
-            crate::disc::staging::discard_staged(&root, &job.path);
-        }
-    }
-
     /// Whether the job at `index` can leave the queue: waiting or finished,
     /// with no analysis or disc run in flight, and after the job being encoded.
     pub fn can_remove_job(&self, index: usize) -> bool {
@@ -2990,49 +1684,9 @@ impl App {
 
     /// Remove the job at `index`, deleting a ripped title's staging files.
     pub fn remove_job(&mut self, index: usize) {
-        if self.is_attached() {
-            if let Some(id) = self.daemon_id(index) {
-                self.send_to_daemon(ClientRequest::Remove(id));
-            }
-            return;
+        if let Some(id) = self.daemon_id(index) {
+            self.send_to_daemon(ClientRequest::Remove(id));
         }
-        if !self.can_remove_job(index) {
-            return;
-        }
-        let job = self.queue.jobs.remove(index);
-        if let Some(change) = job.size_change() {
-            self.queue.cleared_saved_bytes = self.queue.cleared_saved_bytes.saturating_add(change);
-        }
-        if matches!(job.status, JobStatus::Ready) {
-            let remaining_ready = self
-                .queue
-                .jobs
-                .iter()
-                .filter(|job| matches!(job.status, JobStatus::Ready))
-                .count();
-            self.queue.total_jobs_to_encode = self.queue.encoding_progress_done
-                + usize::from(self.encoding_active)
-                + remaining_ready;
-        }
-        if job.temporary {
-            crate::disc::staging::discard_staged(
-                &crate::disc::staging::staging_root(&self.config),
-                &job.path,
-            );
-        }
-        if self.queue.config_job_index > index {
-            self.queue.config_job_index -= 1;
-        }
-        if self.queue.current_job_index > index {
-            self.queue.current_job_index -= 1;
-        }
-        if self.batch_start > index {
-            self.batch_start -= 1;
-        }
-        self.queue_cursor = self
-            .queue_cursor
-            .min(self.queue.jobs.len().saturating_sub(1));
-        self.queue_list_state.select(Some(self.queue_cursor));
     }
 
     /// Whether finished jobs can be cleared: nothing runs and one is listed.
@@ -3040,67 +1694,16 @@ impl App {
         !self.work_active() && self.queue.jobs.iter().any(|job| job.status.is_terminal())
     }
 
-    /// Remove every finished job while nothing runs, keeping its space saved in
-    /// the total and deleting ripped titles' staging files. Returns how many
-    /// were removed; while attached, asks the daemon and returns 0.
-    pub fn clear_finished(&mut self) -> usize {
-        if self.is_attached() {
-            let confirm = self
-                .queue
-                .jobs
-                .iter()
-                .any(|job| job.temporary && job.status.is_terminal());
-            self.send_to_daemon(ClientRequest::ClearFinished(json!({"confirm": confirm})));
-            return 0;
-        }
-        if self.work_active() {
-            return 0;
-        }
-        let root = crate::disc::staging::staging_root(&self.config);
-        let before = self.queue.jobs.len();
-        let mut cleared_bytes = 0i128;
-        for job in self
+    pub fn clear_finished(&self) {
+        let confirm = self
             .queue
             .jobs
             .iter()
-            .filter(|job| job.status.is_terminal())
-        {
-            cleared_bytes = cleared_bytes.saturating_add(job.size_change().unwrap_or(0));
-            if job.temporary {
-                crate::disc::staging::discard_staged(&root, &job.path);
-            }
-        }
-        self.queue.cleared_saved_bytes =
-            self.queue.cleared_saved_bytes.saturating_add(cleared_bytes);
-        self.queue.jobs.retain(|job| !job.status.is_terminal());
-        self.queue.config_job_index = 0;
-        self.queue.current_job_index = 0;
-        self.batch_start = 0;
-        self.queue_cursor = self
-            .queue_cursor
-            .min(self.queue.jobs.len().saturating_sub(1));
-        self.queue_list_state.select(Some(self.queue_cursor));
-        let removed = before - self.queue.jobs.len();
-        let message = crate::i18n::t(self.config.language, crate::i18n::Msg::WebRemovedFinished)
-            .replace("{n}", &removed.to_string());
-        self.set_timed_success(&message, 3);
-        removed
+            .any(|job| job.temporary && job.status.is_terminal());
+        self.send_to_daemon(ClientRequest::ClearFinished(json!({"confirm": confirm})));
     }
 
-    /// Delete the staging directory of every ripped title in the queue, then
-    /// empty the queue.
-    fn clear_queue(&mut self) {
-        self.discard_staged_jobs();
-        self.queue.reset();
-    }
-
-    /// Finish screen "New conversion": resets the app; while attached, clears
-    /// the daemon's finished jobs like `C` and returns home.
     pub fn new_conversion(&mut self) {
-        if !self.is_attached() {
-            self.reset();
-            return;
-        }
         if self
             .queue
             .jobs
@@ -3113,71 +1716,6 @@ impl App {
         }
         self.navigate_to_home();
     }
-
-    pub fn reset(&mut self) {
-        self.clear_queue();
-        self.encoding_active = false;
-        self.tui_lock = None;
-        self.selected_files.clear();
-        self.progress_receiver = None;
-        self.encoding_session_indices.clear();
-        self.analysis_cancel_flag = Arc::new(AtomicBool::new(false));
-        self.navigate_to_home();
-    }
-}
-
-/// Probe a batch of files, keeping results in input order. A fixed pool of
-/// workers pulls from the batch, each rechecking `cancel_flag` before taking
-/// the next file.
-fn analyze_batch(
-    paths: &[Result<String, AppError>],
-    cancel_flag: &AtomicBool,
-) -> Vec<Result<AnalysisResult, AppError>> {
-    /// Concurrent ffprobe calls.
-    const MAX_WORKERS: usize = 4;
-
-    let slots: Vec<std::sync::Mutex<Option<Result<AnalysisResult, AppError>>>> = (0..paths.len())
-        .map(|_| std::sync::Mutex::new(None))
-        .collect();
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let workers = MAX_WORKERS.min(paths.len().max(1));
-
-    std::thread::scope(|s| {
-        for _ in 0..workers {
-            s.spawn(|| {
-                loop {
-                    let index = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(path) = paths.get(index) else {
-                        break;
-                    };
-                    let result = match path {
-                        _ if cancel_flag.load(Ordering::Acquire) => Err(AppError::Cancelled),
-                        Ok(path) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            let _span =
-                                crate::queue::worker::job_span(index, std::path::Path::new(path))
-                                    .entered();
-                            analyzer::analyze(path, cancel_flag)
-                        }))
-                        .unwrap_or_else(|_| Err(AppError::AnalysisPanicked(path.clone()))),
-                        Err(e) => Err(AppError::Analysis(e.to_string())),
-                    };
-                    if let Ok(mut slot) = slots[index].lock() {
-                        *slot = Some(result);
-                    }
-                }
-            });
-        }
-    });
-
-    slots
-        .into_iter()
-        .map(|slot| {
-            slot.into_inner()
-                .ok()
-                .flatten()
-                .unwrap_or(Err(AppError::AnalysisThreadPanicked))
-        })
-        .collect()
 }
 
 /// Dialog option index for a DV mode (0 = keep DV, 1 = HDR10)
@@ -3191,6 +1729,13 @@ fn dv_mode_index(mode: DvMode) -> usize {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use std::sync::Arc;
+
+    pub(crate) fn empty_app() -> App {
+        let (session, _, _) = session();
+        let first = snapshot_with(1, false, &[]);
+        App::attached(AppConfig::default(), session, &first)
+    }
 
     fn session() -> (
         RemoteSession,
@@ -3226,18 +1771,12 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_new_app_runs_locally() {
-        assert!(!App::new().is_attached());
-    }
-
-    #[test]
     fn attaching_to_an_encoding_daemon_opens_on_its_queue() {
         let (session, sent, _events) = session();
         let (first, ids) = daemon_snapshot(true);
 
         let app = App::attached(AppConfig::default(), session, &first);
 
-        assert!(app.is_attached());
         assert_eq!(app.current_screen, Screen::Queue);
         assert!(app.encoding_active);
         assert_eq!(app.queue.jobs.len(), 2);
@@ -3246,18 +1785,12 @@ pub(crate) mod tests {
             JobStatus::Encoding { progress } if (progress - 37.5).abs() < f64::EPSILON
         ));
         assert_eq!(app.queue.jobs[1].path, PathBuf::from("/nonexistent/b.mkv"));
-        let Backend::Remote(remote) = &app.backend else {
-            panic!("not attached");
-        };
+        let remote = &app.session;
         assert_eq!(remote.ids, ids);
         assert_eq!(remote.last_taken_ms, 777);
         assert!(remote.reachable);
         assert!(remote.was_encoding);
         assert!(!remote.host_settings_read_only);
-        assert!(app.progress_receiver.is_none());
-        assert!(app.analysis_receiver.is_none());
-        assert!(app.disc_receiver.is_none());
-        assert!(app.tui_lock.is_none());
         assert!(matches!(
             sent.try_recv(),
             Ok(crate::daemon::client::ClientRequest::SettingsAccess)
@@ -3308,10 +1841,7 @@ pub(crate) mod tests {
     }
 
     fn remote(app: &App) -> &RemoteSession {
-        let Backend::Remote(remote) = &app.backend else {
-            panic!("not attached");
-        };
-        remote
+        &app.session
     }
 
     #[test]
@@ -3326,6 +1856,42 @@ pub(crate) mod tests {
         assert_eq!(app.queue.jobs[0].path, PathBuf::from("/nonexistent/x.mkv"));
         assert_eq!(remote(&app).ids, vec![41]);
         assert_eq!(remote(&app).last_taken_ms, 900);
+    }
+
+    #[test]
+    fn an_unreadable_queue_reaches_the_tui_once_per_instance() {
+        let base = std::env::temp_dir().join(format!("av1c_unreadable_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let queue_file = base.join("queue.json");
+        std::fs::write(&queue_file, b"{not json").unwrap();
+        let (_queue, kept) = crate::queue::state::load(&queue_file);
+        let kept = kept.expect("the file is kept");
+        let expected = {
+            use crate::i18n::{Msg, t};
+            t(AppConfig::default().language, Msg::QueueUnreadable)
+                .replace("{path}", &kept.display().to_string())
+        };
+        let snapshot = |instance: u64, taken_ms: u64| {
+            let mut state = crate::daemon::state::DaemonState::new(AppConfig::default());
+            state.instance = instance;
+            state.unreadable_queue = Some(kept.clone());
+            let mut snapshot = crate::daemon::client::snapshot_of(state);
+            snapshot.taken_ms = taken_ms;
+            snapshot
+        };
+
+        let (session, _sent, events) = session();
+        let mut app = App::attached(AppConfig::default(), session, &snapshot(1, 100));
+        assert_eq!(app.message.as_deref(), Some(expected.as_str()));
+
+        app.clear_message();
+        feed(&mut app, &events, snapshot(1, 200));
+        assert_eq!(app.message, None);
+
+        feed(&mut app, &events, snapshot(2, 300));
+        assert_eq!(app.message.as_deref(), Some(expected.as_str()));
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
@@ -3427,7 +1993,6 @@ pub(crate) mod tests {
             ConfirmAction::CancelEncoding,
             ConfirmAction::CancelAnalysis,
             ConfirmAction::CancelDisc,
-            ConfirmAction::AbandonTrackConfig,
         ] {
             let (mut app, _sent, events) = attached_app();
             app.confirm_dialog = Some((action, true));
@@ -3478,7 +2043,7 @@ pub(crate) mod tests {
     #[test]
     fn a_daemon_restart_forgets_the_track_selection_in_flight() {
         let (mut app, _sent, events) = attached_app();
-        app.remote_mut().expect("attached").tracks_in_flight = Some((1, true));
+        app.session.tracks_in_flight = Some((1, true));
         feed(
             &mut app,
             &events,
@@ -3517,10 +2082,12 @@ pub(crate) mod tests {
         app.navigate_to_queue();
         let mut done = snapshot_with(901, false, &["/n/a.mkv"]);
         done.queue.state.jobs[0].status = JobStatus::Done;
-
+        done.queue.state.jobs[0].output_path = Some("/nonexistent/out.mkv".into());
+        done.queue.state.jobs[0].output_size = Some(42);
         feed(&mut app, &events, done);
 
         assert_eq!(app.current_screen, Screen::Finish);
+        assert_eq!(app.queue.jobs[0].output_size, Some(42));
         assert!(!remote(&app).was_encoding);
     }
 
@@ -3630,7 +2197,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn discarding_staged_jobs_while_attached_keeps_the_daemon_rips() {
+    fn dropping_the_client_keeps_the_daemon_rips() {
         let root = std::env::temp_dir().join(format!("av1c-attached-rips-{}", std::process::id()));
         let file = crate::disc::staging::staged_rip(&root, u32::MAX);
         let (mut app, _sent, _events) = attached_app();
@@ -3638,7 +2205,7 @@ pub(crate) mod tests {
         app.queue.jobs[0].path.clone_from(&file);
         app.queue.jobs[0].temporary = true;
 
-        app.discard_staged_jobs();
+        drop(app);
 
         assert!(file.exists());
         let _ = std::fs::remove_dir_all(root);
@@ -3745,7 +2312,6 @@ pub(crate) mod tests {
             sent_requests(&sent),
             vec![ClientRequest::Cancel, ClientRequest::CancelAnalysis]
         );
-        assert!(!app.cancel_flag.load(Ordering::Acquire));
         assert!(matches!(app.queue.jobs[1].status, JobStatus::Ready));
     }
 
@@ -3754,7 +2320,7 @@ pub(crate) mod tests {
         let (mut app, sent, events) = attached_with_ids();
         app.queue.jobs[0].status = JobStatus::Done;
 
-        assert_eq!(app.clear_finished(), 0);
+        app.clear_finished();
         assert_eq!(
             sent_requests(&sent),
             vec![ClientRequest::ClearFinished(json!({"confirm": false}))]
@@ -3777,7 +2343,7 @@ pub(crate) mod tests {
         assert_eq!(
             app.message.as_deref(),
             Some(
-                crate::i18n::t(app.config.language, crate::i18n::Msg::WebRemovedFinished)
+                crate::i18n::t(app.config.language, crate::i18n::Msg::RemovedFinished)
                     .replace("{n}", "1")
                     .as_str()
             )
@@ -3793,7 +2359,7 @@ pub(crate) mod tests {
         }
         feed(&mut app, &events, idle);
         assert!(!app.analysis_active());
-        assert!(!app.disc_run_active());
+        assert!(!app.disc_operation_active());
         assert!(!app.work_active());
 
         let mut snapshot = snapshot_with(902, false, &["/n/a.mkv", "/n/b.mkv"]);
@@ -3803,7 +2369,6 @@ pub(crate) mod tests {
         feed(&mut app, &events, snapshot);
 
         assert!(app.analysis_active());
-        assert!(app.disc_run_active());
         assert!(app.disc_operation_active());
         assert!(app.work_active());
     }
@@ -3889,7 +2454,7 @@ pub(crate) mod tests {
         app.current_screen = Screen::FileExplorer;
         app.selection_mode = SelectionMode::Folder;
 
-        app.scan_folder(PathBuf::from("/srv/media"), false);
+        app.scan_folder(Path::new("/srv/media"), false);
         assert_eq!(
             sent_requests(&sent),
             vec![ClientRequest::AddPreview {
@@ -3897,7 +2462,6 @@ pub(crate) mod tests {
                 mode: "folder",
             }]
         );
-        assert!(app.folder_scan_receiver.is_none());
 
         reply(
             &mut app,
@@ -3928,7 +2492,7 @@ pub(crate) mod tests {
         let (mut app, sent, events) = attached_app();
         app.current_screen = Screen::FileExplorer;
         app.selection_mode = SelectionMode::Folder;
-        app.scan_folder(PathBuf::from("/srv/media"), false);
+        app.scan_folder(Path::new("/srv/media"), false);
         reply(
             &mut app,
             &events,
@@ -3944,9 +2508,9 @@ pub(crate) mod tests {
         let (mut app, sent, events) = attached_app();
         app.current_screen = Screen::FileExplorer;
         app.selection_mode = SelectionMode::Folder;
-        app.scan_folder(PathBuf::from("/A"), false);
+        app.scan_folder(Path::new("/A"), false);
         app.cancel_folder_scan();
-        app.scan_folder(PathBuf::from("/B"), false);
+        app.scan_folder(Path::new("/B"), false);
         assert_eq!(
             sent_requests(&sent),
             vec![
@@ -4038,7 +2602,6 @@ pub(crate) mod tests {
         assert_eq!(remote(&app).pending.len(), 0);
         assert_eq!(app.queue.jobs.len(), 2);
         assert_eq!(app.current_screen, Screen::Queue);
-        assert!(app.analysis_receiver.is_none());
     }
 
     /// An attached app on File Confirm with the file batch `/m/a.mkv`, `/m/b.mkv`.
@@ -4089,7 +2652,6 @@ pub(crate) mod tests {
         );
         assert_eq!(remote(&app).pending.len(), 0);
         assert_eq!(app.queue.jobs.len(), 2);
-        assert!(app.analysis_receiver.is_none());
     }
 
     #[test]
@@ -4161,7 +2723,6 @@ pub(crate) mod tests {
         );
         assert_eq!(app.queue.config_job_index, 0);
         assert!(!app.encoding_active);
-        assert!(app.progress_receiver.is_none());
 
         reply(
             &mut app,
@@ -4227,7 +2788,7 @@ pub(crate) mod tests {
         assert_eq!(
             app.message.as_deref(),
             Some(
-                crate::i18n::t(app.config.language, crate::i18n::Msg::WebTracksApplied)
+                crate::i18n::t(app.config.language, crate::i18n::Msg::TracksApplied)
                     .replace("{n}", "2")
                     .as_str()
             )
@@ -4254,35 +2815,18 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn start_encoding_while_attached_sends_nothing_and_starts_no_worker() {
-        let (mut app, sent, _events) = attached_with_ids();
-        let job = &mut app.queue.jobs[0];
-        job.status = JobStatus::Ready;
-        job.output_path = Some(PathBuf::from("/nonexistent/out.mkv"));
-        job.metadata = Some(crate::analyzer::VideoMetadata {
-            width: 1920,
-            height: 1080,
-            hdr_type: crate::analyzer::HdrType::Sdr,
-            dv_profile: None,
-            dv_bl_compat: None,
-            hdr10_static: None,
-            hdr10_plus: false,
-            codec_name: "h264".into(),
-            frame_rate_num: 24,
-            frame_rate_den: 1,
-            duration_secs: 1.0,
-        });
-        job.source_identity = Some(crate::queue::SourceIdentity::from_metadata(
-            &std::fs::metadata(std::env::current_exe().unwrap()).unwrap(),
-        ));
-
-        app.start_encoding();
-
-        assert_eq!(sent_requests(&sent), vec![]);
-        assert!(app.progress_receiver.is_none());
-        assert!(app.tui_lock.is_none());
-        assert!(!app.encoding_active);
+    fn a_disconnected_request_never_changes_the_queue_locally() {
+        let (mut app, sent, _events) = attached_app();
+        app.queue.jobs[0].status = JobStatus::Ready;
+        app.queue.jobs[1].status = JobStatus::Done;
+        drop(sent);
+        app.remove_job(0);
+        app.clear_finished();
+        app.cancel_encoding();
+        assert_eq!(app.queue.jobs.len(), 2);
         assert!(matches!(app.queue.jobs[0].status, JobStatus::Ready));
+        assert!(matches!(app.queue.jobs[1].status, JobStatus::Done));
+        assert!(!app.encoding_active);
     }
 
     #[test]
@@ -4330,7 +2874,6 @@ pub(crate) mod tests {
         );
         assert_eq!(app.current_screen, Screen::Queue);
         assert_eq!(app.queue.jobs.len(), 2);
-        assert!(app.disc_receiver.is_none());
 
         let mut ripping = snapshot_with(901, false, &[]);
         ripping.disc.active = true;
@@ -4383,7 +2926,10 @@ pub(crate) mod tests {
                 (status, &reply["error"]),
                 (
                     400,
-                    &json!(DiscError::NoDestination.message(crate::i18n::Language::English))
+                    &json!(
+                        crate::disc::DiscError::NoDestination
+                            .message(crate::i18n::Language::English)
+                    )
                 ),
                 "{body}"
             );
@@ -4427,10 +2973,10 @@ pub(crate) mod tests {
         let (mut app, sent, _events) = attached_app();
         app.current_screen = Screen::FileExplorer;
         app.selection_mode = SelectionMode::Folder;
-        app.scan_folder(PathBuf::from("/srv/a"), false);
+        app.scan_folder(Path::new("/srv/a"), false);
         let _ = sent_requests(&sent);
 
-        app.scan_folder(PathBuf::from("/srv/b"), false);
+        app.scan_folder(Path::new("/srv/b"), false);
 
         assert_eq!(sent_requests(&sent), vec![]);
         assert!(app.folder_scan_active());
@@ -4441,10 +2987,10 @@ pub(crate) mod tests {
         let (mut app, sent, events) = attached_app();
         app.current_screen = Screen::FileExplorer;
         app.selection_mode = SelectionMode::Folder;
-        app.scan_folder(PathBuf::from("/srv/a"), false);
+        app.scan_folder(Path::new("/srv/a"), false);
         app.cancel_folder_scan();
         assert!(!app.folder_scan_active());
-        app.scan_folder(PathBuf::from("/srv/b"), false);
+        app.scan_folder(Path::new("/srv/b"), false);
         let _ = sent_requests(&sent);
 
         reply(
@@ -4600,7 +3146,18 @@ pub(crate) mod tests {
             Ok(json!({"local": true})),
         );
         assert!(!app.host_settings_read_only());
-        assert!(!App::new().host_settings_read_only());
+    }
+
+    #[test]
+    fn quitting_during_work_still_asks_about_unsaved_settings() {
+        let (mut app, sent, _) = attached_app();
+        app.current_screen = Screen::Configuration;
+        app.encoding_active = true;
+        app.config.quality.vmaf_enabled = !app.config.quality.vmaf_enabled;
+        app.request_exit();
+        assert!(!app.should_quit);
+        assert_eq!(app.confirm_dialog, Some((ConfirmAction::ExitApp, false)));
+        assert!(sent.try_recv().is_err());
     }
 
     #[test]
@@ -4613,248 +3170,15 @@ pub(crate) mod tests {
         assert_eq!(app.current_screen, Screen::Home);
         assert!(!app.encoding_active);
         assert_eq!(app.queue.jobs.len(), 2);
-        let Backend::Remote(remote) = &app.backend else {
-            panic!("not attached");
-        };
+        let remote = &app.session;
         assert!(!remote.was_encoding);
         assert!(remote.reachable);
     }
 
     #[test]
-    fn an_ended_encode_session_releases_the_tui_lock() {
-        let path = std::env::temp_dir().join(format!("av1c_app_tui_lock_{}", std::process::id()));
-        let mut app = App::new();
-        app.tui_lock = Some(crate::daemon::lifecycle::write_tui_lock_at(&path).unwrap());
-        app.encoding_active = true;
-        let (tx, rx) = mpsc::channel();
-        app.progress_receiver = Some(rx);
-        tx.send(WorkerMessage::Finished).unwrap();
-
-        app.process_progress_messages();
-
-        assert!(!app.encoding_active);
-        assert!(app.tui_lock.is_none());
-        assert!(!path.exists());
-    }
-
-    /// The CRF search progress and each encode's CRF reach the TUI job, and
-    /// the encode's progress takes over from the search.
-    #[test]
-    fn the_crf_search_and_chosen_crf_reach_the_tui_job() {
-        let mut app = App::new();
-        let mut job = EncodingJob::new(PathBuf::from("film.mkv"));
-        job.status = JobStatus::Encoding { progress: 0.0 };
-        app.queue.jobs.push(job);
-        let (tx, rx) = mpsc::channel();
-        app.progress_receiver = Some(rx);
-
-        tx.send(WorkerMessage::Searching(0, 25.0)).unwrap();
-        app.process_progress_messages();
-        assert!(matches!(
-            app.queue.jobs[0].status,
-            JobStatus::Searching { progress } if (progress - 25.0).abs() < f64::EPSILON
-        ));
-
-        tx.send(WorkerMessage::Crf(0, 31)).unwrap();
-        tx.send(WorkerMessage::Progress(0, 5.0)).unwrap();
-        app.process_progress_messages();
-        assert_eq!(app.queue.jobs[0].crf, Some(31));
-        assert!(matches!(
-            app.queue.jobs[0].status,
-            JobStatus::Encoding { progress } if (progress - 5.0).abs() < f64::EPSILON
-        ));
-    }
-
-    #[test]
-    fn the_picture_processing_reaches_the_tui_job() {
-        use crate::analyzer::picture::{FieldTreatment, PictureFilter};
-        let mut app = App::new();
-        let mut job = EncodingJob::new(PathBuf::from("dvd.mkv"));
-        job.status = JobStatus::Encoding { progress: 0.0 };
-        app.queue.jobs.push(job);
-        let (tx, rx) = mpsc::channel();
-        app.progress_receiver = Some(rx);
-        let filter = PictureFilter {
-            crop: None,
-            fields: FieldTreatment::Deinterlace {
-                top_field_first: true,
-            },
-        };
-        tx.send(WorkerMessage::Picture(0, filter)).unwrap();
-
-        app.process_progress_messages();
-
-        assert_eq!(app.queue.jobs[0].picture, Some(filter));
-    }
-
-    #[test]
-    fn empty_encode_session_does_not_arm_encoding() {
-        let mut app = App::new();
-        let mut job = EncodingJob::new(PathBuf::from("ripped.mkv"));
-        job.status = JobStatus::Ready;
-        job.temporary = true;
-        job.output_path = None;
-        // A fully analysed job, missing only its destination.
-        job.metadata = Some(crate::analyzer::VideoMetadata {
-            width: 1920,
-            height: 1080,
-            hdr_type: crate::analyzer::HdrType::Sdr,
-            dv_profile: None,
-            dv_bl_compat: None,
-            hdr10_static: None,
-            hdr10_plus: false,
-            codec_name: "h264".into(),
-            frame_rate_num: 24,
-            frame_rate_den: 1,
-            duration_secs: 1.0,
-        });
-        let exe = std::env::current_exe().unwrap();
-        job.source_identity = Some(crate::queue::SourceIdentity::from_metadata(
-            &std::fs::metadata(exe).unwrap(),
-        ));
-        app.queue.jobs.push(job);
-
-        app.start_encoding();
-
-        assert!(!app.encoding_active);
-        assert!(app.progress_receiver.is_none());
-        assert!(matches!(app.queue.jobs[0].status, JobStatus::Error { .. }));
-        assert_eq!(app.queue.error_count, 1);
-    }
-
-    #[test]
-    fn moving_a_ready_job_up_keeps_the_cursor_on_it() {
-        let mut app = App::new();
-        for name in ["first.mkv", "second.mkv"] {
-            let mut job = EncodingJob::new(PathBuf::from(name));
-            job.status = JobStatus::Ready;
-            app.queue.jobs.push(job);
-        }
-        app.queue_cursor = 1;
-
-        app.queue_move_selected_up();
-
-        assert_eq!(app.queue_cursor, 0);
-        assert_eq!(app.queue.jobs[0].filename(), "second.mkv");
-    }
-
-    #[test]
-    fn a_finished_job_records_its_output_size_immediately() {
-        let dir =
-            std::env::temp_dir().join(format!("av1c-finish-size-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let output = dir.join("out.mkv");
-        std::fs::write(&output, b"12345").unwrap();
-
-        let mut app = App::new();
-        let mut job = EncodingJob::new(PathBuf::from("source.mkv"));
-        job.status = JobStatus::Encoding { progress: 99.0 };
-        job.output_path = Some(output);
-        app.queue.jobs.push(job);
-
-        app.finish_job(0, JobStatus::DoneWithVmaf { score: 95.0 });
-
-        assert_eq!(app.queue.jobs[0].output_size, Some(5));
-        assert_eq!(app.queue.converted_count, 1);
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn cancelling_an_encode_settles_the_remaining_ready_jobs() {
-        let mut app = App::new();
-        let mut active = EncodingJob::new(PathBuf::from("active.mkv"));
-        active.status = JobStatus::Encoding { progress: 10.0 };
-        let mut waiting = EncodingJob::new(PathBuf::from("waiting.mkv"));
-        waiting.status = JobStatus::Ready;
-        app.queue.jobs = vec![active, waiting];
-        app.encoding_active = true;
-
-        app.cancel_encoding();
-
-        assert!(matches!(
-            app.queue.jobs[1].status,
-            JobStatus::Skipped { .. }
-        ));
-        assert_eq!(app.queue.skipped_count, 1);
-        assert_eq!(app.queue.cancelled_count, 1);
-    }
-
-    #[test]
-    fn cancelling_an_encode_keeps_a_queued_rip() {
-        let root = std::env::temp_dir().join(format!("av1c-cancel-encode-{}", std::process::id()));
-        let file = crate::disc::staging::staged_rip(&root, u32::MAX);
-        let mut app = App::new();
-        app.config.disc.staging_directory = Some(root.to_string_lossy().into_owned());
-        let mut active = EncodingJob::new(PathBuf::from("active.mkv"));
-        active.status = JobStatus::Encoding { progress: 10.0 };
-        let mut rip = EncodingJob::new(file.clone());
-        rip.status = JobStatus::Ready;
-        rip.temporary = true;
-        app.queue.jobs = vec![active, rip];
-        app.encoding_active = true;
-
-        app.cancel_encoding();
-
-        assert!(matches!(
-            app.queue.jobs[1].status,
-            JobStatus::Skipped { .. }
-        ));
-        assert!(app.queue.jobs[1].temporary);
-        assert!(file.exists());
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn cancelling_the_analysis_of_a_lone_rip_keeps_it() {
-        let root =
-            std::env::temp_dir().join(format!("av1c-cancel-analysis-{}", std::process::id()));
-        let file = crate::disc::staging::staged_rip(&root, u32::MAX);
-        let mut app = App::new();
-        app.config.disc.staging_directory = Some(root.to_string_lossy().into_owned());
-        let mut rip = EncodingJob::new(file.clone());
-        rip.status = JobStatus::Analyzing;
-        rip.temporary = true;
-        app.queue.jobs = vec![rip];
-        app.current_screen = Screen::Queue;
-        let (_tx, rx) = mpsc::channel();
-        app.analysis_receiver = Some(rx);
-
-        app.cancel_analysis();
-
-        assert_eq!(app.queue.jobs.len(), 1);
-        assert!(app.queue.jobs[0].temporary);
-        assert!(file.exists());
-        assert_eq!(app.current_screen, Screen::Finish);
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn quitting_does_not_start_the_next_ready_job() {
-        let mut app = App::new();
-        let mut active = EncodingJob::new(PathBuf::from("active.mkv"));
-        active.status = JobStatus::Encoding { progress: 10.0 };
-        let mut waiting = EncodingJob::new(PathBuf::from("waiting.mkv"));
-        waiting.status = JobStatus::Ready;
-        app.queue.jobs = vec![active, waiting];
-        app.encoding_session_indices = vec![0];
-        app.encoding_active = true;
-        app.should_quit = true;
-        let (tx, rx) = mpsc::channel();
-        tx.send(WorkerMessage::Cancelled).unwrap();
-        app.progress_receiver = Some(rx);
-
-        app.process_progress_messages();
-
-        assert!(!app.encoding_active);
-        assert!(matches!(app.queue.jobs[1].status, JobStatus::Ready));
-        assert!(app.progress_receiver.is_none());
-    }
-
-    #[test]
     fn active_disc_work_blocks_the_finish_screen() {
-        let mut app = App::new();
-        let (_tx, rx) = mpsc::channel();
-        app.disc_receiver = Some(rx);
+        let mut app = empty_app();
+        app.session.disc_active = true;
         app.current_screen = Screen::Queue;
 
         app.navigate_to_finish();
@@ -4864,7 +3188,7 @@ pub(crate) mod tests {
 
     #[test]
     fn unfinished_jobs_block_the_finish_screen() {
-        let mut app = App::new();
+        let mut app = empty_app();
         app.current_screen = Screen::Queue;
         app.queue
             .jobs
@@ -4877,7 +3201,7 @@ pub(crate) mod tests {
 
     #[test]
     fn an_empty_queue_blocks_the_finish_screen() {
-        let mut app = App::new();
+        let mut app = empty_app();
         app.current_screen = Screen::Queue;
 
         app.navigate_to_finish();
@@ -4886,336 +3210,21 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_finished_encode_session_leaves_late_titles_in_the_queue() {
-        let mut app = App::new();
-        let mut done = EncodingJob::new(PathBuf::from("done.mkv"));
-        done.status = JobStatus::Done;
-        let mut waiting = EncodingJob::new(PathBuf::from("late-title.mkv"));
-        waiting.status = JobStatus::AwaitingConfig;
-        app.queue.jobs = vec![done, waiting];
-        app.encoding_active = true;
-        app.encoding_session_indices = vec![0];
-        app.current_screen = Screen::Queue;
-        let (tx, rx) = mpsc::channel();
-        tx.send(WorkerMessage::Finished).unwrap();
-        drop(tx);
-        app.progress_receiver = Some(rx);
-
-        app.process_progress_messages();
-
-        assert!(!app.encoding_active);
+    fn a_late_title_keeps_the_queue_open_after_an_encode() {
+        let (mut app, _, events) = attached_app();
+        feed(&mut app, &events, snapshot_with(900, true, &["active.mkv"]));
+        app.navigate_to_queue();
+        let mut next = snapshot_with(901, false, &["active.mkv", "late.mkv"]);
+        next.queue.state.jobs[0].status = JobStatus::Done;
+        next.queue.state.jobs[1].status = JobStatus::Ready;
+        feed(&mut app, &events, next);
         assert_eq!(app.current_screen, Screen::Queue);
-        assert!(matches!(
-            app.queue.jobs[1].status,
-            JobStatus::AwaitingConfig
-        ));
-    }
-
-    #[test]
-    fn a_finished_encode_session_leaves_track_config_open() {
-        let mut app = App::new();
-        let mut done = EncodingJob::new(PathBuf::from("done.mkv"));
-        done.status = JobStatus::Done;
-        let mut waiting = EncodingJob::new(PathBuf::from("late-title.mkv"));
-        waiting.status = JobStatus::AwaitingConfig;
-        app.queue.jobs = vec![done, waiting];
-        app.encoding_active = true;
-        app.encoding_session_indices = vec![0];
-        app.queue.config_job_index = 1;
-        app.queue_cursor = 1;
-        app.current_screen = Screen::TrackConfig;
-        let (tx, rx) = mpsc::channel();
-        tx.send(WorkerMessage::Finished).unwrap();
-        app.progress_receiver = Some(rx);
-
-        app.process_progress_messages();
-
-        assert_eq!(app.current_screen, Screen::TrackConfig);
-        assert_eq!(app.queue_cursor, 1);
-    }
-
-    #[test]
-    fn a_finished_encode_session_leaves_file_confirm_open_and_its_batch_analysable() {
-        let mut app = App::new();
-        let mut done = EncodingJob::new(PathBuf::from("done.mkv"));
-        done.status = JobStatus::Done;
-        let new_file = EncodingJob::new(PathBuf::from("new.mkv"));
-        app.queue.jobs = vec![done, new_file];
-        app.batch_start = 1;
-        app.encoding_active = true;
-        app.encoding_session_indices = vec![0];
-        app.navigate_to_file_confirm();
-        let (tx, rx) = mpsc::channel();
-        tx.send(WorkerMessage::Finished).unwrap();
-        drop(tx);
-        app.progress_receiver = Some(rx);
-
-        app.process_progress_messages();
-
-        assert_eq!(app.current_screen, Screen::FileConfirm);
-        assert!(matches!(app.queue.jobs[1].status, JobStatus::Pending));
-
-        app.confirm_queued_files();
-
-        assert_eq!(app.current_screen, Screen::Queue);
-        assert!(matches!(app.queue.jobs[1].status, JobStatus::Analyzing));
-        assert!(app.analysis_receiver.is_some());
-    }
-
-    #[test]
-    fn a_finished_encode_session_leaves_the_settings_editor_open() {
-        let mut app = App::new();
-        let mut done = EncodingJob::new(PathBuf::from("done.mkv"));
-        done.status = JobStatus::Done;
-        app.queue.jobs = vec![done];
-        app.encoding_active = true;
-        app.encoding_session_indices = vec![0];
-        app.navigate_to_configuration();
-        app.config_edit_buffer = Some("edit".to_string());
-        let (tx, rx) = mpsc::channel();
-        tx.send(WorkerMessage::Finished).unwrap();
-        drop(tx);
-        app.progress_receiver = Some(rx);
-
-        app.process_progress_messages();
-
-        assert_eq!(app.current_screen, Screen::Configuration);
-        assert_eq!(app.config_edit_buffer.as_deref(), Some("edit"));
-    }
-
-    #[test]
-    fn a_finished_analysis_round_leaves_other_screens_alone() {
-        for (screen, next) in [
-            (Screen::FileConfirm, JobStatus::AwaitingConfig),
-            (Screen::Configuration, JobStatus::AwaitingConfig),
-            (Screen::Home, JobStatus::Done),
-            (Screen::FileExplorer, JobStatus::Done),
-        ] {
-            let mut app = App::new();
-            let mut job = EncodingJob::new(PathBuf::from("a.mkv"));
-            job.status = next.clone();
-            app.queue.jobs = vec![job];
-            app.current_screen = screen;
-            let (_tx, rx) = mpsc::channel();
-            app.analysis_receiver = Some(rx);
-
-            app.finish_analysis_round();
-
-            assert_eq!(app.current_screen, screen, "{next:?}");
-        }
-
-        // The queue still moves on to Track Config and Finish.
-        for (next, expected) in [
-            (JobStatus::AwaitingConfig, Screen::TrackConfig),
-            (JobStatus::Done, Screen::Finish),
-        ] {
-            let mut app = App::new();
-            let mut job = EncodingJob::new(PathBuf::from("a.mkv"));
-            job.status = next;
-            app.queue.jobs = vec![job];
-            app.current_screen = Screen::Queue;
-            let (_tx, rx) = mpsc::channel();
-            app.analysis_receiver = Some(rx);
-
-            app.finish_analysis_round();
-
-            assert_eq!(app.current_screen, expected);
-        }
-    }
-
-    #[test]
-    fn a_finished_rip_run_leaves_other_screens_alone() {
-        for (screen, expected) in [
-            (Screen::Configuration, Screen::Configuration),
-            (Screen::FileConfirm, Screen::FileConfirm),
-            (Screen::Finish, Screen::Queue),
-        ] {
-            let mut app = App::new();
-            app.current_screen = screen;
-            let (tx, rx) = mpsc::channel();
-            tx.send(DiscEvent::Finished).unwrap();
-            app.disc_receiver = Some(rx);
-
-            app.process_disc_events();
-
-            assert_eq!(app.current_screen, expected);
-        }
-    }
-
-    #[test]
-    fn cancelling_analysis_preserves_a_concurrent_encode() {
-        let mut app = App::new();
-        let mut encoding = EncodingJob::new(PathBuf::from("encoding.mkv"));
-        encoding.status = JobStatus::Encoding { progress: 25.0 };
-        let mut analyzing = EncodingJob::new(PathBuf::from("analyzing.mkv"));
-        analyzing.status = JobStatus::Analyzing;
-        app.queue.jobs = vec![encoding, analyzing];
-        app.encoding_active = true;
-        app.current_screen = Screen::Queue;
-        let (_tx, rx) = mpsc::channel();
-        app.analysis_receiver = Some(rx);
-
-        app.cancel_analysis();
-
-        assert!(app.encoding_active);
-        assert!(matches!(
-            app.queue.jobs[0].status,
-            JobStatus::Encoding { .. }
-        ));
-        assert!(matches!(
-            app.queue.jobs[1].status,
-            JobStatus::Skipped { .. }
-        ));
-        assert_eq!(app.current_screen, Screen::Queue);
-    }
-
-    #[test]
-    fn cancelling_analysis_keeps_analysed_jobs() {
-        let mut app = App::new();
-        let mut analysed = EncodingJob::new(PathBuf::from("/staging/rip-a/DISC_t00.mkv"));
-        analysed.status = JobStatus::AwaitingConfig;
-        analysed.temporary = true;
-        let mut analyzing = EncodingJob::new(PathBuf::from("analyzing.mkv"));
-        analyzing.status = JobStatus::Analyzing;
-        app.queue.jobs = vec![analysed, analyzing];
-        app.current_screen = Screen::Queue;
-        let (_tx, rx) = mpsc::channel();
-        app.analysis_receiver = Some(rx);
-
-        app.cancel_analysis();
-
-        assert_eq!(app.queue.jobs.len(), 2);
-        assert!(matches!(
-            app.queue.jobs[0].status,
-            JobStatus::AwaitingConfig
-        ));
-        assert!(matches!(
-            app.queue.jobs[1].status,
-            JobStatus::Skipped { .. }
-        ));
-        assert_eq!(app.current_screen, Screen::TrackConfig);
-
-        // A second confirmation after the round ended changes nothing.
-        app.cancel_analysis();
-        assert_eq!(app.queue.jobs.len(), 2);
-        assert_eq!(app.current_screen, Screen::TrackConfig);
-    }
-
-    #[test]
-    fn analyzing_a_ripped_title_starts_with_a_fresh_analysis_token() {
-        let mut app = App::new();
-        let mut job = EncodingJob::new(std::path::PathBuf::from("/staging/rip-a/DISC_t00.mkv"));
-        job.status = JobStatus::Ripping { progress: 0.0 };
-        job.temporary = true;
-        app.queue.jobs.push(job);
-        app.analysis_cancel_flag.store(true, Ordering::Release);
-
-        app.analyze_indices(&[0]);
-
-        assert!(matches!(app.queue.jobs[0].status, JobStatus::Analyzing));
-        assert_eq!(app.analysis_outstanding, 1);
-        assert!(!app.analysis_cancel_flag.load(Ordering::Acquire));
-    }
-
-    #[test]
-    fn a_batch_joining_a_running_round_shares_its_cancel_flag() {
-        let mut app = App::new();
-        let mut job = EncodingJob::new(PathBuf::from("/staging/rip-b/DISC_t01.mkv"));
-        job.status = JobStatus::Pending;
-        app.queue.jobs.push(job);
-        let (tx, rx) = mpsc::channel();
-        app.analysis_receiver = Some(rx);
-        app.analysis_sender = Some(tx);
-        app.analysis_outstanding = 1;
-        let running = app.analysis_cancel_flag.clone();
-
-        app.analyze_indices(&[0]);
-
-        assert!(Arc::ptr_eq(&running, &app.analysis_cancel_flag));
-    }
-
-    #[test]
-    fn a_scan_finishing_during_cancellation_returns_to_the_drives() {
-        let mut app = App::new();
-        app.current_screen = Screen::DiscTitles;
-        app.disc_state = DiscState::Cancelling;
-        let (tx, rx) = mpsc::channel();
-        tx.send(DiscEvent::TitlesFound(crate::disc::DiscScan {
-            disc_type: None,
-            titles: Vec::new(),
-        }))
-        .unwrap();
-        app.disc_receiver = Some(rx);
-
-        app.process_disc_events();
-
-        assert_eq!(app.current_screen, Screen::DiscDrives);
-        assert_eq!(app.disc_state, DiscState::Ready);
-        assert!(app.disc_receiver.is_none());
-    }
-
-    #[test]
-    fn a_disc_error_while_cancelling_settles_the_ripping_jobs() {
-        let mut app = App::new();
-        let mut job = EncodingJob::new(PathBuf::from("/staging/rip-a/DISC_t00.mkv"));
-        job.status = JobStatus::Ripping { progress: 10.0 };
-        job.temporary = true;
-        app.queue.jobs.push(job);
-        app.disc_job_indices = vec![0];
-        app.disc_state = DiscState::Cancelling;
-        app.current_screen = Screen::Queue;
-        let (tx, rx) = mpsc::channel();
-        tx.send(DiscEvent::Error {
-            index: 0,
-            error: crate::disc::DiscError::Failed("drive gone".to_string()),
-        })
-        .unwrap();
-        app.disc_receiver = Some(rx);
-
-        app.process_disc_events();
-
-        assert!(app.queue.jobs[0].status.is_terminal());
-        assert!(app.queue.all_completed());
-        assert_eq!(app.disc_state, DiscState::Ready);
-    }
-
-    #[test]
-    fn cancelling_track_config_drops_the_analysis_round() {
-        let mut app = App::new();
-        let (tx, rx) = mpsc::channel();
-        app.analysis_receiver = Some(rx);
-        app.analysis_sender = Some(tx);
-        app.analysis_outstanding = 2;
-
-        app.cancel_track_config();
-
-        assert!(app.analysis_receiver.is_none());
-        assert!(app.analysis_sender.is_none());
-        assert_eq!(app.analysis_outstanding, 0);
-    }
-
-    #[test]
-    fn reset_discards_staged_rips() {
-        let root = std::env::temp_dir().join(format!("av1c-reset-staging-{}", std::process::id()));
-        let file = crate::disc::staging::staged_rip(&root, u32::MAX);
-        let dir = file.parent().unwrap().to_path_buf();
-
-        let mut app = App::new();
-        app.config.disc.staging_directory = Some(root.to_string_lossy().into_owned());
-        let mut job = EncodingJob::new(file);
-        job.status = JobStatus::Ready;
-        job.temporary = true;
-        app.queue.jobs.push(job);
-
-        app.reset();
-
-        assert!(!dir.exists());
-        let _ = std::fs::remove_dir_all(root);
+        assert!(matches!(app.queue.jobs[1].status, JobStatus::Ready));
     }
 
     #[test]
     fn only_the_job_being_encoded_is_closed_to_track_changes() {
-        let mut app = App::new();
+        let mut app = empty_app();
         let mut awaiting = EncodingJob::new(PathBuf::from("a.mkv"));
         awaiting.status = JobStatus::AwaitingConfig;
         let mut ready = EncodingJob::new(PathBuf::from("b.mkv"));
@@ -5224,142 +3233,15 @@ pub(crate) mod tests {
         encoding.status = JobStatus::Ready;
         app.queue.jobs = vec![awaiting, ready, encoding];
         app.encoding_active = true;
-        app.encoding_session_indices = vec![2];
+        app.queue.current_job_index = 2;
         assert!(app.is_track_configurable(0));
         assert!(app.is_track_configurable(1));
         assert!(!app.is_track_configurable(2));
     }
 
     #[test]
-    fn confirming_the_first_job_starts_encoding_while_others_await() {
-        let mut app = App::new();
-        let metadata = crate::analyzer::VideoMetadata {
-            width: 1920,
-            height: 1080,
-            hdr_type: crate::analyzer::HdrType::Sdr,
-            dv_profile: None,
-            dv_bl_compat: None,
-            hdr10_static: None,
-            hdr10_plus: false,
-            codec_name: "h264".to_string(),
-            frame_rate_num: 24,
-            frame_rate_den: 1,
-            duration_secs: 1.0,
-        };
-        let dir = std::env::temp_dir().join(format!("av1c-first-confirm-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        app.queue.jobs = ["a.mkv", "b.mkv"]
-            .iter()
-            .map(|name| {
-                let path = dir.join(name);
-                std::fs::write(&path, b"video").unwrap();
-                let mut job = EncodingJob::new(path.clone());
-                job.status = JobStatus::AwaitingConfig;
-                job.metadata = Some(metadata.clone());
-                job.source_identity =
-                    crate::queue::SourceIdentity::from_path(path.to_str().unwrap()).ok();
-                job.output_path = Some(dir.join(format!("out-{name}")));
-                job
-            })
-            .collect();
-        app.current_screen = Screen::TrackConfig;
-        app.queue.config_job_index = 0;
-
-        app.confirm_track_config();
-
-        assert!(app.encoding_active);
-        assert_eq!(app.encoding_session_indices, vec![0]);
-        assert_eq!(app.queue.config_job_index, 1);
-        assert_eq!(app.current_screen, Screen::TrackConfig);
-        // The worker holds the sender; draining until it disconnects means the
-        // thread has ended and nothing is still reading the directory.
-        app.cancel_flag.store(true, Ordering::Release);
-        let rx = app.progress_receiver.take().expect("a worker receiver");
-        while rx.recv().is_ok() {}
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn applying_to_remaining_configures_every_awaiting_job() {
-        let mut app = App::new();
-        let track = |index| crate::tracks::AudioTrack {
-            index,
-            language: None,
-            codec: "ac3".to_string(),
-            channels: Some(2),
-            channel_layout: None,
-            title: None,
-            bitrate: None,
-            sample_rate: None,
-        };
-        app.queue.jobs = ["a.mkv", "b.mkv", "c.mkv"]
-            .iter()
-            .map(|name| {
-                let mut job = EncodingJob::new(PathBuf::from(name));
-                job.status = JobStatus::AwaitingConfig;
-                job.audio_tracks = vec![track(0), track(1)];
-                job.track_selection.audio_indices = vec![0];
-                job
-            })
-            .collect();
-        app.queue.jobs[0].track_selection.audio_indices = vec![1];
-        app.queue.jobs[0].track_selection.audio_to_opus = vec![1];
-        app.current_screen = Screen::TrackConfig;
-
-        app.apply_track_config_to_remaining();
-
-        for job in &app.queue.jobs {
-            assert!(matches!(job.status, JobStatus::Ready));
-            assert_eq!(job.track_selection.audio_indices, vec![1]);
-            assert_eq!(job.track_selection.audio_to_opus, vec![1]);
-        }
-    }
-
-    #[test]
-    fn removing_a_waiting_job_behind_the_encode_keeps_the_encode_index() {
-        let mut app = App::new();
-        app.queue.jobs = ["a.mkv", "b.mkv", "c.mkv"]
-            .iter()
-            .map(|name| {
-                let mut job = EncodingJob::new(PathBuf::from(name));
-                job.status = JobStatus::Ready;
-                job
-            })
-            .collect();
-        app.queue.jobs[0].status = JobStatus::Encoding { progress: 10.0 };
-        app.queue.current_job_index = 0;
-        app.encoding_active = true;
-        app.queue.total_jobs_to_encode = 3;
-
-        assert!(!app.can_remove_job(0));
-        app.remove_job(2);
-
-        assert_eq!(app.queue.jobs.len(), 2);
-        assert_eq!(app.queue.current_job_index, 0);
-        assert_eq!(app.queue.total_jobs_to_encode, 2);
-    }
-
-    #[test]
-    fn clearing_finished_keeps_waiting_jobs_and_the_saved_total() {
-        let mut app = App::new();
-        let mut done = EncodingJob::new(PathBuf::from("done.mkv"));
-        done.status = JobStatus::Done;
-        done.source_size = Some(1000);
-        done.output_size = Some(400);
-        let mut waiting = EncodingJob::new(PathBuf::from("waiting.mkv"));
-        waiting.status = JobStatus::AwaitingConfig;
-        app.queue.jobs = vec![done, waiting];
-        let saved = app.queue.total_space_saved().0;
-
-        assert_eq!(app.clear_finished(), 1);
-
-        assert_eq!(app.queue.jobs.len(), 1);
-        assert_eq!(app.queue.total_space_saved().0, saved);
-    }
-
-    #[test]
     fn a_selects_every_title_then_clears_them() {
-        let mut app = App::new();
+        let mut app = empty_app();
         app.disc_titles = (0..3)
             .map(|id| crate::disc::DiscTitle {
                 id,
@@ -5378,136 +3260,48 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn opening_files_appends_and_keeps_a_queued_rip() {
-        let root = std::env::temp_dir().join(format!("av1c-choose-staging-{}", std::process::id()));
-        let file = crate::disc::staging::staged_rip(&root, u32::MAX);
-        let dir = file.parent().unwrap().to_path_buf();
-        let videos =
-            std::env::temp_dir().join(format!("av1c-choose-videos-{}", std::process::id()));
-        std::fs::create_dir_all(&videos).unwrap();
-        std::fs::write(videos.join("a.mkv"), b"video").unwrap();
-
-        let mut app = App::new();
-        app.config.disc.staging_directory = Some(root.to_string_lossy().into_owned());
-        let mut job = EncodingJob::new(file);
-        job.status = JobStatus::Ready;
-        job.temporary = true;
-        app.queue.jobs.push(job);
-        app.selection_mode = SelectionMode::File;
-        app.current_dir.clone_from(&videos);
-        app.refresh_dir_entries();
-        app.explorer_index = app
-            .dir_entries
-            .iter()
-            .position(|entry| entry.path.ends_with("a.mkv"))
-            .unwrap();
-
-        app.select_explorer_entry();
-
-        assert!(dir.exists(), "the queued rip stays");
-        assert_eq!(app.queue.jobs.len(), 2);
-        assert_eq!(app.batch_start, 1);
-
-        // The same file again adds nothing.
-        app.select_explorer_entry();
-        assert_eq!(app.queue.jobs.len(), 2);
-        let _ = std::fs::remove_dir_all(root);
-        let _ = std::fs::remove_dir_all(videos);
-    }
-
-    #[test]
-    fn reset_starts_with_a_fresh_analysis_token() {
-        let mut app = App::new();
-        app.analysis_cancel_flag.store(true, Ordering::Release);
-
-        app.reset();
-
-        assert!(!app.analysis_cancel_flag.load(Ordering::Acquire));
-    }
-
-    #[test]
     fn space_off_a_subfolder_selects_the_open_folder() {
-        let dir = std::env::temp_dir().join(format!("av1c-folder-select-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let mut app = App::new();
+        let dir = std::env::temp_dir();
+        let (mut app, sent, events) = attached_app();
         app.selection_mode = SelectionMode::Folder;
-        app.current_dir.clone_from(&dir);
-        app.refresh_dir_entries();
+        app.current_screen = Screen::FileExplorer;
+        reply(
+            &mut app,
+            &events,
+            RequestKind::Browse,
+            Ok(json!({"path": dir, "parent": "/"})),
+        );
 
         app.select_explorer_entry();
 
         assert_eq!(app.current_dir, dir);
-        assert!(app.folder_scan_receiver.is_some());
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn folder_scan_errors_are_not_reported_as_empty_folders() {
-        let mut app = App::new();
-        let (tx, rx) = mpsc::channel();
-        tx.send(Err("permission denied".to_string())).unwrap();
-        app.folder_scan_receiver = Some(rx);
-
-        app.process_folder_scan();
-
-        assert!(
-            app.message
-                .as_deref()
-                .unwrap()
-                .contains("permission denied")
+        assert!(app.folder_scan_active());
+        assert_eq!(
+            sent_requests(&sent),
+            vec![ClientRequest::AddPreview {
+                path: dir.to_string_lossy().into_owned(),
+                mode: "folder"
+            }]
         );
-        assert_eq!(app.message_kind, MessageKind::Error);
-        assert!(app.queue.jobs.is_empty());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn explorer_lists_symlinked_directories_as_directories() {
-        let root =
-            std::env::temp_dir().join(format!("av1c_explorer_symlink_{}", std::process::id()));
-        let target = root.join("target");
-        let link = root.join("linked");
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&target).unwrap();
-        std::os::unix::fs::symlink(&target, &link).unwrap();
-        let mut app = App::new();
-        app.current_dir = root.clone();
-
-        app.refresh_dir_entries();
-
-        assert!(
-            app.dir_entries
-                .iter()
-                .any(|entry| entry.path == link && entry.is_dir)
+        reply(
+            &mut app,
+            &events,
+            RequestKind::AddPreview,
+            Ok(json!({"files": []})),
         );
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn a_disconnected_cancelled_disc_worker_settles_as_cancelled() {
-        let mut app = App::new();
-        let (tx, rx) = mpsc::channel();
-        drop(tx);
-        app.disc_receiver = Some(rx);
-        app.disc_state = DiscState::Cancelling;
-        app.current_screen = Screen::Queue;
-        let mut job = EncodingJob::new(PathBuf::from("title.mkv"));
-        job.status = JobStatus::Ripping { progress: 20.0 };
-        app.queue.jobs.push(job);
-
-        app.process_disc_events();
-
-        assert_eq!(app.disc_state, DiscState::Ready);
-        assert!(app.disc_receiver.is_none());
-        assert!(matches!(
-            app.queue.jobs[0].status,
-            JobStatus::Skipped { .. }
-        ));
+        assert!(!app.folder_scan_active());
+        assert_eq!(
+            app.message.as_deref(),
+            Some(crate::i18n::t(
+                app.config.language,
+                crate::i18n::Msg::NoVideoFiles
+            ))
+        );
     }
 
     #[test]
     fn track_confirmation_changes_only_configurable_jobs() {
-        let mut app = App::new();
+        let (mut app, sent, events) = attached_app();
         let mut active = EncodingJob::new(PathBuf::from("active.mkv"));
         active.status = JobStatus::Encoding { progress: 50.0 };
         let mut waiting = EncodingJob::new(PathBuf::from("waiting.mkv"));
@@ -5522,14 +3316,17 @@ pub(crate) mod tests {
             JobStatus::Encoding { .. }
         ));
 
+        assert!(sent.try_recv().is_err());
         app.queue.config_job_index = 1;
         app.confirm_track_config();
+        assert!(matches!(sent.try_recv(), Ok(ClientRequest::SetTracks(_))));
+        reply(&mut app, &events, RequestKind::SetTracks, Ok(json!({})));
         assert!(matches!(app.queue.jobs[1].status, JobStatus::Ready));
     }
 
     #[test]
     fn track_confirmation_wraps_around_to_earlier_unconfigured_jobs() {
-        let mut app = App::new();
+        let mut app = empty_app();
         app.queue.jobs = ["a.mkv", "b.mkv", "c.mkv"]
             .iter()
             .map(|name| {
@@ -5539,16 +3336,17 @@ pub(crate) mod tests {
             })
             .collect();
         app.queue.config_job_index = 2;
-
-        app.confirm_track_config();
-
+        app.current_screen = Screen::TrackConfig;
+        app.session.ids = vec![1, 2, 3];
+        app.session.tracks_in_flight = Some((3, false));
+        app.tracks_applied(&json!({}));
         assert_eq!(app.queue.config_job_index, 0);
         assert!(!app.encoding_active);
     }
 
     #[test]
     fn queue_enter_opens_the_highlighted_awaiting_job() {
-        let mut app = App::new();
+        let mut app = empty_app();
         let mut first = EncodingJob::new(PathBuf::from("first.mkv"));
         first.status = JobStatus::AwaitingConfig;
         let mut second = EncodingJob::new(PathBuf::from("second.mkv"));
@@ -5560,66 +3358,6 @@ pub(crate) mod tests {
 
         assert_eq!(app.queue.config_job_index, 1);
         assert_eq!(app.current_screen, Screen::TrackConfig);
-    }
-
-    #[test]
-    fn a_late_analysis_error_does_not_overwrite_a_failed_job() {
-        let mut app = App::new();
-        let mut job = EncodingJob::new(PathBuf::from("gone.mkv"));
-        job.status = JobStatus::Error {
-            message: "probe failed".to_string(),
-        };
-        app.queue.jobs.push(job);
-        app.queue.error_count = 1;
-
-        app.apply_analysis_result(0, Err(AppError::Analysis("late".to_string())));
-
-        assert!(matches!(
-            &app.queue.jobs[0].status,
-            JobStatus::Error { message } if message == "probe failed"
-        ));
-        assert_eq!(app.queue.error_count, 1);
-    }
-
-    #[test]
-    fn an_analysis_names_the_output_with_the_saved_suffix() {
-        let mut app = App::new();
-        app.saved_config.output.suffix = "_saved".to_string();
-        app.saved_config.output.same_directory = true;
-        app.saved_config.output.container = "mkv".to_string();
-        app.config = app.saved_config.clone();
-        app.config.output.suffix = "_unsaved".to_string();
-        let mut job = EncodingJob::new(PathBuf::from("/tmp/movie.mkv"));
-        job.status = JobStatus::Analyzing;
-        app.queue.jobs.push(job);
-        let exe = std::env::current_exe().unwrap();
-
-        app.apply_analysis_result(
-            0,
-            Ok(AnalysisResult {
-                metadata: crate::analyzer::VideoMetadata {
-                    width: 1920,
-                    height: 1080,
-                    hdr_type: HdrType::Sdr,
-                    dv_profile: None,
-                    dv_bl_compat: None,
-                    hdr10_static: None,
-                    hdr10_plus: false,
-                    codec_name: "h264".into(),
-                    frame_rate_num: 24,
-                    frame_rate_den: 1,
-                    duration_secs: 1.0,
-                },
-                audio_tracks: Vec::new(),
-                subtitle_tracks: Vec::new(),
-                source_identity: crate::queue::SourceIdentity::from_path(exe).unwrap(),
-            }),
-        );
-
-        assert_eq!(
-            app.queue.jobs[0].output_path,
-            Some(PathBuf::from("/tmp/movie_saved.mkv"))
-        );
     }
 
     /// A snapshot of one job with `status`, taken at `taken_ms`.
@@ -5756,7 +3494,7 @@ pub(crate) mod tests {
         let (mut app, _sent, events) = attached_app();
         app.current_screen = Screen::FileExplorer;
         app.selection_mode = SelectionMode::FolderRecursive;
-        app.scan_folder(PathBuf::from("/srv/media"), true);
+        app.scan_folder(Path::new("/srv/media"), true);
         assert!(app.folder_scan_active());
 
         reply(
@@ -5856,7 +3594,7 @@ pub(crate) mod tests {
                 app.message.as_deref(),
                 Some(crate::i18n::t(
                     app.config.language,
-                    crate::i18n::Msg::WebNothingAdded
+                    crate::i18n::Msg::NothingAdded
                 ))
             );
 
@@ -5905,61 +3643,5 @@ pub(crate) mod tests {
         );
         assert_eq!(sent_requests(&sent), vec![]);
         assert_eq!(app.queue.jobs.len(), 2);
-    }
-
-    /// A local app with one ripped Ready job that has no destination.
-    fn app_with_undeliverable_job() -> App {
-        let mut app = App::new();
-        let mut job = EncodingJob::new(PathBuf::from("ripped.mkv"));
-        job.status = JobStatus::Ready;
-        job.temporary = true;
-        job.metadata = Some(crate::analyzer::VideoMetadata {
-            width: 1920,
-            height: 1080,
-            hdr_type: crate::analyzer::HdrType::Sdr,
-            dv_profile: None,
-            dv_bl_compat: None,
-            hdr10_static: None,
-            hdr10_plus: false,
-            codec_name: "h264".into(),
-            frame_rate_num: 24,
-            frame_rate_den: 1,
-            duration_secs: 1.0,
-        });
-        job.source_identity = Some(crate::queue::SourceIdentity::from_metadata(
-            &std::fs::metadata(std::env::current_exe().unwrap()).unwrap(),
-        ));
-        app.queue.jobs.push(job);
-        app
-    }
-
-    #[test]
-    fn a_running_daemon_refuses_a_local_encode() {
-        let mut app = app_with_undeliverable_job();
-        app.daemon_running = || Some(4242);
-
-        app.start_encoding();
-
-        assert!(!app.encoding_active);
-        assert!(app.progress_receiver.is_none());
-        assert!(app.tui_lock.is_none());
-        assert!(matches!(app.queue.jobs[0].status, JobStatus::Ready));
-        assert_eq!(
-            app.message.as_deref(),
-            Some(crate::i18n::t(
-                app.config.language,
-                crate::i18n::Msg::DaemonStartedElsewhere
-            ))
-        );
-    }
-
-    #[test]
-    fn no_running_daemon_lets_a_local_encode_go_ahead() {
-        let mut app = app_with_undeliverable_job();
-        app.daemon_running = || None;
-
-        app.start_encoding();
-
-        assert!(matches!(app.queue.jobs[0].status, JobStatus::Error { .. }));
     }
 }

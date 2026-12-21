@@ -44,13 +44,12 @@ delete_processed_source = false # Allow source deletion when the output was crop
 delete_hdr10plus_source = false # Allow source deletion when the source's HDR10+ dynamic metadata is dropped
 
 [daemon]
-enabled = false            # Required before `--start` will start the daemon
 bind_address = "127.0.0.1" # Loopback by default; see the security notes in docs/daemon.md
 port = 8399
-browse_root = ""           # Confine the web file browser to this directory ("" = whole filesystem; required when binding off-loopback)
+browse_root = ""           # Confine the file browser to this directory ("" = whole filesystem; required when binding off-loopback)
 auth_token = ""            # API secret (empty or under 32 bytes = regenerate on next start)
 allow_insecure_lan = false # Required to bind off-loopback over plain HTTP
-behind_proxy = false       # Treat every web request as remote; set when a reverse proxy on this host forwards to the web UI
+behind_proxy = false       # Treat every request as remote; set when a reverse proxy on this host forwards to the daemon
 
 [disc]
 # makemkvcon_path = ""      # Unset: PATH, then the platform's MakeMKV install location
@@ -65,9 +64,13 @@ behind_proxy = false       # Treat every web request as remote; set when a rever
 
 **CRF selection.** With `crf_mode = "fixed"` every encode uses its tier's value from the presets table. With `"auto"`, that value is only the starting point of a sample search for the highest value that meets `vmaf_threshold` (see [Automatic CRF](usage.md#automatic-crf)). The search applies to whichever encoder is selected, through its own quality value (`crf`, `nvenc_cq`, `qsv_quality` or `amf_quality`). It needs VMAF: with `vmaf_enabled = false`, `auto` behaves like `fixed` and the TUI hides the row.
 
-**Output directory.** When `same_directory` is disabled, `output_directory` is required and must be an existing directory; a leading `~` is expanded. A saved directory that has since disappeared does not block saving other settings: the save goes through with a warning. In the web UI, a new or changed `output_directory` must exist and lie inside `browse_root` even while `same_directory` is on, since disc rips always write there; it cannot be cleared while ripped titles are waiting to encode.
+**Output directory.** When `same_directory` is disabled, `output_directory` is required and must be an existing directory; a leading `~` is expanded. A saved directory that has since disappeared does not block saving other settings: the save goes through with a warning. A new or changed `output_directory` must exist and lie inside `browse_root` even while `same_directory` is on, since disc rips always write there; it cannot be cleared while ripped titles are waiting to encode.
 
-**Settings screens.** Every field exists in both the TUI and web settings pages. The TUI hides rows that do not apply (per-tier values outside `custom`, VMAF options while VMAF is off, `film_grain` unless the encoder is SVT-AV1, picture options that depend on one that is off) and the web page greys them out or omits them. Remote browsers see the `[daemon]` and `[disc]` blocks read-only (see [Host-level settings](daemon.md#host-level-settings)). The web Settings tab re-reads the configuration each time it opens, unless it has unsaved edits.
+**Upgrading to 4.0.** `daemon.enabled` is no longer a setting. If it was `false` and a queue or backup exists, run `av1converter --start` once to allow saved work to resume. The daemon removes the obsolete key on startup. A non-loopback listener always needs an explicit start or a configured login service.
+
+**Settings screen.** The TUI hides rows that do not apply (per-tier values outside `custom`, VMAF options while VMAF is off, `film_grain` unless the encoder is SVT-AV1, picture options that depend on one that is off). Remote clients see the `[daemon]` and `[disc]` blocks read-only (see [Host-level settings](daemon.md#host-level-settings)). The attached TUI re-reads the configuration each time the Settings screen opens, unless it has unsaved edits.
+
+**Dependencies.** The Dependencies view the Settings screen opens with `d` lists every prerequisite (FFmpeg/FFprobe, the SVT-AV1 encoder, VMAF, Opus, libplacebo, MakeMKV) with its installed status and the install command for the current platform. The command is copyable (`y`); nothing is installed for you. Prerequisite checks look on `PATH` only — a `makemkvcon_path` outside `PATH` is still found at rip time but shows as missing here.
 
 **When changes apply.** Edits take effect once saved. Bind-address and port changes take effect after a daemon restart. Encoder, quality and output changes update waiting jobs; track defaults apply only to files added after the change.
 

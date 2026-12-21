@@ -16,8 +16,7 @@ pub fn format_duration(duration: Duration) -> String {
 
 /// Format a file size in human-readable form.
 ///
-/// Units are binary (1024-based) and carry the matching IEC labels. The web UI
-/// formats the sizes it computes itself the same way.
+/// Units are binary (1024-based) and carry the matching IEC labels.
 pub fn format_file_size(bytes: u64) -> String {
     const KIB: u64 = 1024;
     const MIB: u64 = 1024 * KIB;

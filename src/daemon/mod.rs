@@ -32,26 +32,38 @@ const HTTP_JOIN_GRACE: Duration = Duration::from_secs(5);
 /// Number of HTTP worker threads.
 pub(crate) const SERVER_THREADS: usize = 6;
 
-/// Bind the web server and append the bound address to `pid_path`.
-fn start_server_at(
-    listen: &str,
+/// Publish readiness only after the queue and stop mechanism are initialized.
+fn publish_listener(
+    server: &tiny_http::Server,
     pid_path: &std::path::Path,
-) -> Result<tiny_http::Server, AppError> {
-    let server = server::bind(listen)?;
-    if let Some(bound) = server.server_addr().to_ip() {
-        lifecycle::append_listen(pid_path, &bound.to_string()).map_err(|e| {
-            AppError::CommandExecution(format!(
-                "Failed to record the listen address in {}: {e}",
-                pid_path.display()
-            ))
-        })?;
-    }
-    Ok(server)
+    #[cfg(windows)] stop_event: &lifecycle::StopEvent,
+) -> Result<std::net::SocketAddr, AppError> {
+    let bound = server.server_addr().to_ip().expect("TCP listener");
+    #[cfg(windows)]
+    let record = format!("{bound}\n{}", stop_event.name());
+    #[cfg(not(windows))]
+    let record = bound.to_string();
+    lifecycle::append_listen(pid_path, &record).map_err(|e| {
+        AppError::CommandExecution(format!(
+            "Failed to record the listen address in {}: {e}",
+            pid_path.display()
+        ))
+    })?;
+    Ok(bound)
 }
 
-/// Bind the web server and record the bound address `--status` reads.
-fn start_server(listen: &str) -> Result<tiny_http::Server, AppError> {
-    start_server_at(listen, &lifecycle::pid_file())
+/// The bare address URL a daemon run reports: the bound address when one is
+/// recorded, otherwise the configured one. It never carries the token.
+pub fn listen_url(config: &crate::config::AppConfig) -> String {
+    listen_url_from(lifecycle::running_listen(), config)
+}
+
+fn listen_url_from(
+    live: Option<std::net::SocketAddr>,
+    config: &crate::config::AppConfig,
+) -> String {
+    let address = live.map_or_else(|| config.daemon.listen_address(), |bound| bound.to_string());
+    format!("http://{address}")
 }
 
 /// Stop the prober and kill tracked child processes after a startup failure.
@@ -63,7 +75,7 @@ fn abort_startup(shutdown: &Arc<AtomicBool>) {
 /// Run the headless daemon: web server + encoding orchestrator.
 /// Blocks until SIGINT/SIGTERM.
 #[allow(clippy::too_many_lines)]
-pub fn run_daemon(config: AppConfig) -> Result<(), AppError> {
+pub fn run_daemon(mut config: AppConfig, migrate: bool) -> Result<(), AppError> {
     let encoder_name = config.encoder.ffmpeg_name();
     let deps = state::Capabilities {
         ffmpeg: DependencyStatus::check(),
@@ -106,8 +118,23 @@ pub fn run_daemon(config: AppConfig) -> Result<(), AppError> {
         warn!("Daemon is network-facing over plain HTTP; use HTTPS termination or a trusted LAN");
     }
 
+    let server = Arc::new(server::bind(&listen)?);
+    #[cfg(windows)]
+    let stop_event = lifecycle::StopEvent::create()
+        .map_err(|e| AppError::CommandExecution(format!("Failed to create the stop event: {e}")))?;
+    let generate = config.daemon.auth_token.len() < 32;
+    if generate {
+        config.daemon.auth_token =
+            crate::config::DaemonConfig::generate_token().map_err(AppError::Config)?;
+    }
+    if generate || migrate {
+        config.save()?;
+    }
+    if generate {
+        println!("{}", t(lang, Msg::DaemonTokenGenerated));
+    }
     let queue_file = lifecycle::queue_file();
-    let (mut state, reprobe) = restore_state(config, &queue_file);
+    let (mut state, reprobe) = restore_state(config, &queue_file)?;
     state.deps = deps;
     let shared: SharedState = Arc::new(Mutex::new(state));
     let (analysis_tx, analysis_rx) = mpsc::channel::<(u64, Result<AnalysisResult, AppError>)>();
@@ -153,15 +180,6 @@ pub fn run_daemon(config: AppConfig) -> Result<(), AppError> {
         })
     };
 
-    // Now that the prober is listening, hand back the reloaded files that
-    // never got analyzed.
-    for request in reprobe {
-        if probe_tx.send(request).is_err() {
-            warn!("Analysis is not running; reloaded files will stay unanalyzed");
-            break;
-        }
-    }
-
     let handler = {
         let shutdown = shutdown.clone();
         ctrlc::set_handler(move || {
@@ -174,18 +192,24 @@ pub fn run_daemon(config: AppConfig) -> Result<(), AppError> {
         })
         .map_err(|e| AppError::CommandExecution(format!("Failed to set signal handler: {e}")))
     };
-    let server = Arc::new(match handler.and_then(|()| start_server(&listen)) {
-        Ok(server) => server,
-        Err(e) => {
-            abort_startup(&shutdown);
-            return Err(e);
+    let bound = handler
+        .and_then(|()| {
+            publish_listener(
+                &server,
+                &lifecycle::pid_file(),
+                #[cfg(windows)]
+                &stop_event,
+            )
+        })
+        .inspect_err(|_| abort_startup(&shutdown))?;
+    println!("{} http://{bound}", t(lang, Msg::DaemonListening));
+    info!("Daemon listening on http://{bound}");
+    for request in reprobe {
+        if probe_tx.send(request).is_err() {
+            warn!("Analysis is not running; reloaded files will stay unanalyzed");
+            break;
         }
-    });
-    // The bare address, not `url()`: in background mode stdout is the daemon
-    // log file, which carries no token. The tokenised URL is printed to the
-    // terminal by whoever started this process.
-    println!("{} http://{listen}", t(lang, Msg::DaemonListening));
-    info!("Web UI listening on http://{listen}");
+    }
     let server_handles: Vec<_> = (0..SERVER_THREADS)
         .map(|_| {
             let server = server.clone();
@@ -202,6 +226,11 @@ pub fn run_daemon(config: AppConfig) -> Result<(), AppError> {
     let mut last_save_warning = None;
     let mut disc_was_active = false;
     while !shutdown.load(Ordering::SeqCst) {
+        #[cfg(windows)]
+        if stop_event.is_signaled() {
+            shutdown.store(true, Ordering::SeqCst);
+            break;
+        }
         match analysis_rx.recv_timeout(TICK) {
             Ok((id, result)) => apply_analysis_result(&shared, id, result),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -414,22 +443,9 @@ fn drain_shutdown_channels(
 fn restore_state(
     config: AppConfig,
     queue_file: &std::path::Path,
-) -> (DaemonState, Vec<(u64, String)>) {
+) -> Result<(DaemonState, Vec<(u64, String)>), AppError> {
+    let root = config.resolved_browse_root().map_err(AppError::Config)?;
     let (mut restored, unreadable_queue) = crate::queue::state::load(queue_file);
-    let browse_root = config.daemon.browse_root.clone();
-    let root = if browse_root.is_empty() {
-        None
-    } else {
-        match std::path::PathBuf::from(&browse_root).canonicalize() {
-            Ok(root) => Some(root),
-            Err(e) => {
-                warn!(
-                    "browse_root {browse_root} cannot be resolved ({e}); saved jobs are kept as they are"
-                );
-                None
-            }
-        }
-    };
     if let Some(root) = root {
         // Missing files resolve through their deepest existing folder.
         let confine = |path: &std::path::Path| {
@@ -494,7 +510,7 @@ fn restore_state(
             reprobe.len()
         );
     }
-    (state, reprobe)
+    Ok((state, reprobe))
 }
 
 /// The size of a freshly ripped title's file, read outside the state lock.
@@ -822,9 +838,7 @@ fn add_paths(
     (added, duplicates, filtered)
 }
 
-/// Apply one finished analysis: mirror the TUI's `apply_analysis_results`,
-/// then resolve the Dolby Vision mode non-interactively and wait for the `WebUI`
-/// track confirmation.
+/// Apply the probe result and prepare the job for track confirmation.
 fn apply_analysis_result(shared: &SharedState, id: u64, result: Result<AnalysisResult, AppError>) {
     let mut state = lock(shared);
     let output_config = state.config.output.clone();
@@ -1191,8 +1205,46 @@ fn finish_job(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// The reported address is the bare bind address, and never carries the
+    /// access token or a token fragment.
+    #[test]
+    fn the_reported_address_never_carries_the_token() {
+        let mut config = AppConfig::default();
+        config.daemon.auth_token = "0123456789abcdef0123456789abcdef".to_string();
+        config.daemon.bind_address = "0.0.0.0".to_string();
+        let url = listen_url_from(None, &config);
+        assert_eq!(url, "http://0.0.0.0:8399");
+        assert!(!url.contains(&config.daemon.auth_token));
+        assert!(!url.contains("#token="));
+    }
+
+    /// A live bound address wins over the address the config file holds.
+    #[test]
+    fn a_live_bound_address_wins_over_the_edited_config() {
+        let mut config = AppConfig::default();
+        config.daemon.bind_address = "192.168.1.10".to_string();
+        let v4: std::net::SocketAddr = "127.0.0.1:8399".parse().unwrap();
+        assert_eq!(listen_url_from(Some(v4), &config), "http://127.0.0.1:8399");
+        let v6: std::net::SocketAddr = "[::1]:8399".parse().unwrap();
+        assert_eq!(listen_url_from(Some(v6), &config), "http://[::1]:8399");
+    }
+
+    /// The snapshot's queue state, as the attached TUI reads it.
+    fn queue_state_of(shared: &SharedState) -> crate::queue::QueueState {
+        let body = api::snapshot_wait(
+            shared,
+            None,
+            std::time::Duration::ZERO,
+            std::time::Duration::ZERO,
+        );
+        crate::daemon::client::parse_snapshot(body)
+            .expect("a snapshot")
+            .queue_state()
+            .0
+    }
 
     /// A ripped file whose name is not UTF-8 does not stop the queue from
     /// being saved.
@@ -1270,17 +1322,11 @@ mod tests {
     fn a_busy_address_fails_startup() {
         let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let busy = held.local_addr().unwrap().to_string();
-        let dir = std::env::temp_dir().join(format!("av1c_startup_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let pid_path = dir.join("daemon.pid");
-        std::fs::write(&pid_path, format!("{}", std::process::id())).unwrap();
-
-        let Err(refused) = start_server_at(&busy, &pid_path) else {
+        let Err(refused) = server::bind(&busy) else {
             panic!("a busy address must not bind");
         };
 
         assert!(matches!(refused, AppError::CommandExecution(_)));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A bound address that cannot be recorded fails startup instead of
@@ -1291,7 +1337,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let missing = dir.join("daemon.pid");
 
-        let Err(refused) = start_server_at("127.0.0.1:0", &missing) else {
+        let server = server::bind("127.0.0.1:0").unwrap();
+        #[cfg(windows)]
+        let event = lifecycle::StopEvent::create().unwrap();
+        let publish = || {
+            publish_listener(
+                &server,
+                &missing,
+                #[cfg(windows)]
+                &event,
+            )
+        };
+        let Err(refused) = publish() else {
             panic!("an unrecordable address must not start");
         };
 
@@ -1299,10 +1356,13 @@ mod tests {
 
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(&missing, format!("{}", std::process::id())).unwrap();
-        let Ok(server) = start_server_at("127.0.0.1:0", &missing) else {
+        let Ok(bound) = publish() else {
             panic!("a free address with a writable PID file starts");
         };
+        assert_eq!(bound, server.server_addr().to_ip().unwrap());
         let recorded = std::fs::read_to_string(&missing).unwrap();
+        #[cfg(windows)]
+        assert_eq!(recorded.lines().nth(2), Some(event.name()));
         assert_eq!(
             recorded.lines().nth(1).unwrap(),
             server.server_addr().to_ip().unwrap().to_string()
@@ -1341,10 +1401,11 @@ mod tests {
         assert!(killed, "the sleeping child outlived the failed startup");
     }
 
-    /// The CRF search progress and each encode's CRF reach the queue rows the
-    /// web UI reads, and a redone encode after VMAF goes back to encoding.
+    /// The CRF search progress and each encode's CRF reach the queue the
+    /// attached TUI reads, and a redone encode after VMAF goes back to
+    /// encoding.
     #[test]
-    fn the_crf_search_and_redone_encode_reach_the_queue_rows() {
+    fn the_crf_search_and_redone_encode_reach_the_queue() {
         let mut state = DaemonState::new(AppConfig::default());
         let mut job = EncodingJob::new(std::path::PathBuf::from("film.mkv"));
         job.status = JobStatus::Encoding { progress: 0.0 };
@@ -1357,15 +1418,11 @@ mod tests {
         let shared = Arc::new(Mutex::new(state));
 
         apply_worker_message(&shared, WorkerMessage::Searching(0, 40.0));
-        let row = &crate::daemon::api::queue(&shared)["jobs"][0];
-        assert_eq!(
-            row["status"],
-            serde_json::json!({"kind": "searching", "progress": 40.0})
-        );
-        assert_eq!(
-            crate::daemon::api::status(&shared)["current"]["status"]["kind"],
-            "searching"
-        );
+        let queue = queue_state_of(&shared);
+        assert!(matches!(
+            queue.jobs[0].status,
+            JobStatus::Searching { progress } if (progress - 40.0).abs() < f64::EPSILON
+        ));
 
         apply_worker_message(&shared, WorkerMessage::Crf(0, 30));
         apply_worker_message(&shared, WorkerMessage::Progress(0, 10.0));
@@ -1373,12 +1430,12 @@ mod tests {
         apply_worker_message(&shared, WorkerMessage::Crf(0, 26));
         apply_worker_message(&shared, WorkerMessage::Progress(0, 3.0));
 
-        let row = &crate::daemon::api::queue(&shared)["jobs"][0];
-        assert_eq!(row["crf"], 26);
-        assert_eq!(
-            row["status"],
-            serde_json::json!({"kind": "encoding", "progress": 3.0})
-        );
+        let queue = queue_state_of(&shared);
+        assert_eq!(queue.jobs[0].crf, Some(26));
+        assert!(matches!(
+            queue.jobs[0].status,
+            JobStatus::Encoding { progress } if (progress - 3.0).abs() < f64::EPSILON
+        ));
     }
 
     /// A late search report does not reopen a job that already finished.
@@ -1403,10 +1460,10 @@ mod tests {
         ));
     }
 
-    /// The detected crop and deinterlace reach the job and the queue rows the
-    /// web UI reads; a later encode that applies none clears them.
+    /// The detected crop and deinterlace reach the job and the queue the
+    /// attached TUI reads; a later encode that applies none clears them.
     #[test]
-    fn the_picture_processing_reaches_the_queue_rows() {
+    fn the_picture_processing_reaches_the_queue() {
         use crate::analyzer::picture::{Crop, FieldTreatment, PictureFilter};
         let mut state = DaemonState::new(AppConfig::default());
         let mut job = EncodingJob::new(std::path::PathBuf::from("dvd.mkv"));
@@ -1431,20 +1488,18 @@ mod tests {
         apply_worker_message(&shared, WorkerMessage::Picture(0, filter));
 
         assert_eq!(lock(&shared).queue.state.jobs[0].picture, Some(filter));
-        assert_eq!(
-            crate::daemon::api::queue(&shared)["jobs"][0]["picture"],
-            "cropped to 704×480, inverse telecined"
-        );
+        let queue = queue_state_of(&shared);
+        assert_eq!(queue.jobs[0].picture, Some(filter));
 
         apply_worker_message(&shared, WorkerMessage::Picture(0, PictureFilter::default()));
 
         assert_eq!(lock(&shared).queue.state.jobs[0].picture, None);
-        assert!(crate::daemon::api::queue(&shared)["jobs"][0]["picture"].is_null());
+        assert_eq!(queue_state_of(&shared).jobs[0].picture, None);
     }
 
-    /// A kept source with a reason reaches the queue rows the web UI reads.
+    /// A kept source with a reason reaches the queue the attached TUI reads.
     #[test]
-    fn a_kept_source_reason_reaches_the_queue_rows() {
+    fn a_kept_source_reason_reaches_the_queue() {
         let mut state = DaemonState::new(AppConfig::default());
         let mut job = EncodingJob::new(std::path::PathBuf::from("kept.mkv"));
         job.status = JobStatus::Encoding { progress: 90.0 };
@@ -1466,9 +1521,24 @@ mod tests {
             Some(crate::encoder::KeepReason::Symlink)
         );
         assert_eq!(
-            crate::daemon::api::queue(&shared)["jobs"][0]["source_kept_reason"],
-            "the source is a symbolic link"
+            queue_state_of(&shared).jobs[0].source_kept_reason,
+            Some(crate::encoder::KeepReason::Symlink)
         );
+    }
+
+    /// Run one ready fixture through the daemon worker and its normal result handling.
+    pub(crate) fn encode_fixture(shared: &SharedState) -> EncodingJob {
+        let (tx, rx) = mpsc::channel();
+        maybe_start_session(shared, &tx);
+        assert!(lock(shared).encoding_active);
+        let deadline = Instant::now() + std::time::Duration::from_secs(300);
+        while lock(shared).encoding_active {
+            let msg = rx
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap();
+            apply_worker_message(shared, msg);
+        }
+        queue_state_of(shared).jobs.remove(0)
     }
 
     #[test]
@@ -1476,6 +1546,9 @@ mod tests {
         let mut state = DaemonState::new(AppConfig::default());
         let mut active = EncodingJob::new(std::path::PathBuf::from("active.mkv"));
         active.status = JobStatus::Encoding { progress: 50.0 };
+        let output = std::env::temp_dir().join(format!("av1c_size_{}", std::process::id()));
+        std::fs::write(&output, b"encoded").unwrap();
+        active.output_path = Some(output.clone());
         let active_id = state.queue.push(active);
         let mut waiting = EncodingJob::new(std::path::PathBuf::from("waiting.mkv"));
         waiting.status = JobStatus::Ready;
@@ -1489,6 +1562,8 @@ mod tests {
         let shared = Arc::new(Mutex::new(state));
 
         apply_worker_message(&shared, WorkerMessage::Done(0));
+        std::fs::remove_file(output).unwrap();
+        assert_eq!(queue_state_of(&shared).jobs[0].output_size, Some(7));
 
         let state = lock(&shared);
         assert!(!state.encoding_active);
@@ -1499,7 +1574,7 @@ mod tests {
         assert!(matches!(state.queue.state.jobs[1].status, JobStatus::Ready));
     }
 
-    /// The dashboard reads `current_job_index` from the moment a session
+    /// The TUI reads `current_job_index` from the moment a session
     /// starts, before the first progress line arrives.
     #[test]
     fn a_started_session_points_current_job_at_the_encoding_job() {
@@ -1918,7 +1993,7 @@ mod tests {
             ..AppConfig::default()
         };
 
-        let (state, reprobe) = restore_state(config, &queue_file);
+        let (state, reprobe) = restore_state(config, &queue_file).unwrap();
         assert!(matches!(
             state.queue.state.jobs[0].status,
             JobStatus::Error { .. }
@@ -1935,7 +2010,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unreadable_queue_file_is_reported_in_the_status() {
+    fn an_unreadable_queue_file_is_reported_in_the_snapshot() {
         let base = std::env::temp_dir().join(format!("av1c_restore_bad_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
@@ -1949,13 +2024,20 @@ mod tests {
             ..AppConfig::default()
         };
 
-        let (state, _) = restore_state(config, &queue_file);
+        let (state, _) = restore_state(config, &queue_file).unwrap();
         let kept = state.unreadable_queue.clone().expect("the file is kept");
         assert_eq!(std::fs::read(&kept).unwrap(), b"{not json");
         let shared: SharedState = Arc::new(Mutex::new(state));
+        let body = api::snapshot_wait(
+            &shared,
+            None,
+            std::time::Duration::ZERO,
+            std::time::Duration::ZERO,
+        );
+        let snapshot = crate::daemon::client::parse_snapshot(body).expect("a snapshot");
         assert_eq!(
-            api::status(&shared)["unreadable_queue"],
-            serde_json::json!(kept.display().to_string())
+            snapshot.unreadable_queue.as_deref(),
+            Some(kept.display().to_string().as_str())
         );
         let _ = std::fs::remove_dir_all(base);
     }
@@ -1999,7 +2081,7 @@ mod tests {
             ..AppConfig::default()
         };
 
-        let (state, reprobe) = restore_state(config_with_root(&root), &queue_file);
+        let (state, reprobe) = restore_state(config_with_root(&root), &queue_file).unwrap();
         let jobs = &state.queue.state.jobs;
         assert!(matches!(jobs[0].status, JobStatus::Done));
         assert_eq!(jobs[0].path, root.canonicalize().unwrap().join("movie.mkv"));
@@ -2007,11 +2089,12 @@ mod tests {
         assert!(matches!(jobs[1].status, JobStatus::Analyzing));
         assert!(reprobe.iter().any(|(id, _)| *id == 2));
 
-        // A root that is not mounted leaves every saved job as it was.
-        let (state, _) = restore_state(config_with_root(&base.join("unmounted")), &queue_file);
-        let jobs = &state.queue.state.jobs;
-        assert!(matches!(jobs[0].status, JobStatus::Done));
-        assert_eq!(jobs[0].path, root.join("movie.mkv"));
+        let saved = std::fs::read(&queue_file).unwrap();
+        assert!(matches!(
+            restore_state(config_with_root(&base.join("unmounted")), &queue_file),
+            Err(AppError::Config(_))
+        ));
+        assert_eq!(std::fs::read(&queue_file).unwrap(), saved);
         let _ = std::fs::remove_dir_all(base);
     }
 

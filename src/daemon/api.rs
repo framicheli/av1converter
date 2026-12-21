@@ -9,7 +9,6 @@ use crate::queue::{
     EncodingJob, JobStatus, collect_video_files_cancellable_result, collect_video_files_within,
     is_video_file, make_output_paths_unique,
 };
-use crate::tracks::TrackSelection;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -46,6 +45,10 @@ pub fn snapshot(shared: &SharedState) -> (Value, String, u64) {
         "eta_secs": queue.estimated_time_remaining().map(|d| d.as_secs()),
         "encoding_active": state.encoding_active,
         "recursive_scan_active": state.recursive_scan_active,
+        "unreadable_queue": state
+            .unreadable_queue
+            .as_ref()
+            .map(|p| p.display().to_string()),
         "disc": {
             "drives": disc.drives,
             "scanned_source": disc.scanned_source,
@@ -99,194 +102,6 @@ pub fn snapshot_wait(
     }
 }
 
-/// Dashboard poll: overall daemon and encode-session status.
-pub fn status(shared: &SharedState) -> Value {
-    let state = lock(shared);
-    let queue = &state.queue.state;
-
-    // Current is the encoding index while it holds an encode or a verify, and
-    // otherwise the first ripping or analyzing job in the queue.
-    let current_index = Some(queue.current_job_index)
-        .filter(|i| {
-            queue.jobs.get(*i).is_some_and(|job| {
-                matches!(
-                    job.status,
-                    JobStatus::Searching { .. } | JobStatus::Encoding { .. } | JobStatus::Verifying
-                )
-            })
-        })
-        .or_else(|| {
-            queue.jobs.iter().position(|job| {
-                matches!(job.status, JobStatus::Ripping { .. } | JobStatus::Analyzing)
-            })
-        });
-    let current = current_index.and_then(|i| {
-        queue.jobs.get(i).map(|job| {
-            json!({
-                "id": state.queue.ids().get(i),
-                "filename": job.filename(),
-                "status": status_json(&job.status),
-            })
-        })
-    });
-
-    let ready = queue
-        .jobs
-        .iter()
-        .filter(|j| matches!(j.status, JobStatus::Ready))
-        .count();
-    let pending = queue
-        .jobs
-        .iter()
-        .filter(|j| matches!(j.status, JobStatus::Pending))
-        .count();
-    let analyzing = queue
-        .jobs
-        .iter()
-        .filter(|j| matches!(j.status, JobStatus::Analyzing))
-        .count();
-    let awaiting_config = queue
-        .jobs
-        .iter()
-        .filter(|j| matches!(j.status, JobStatus::AwaitingConfig))
-        .count();
-    let active = queue
-        .jobs
-        .iter()
-        .filter(|j| !is_terminal(&j.status))
-        .count();
-    let (saved_bytes, saved_human) = queue.total_space_saved();
-
-    json!({
-        "version": env!("CARGO_PKG_VERSION"),
-        "encoder": state.config.encoder.display_name_in(state.config.language),
-        "language": state.config.language,
-        "deps": {
-            "ffmpeg": state.deps.ffmpeg,
-            "vmaf": state.deps.vmaf,
-            "opus": state.deps.opus,
-            "encoder": state.deps.encoder,
-        },
-        "unreadable_queue": state.unreadable_queue.as_ref().map(|p| p.display().to_string()),
-        "vmaf_enabled": state.config.quality.vmaf_enabled,
-        "vmaf_threshold": state.config.quality.vmaf_threshold,
-        "encoding_active": state.encoding_active,
-        "uptime_secs": state.started_at.elapsed().as_secs(),
-        "overall_progress": queue.overall_progress(),
-        "eta_secs": queue.estimated_time_remaining().map(|d| d.as_secs()),
-        "elapsed_secs": queue.elapsed_time().map(|d| d.as_secs()),
-        "counts": {
-            "total": queue.jobs.len(),
-            "active": active,
-            "pending": pending,
-            "analyzing": analyzing,
-            "awaiting_config": awaiting_config,
-            "ready": ready,
-            "converted": queue.converted_count,
-            // `skipped_count` includes the cancelled jobs.
-            "skipped": queue.skipped_count.saturating_sub(queue.cancelled_count),
-            "cancelled": queue.cancelled_count,
-            "errors": queue.error_count,
-        },
-        "total_space_saved": { "bytes": saved_bytes, "human": saved_human },
-        "current": current,
-        // Disc state rides along here; the dashboard already polls this.
-        "disc": disc_status(&state.disc),
-    })
-}
-
-fn disc_status(disc: &super::state::DiscSession) -> Value {
-    let titles: Vec<Value> = disc
-        .titles
-        .iter()
-        .map(|title| {
-            json!({
-                "id": title.id,
-                "name": title.name,
-                "duration_secs": title.duration.as_secs(),
-                "duration": crate::utils::format_duration(title.duration),
-                "size_bytes": title.size_bytes,
-                "size": crate::utils::format_file_size(title.size_bytes),
-                "chapters": title.chapters,
-                "tracks": title.tracks,
-            })
-        })
-        .collect();
-
-    // A scan names the source it came from: a drive id, or the folder path.
-    let (drive, folder) = match disc.scanned_source.as_ref() {
-        Some(crate::disc::DiscSource::Drive(drive)) => (json!(drive.id), Value::Null),
-        Some(crate::disc::DiscSource::Folder(path)) => (Value::Null, json!(path.to_string_lossy())),
-        None => (Value::Null, Value::Null),
-    };
-
-    // A drive listing holds the drive but is not a run the client can act on.
-    json!({
-        "active": disc.active && !disc.listing,
-        "scanning": disc.scanning,
-        "drive": drive,
-        "folder": folder,
-        "disc_type": disc.disc_type,
-        "titles": titles,
-        "error": disc.error,
-    })
-}
-
-/// Full job list for the queue tab.
-pub fn queue(shared: &SharedState) -> Value {
-    let state = lock(shared);
-    let jobs: Vec<Value> = state
-        .queue
-        .jobs_with_ids()
-        .enumerate()
-        .map(|(index, (id, job))| {
-            let saved_percent = job.size_reduction().map(|(_, percent)| percent);
-            let can_move_up = state.queue.state.can_move_ready_up(index);
-            let vmaf = match job.status {
-                JobStatus::DoneWithVmaf { score } => Some(score),
-                JobStatus::QualityWarning { vmaf, .. } => Some(vmaf),
-                _ => None,
-            };
-            json!({
-                "id": id,
-                "filename": job.filename(),
-                "path": job.path.to_string_lossy(),
-                "output_path": job.output_path.as_ref().map(|p| p.to_string_lossy()),
-                "status": status_json(&job.status),
-                // Null until the probe has run; the page shows a placeholder.
-                "resolution": job.metadata.as_ref().map(|_| job.resolution_string()),
-                "hdr": job.metadata.as_ref().map(|_| job.hdr_string()),
-                "remux_only": job.remux_only,
-                "source_size": job.source_size,
-                "output_size": job.output_size,
-                "saved_percent": saved_percent,
-                "source_deleted": job.source_deleted,
-                // A ripped file whose staging copy is deleted with the job.
-                "temporary": job.temporary,
-                "tracks_editable": tracks_editable(&state, id, job),
-                "can_move_up": can_move_up,
-                "crf": job.crf,
-                "source_kept_vmaf": job.source_kept_vmaf,
-                "source_kept_reason": job
-                    .source_kept_reason
-                    .map(|reason| crate::i18n::t(state.config.language, reason.msg())),
-                "picture": job
-                    .picture
-                    .and_then(|picture| picture.summary(state.config.language)),
-                "output_name": job
-                    .output_path
-                    .as_ref()
-                    .and_then(|path| path.file_name())
-                    .map(|name| name.to_string_lossy()),
-                "quality": vmaf
-                    .filter(|score| score.is_finite())
-                    .map(|score| crate::i18n::quality_description(state.config.language, score)),
-            })
-        })
-        .collect();
-    json!({ "jobs": jobs })
-}
-
 /// Whether a job's tracks can still be changed. False once its encode is under
 /// way, with the selection already in the running `FFmpeg` command.
 fn tracks_editable(state: &super::state::DaemonState, id: u64, job: &EncodingJob) -> bool {
@@ -302,139 +117,6 @@ pub(crate) fn dv_mode_name(mode: DvMode) -> &'static str {
         DvMode::KeepDolbyVision => DV_KEEP,
         DvMode::ToHdr10 => DV_HDR10,
     }
-}
-
-/// One job's audio and subtitle tracks, with the current per-track choices.
-#[allow(clippy::too_many_lines)]
-pub fn job_tracks(shared: &SharedState, id_param: &str) -> (u16, Value) {
-    let Ok(id) = id_param.parse::<u64>() else {
-        return (400, json!({"error": "missing or invalid 'id'"}));
-    };
-    let state = lock(shared);
-    let audio_config = state.config.audio.clone();
-    let encoder = state.config.encoder;
-    let Some(job) = state.queue.job_by_id(id) else {
-        return (404, json!({"error": "unknown job id"}));
-    };
-    let remaining = state
-        .queue
-        .jobs_with_ids()
-        .filter(|(other_id, other)| {
-            *other_id != id && matches!(other.status, JobStatus::AwaitingConfig)
-        })
-        .count();
-
-    // The output path with remux off and on: a remux keeps the source container.
-    let outputs = [false, true].map(|remux_only| {
-        let mut probe = job.clone();
-        probe.remux_only = remux_only;
-        probe.generate_output_path(&state.config.output);
-        probe.output_path.unwrap_or_default()
-    });
-    let output = &outputs[usize::from(job.remux_only)];
-
-    // Resolved to the bitrate the encoder is asked for, including
-    // already-Opus tracks, which are left alone.
-    let plan = job
-        .track_selection
-        .resolve_for(&job.audio_tracks, &audio_config, output);
-    let audio: Vec<Value> = job
-        .audio_tracks
-        .iter()
-        .map(|track| {
-            // The Opus bitrate the container forces on this track when copied.
-            let copied = TrackSelection {
-                audio_indices: vec![track.index],
-                ..TrackSelection::default()
-            };
-            let forced_kbps = |output: &Path| {
-                copied
-                    .resolve_for(&job.audio_tracks, &audio_config, output)
-                    .audio
-                    .first()
-                    .and_then(|p| p.opus_kbps)
-            };
-            json!({
-                "index": track.index,
-                "name": track.display_name(),
-                "codec": track.codec,
-                "channels": track.channels,
-                "bitrate": track.bitrate_string(),
-                "sample_rate": track.sample_rate_string(),
-                "selected": job.track_selection.audio_indices.contains(&track.index),
-                "opus": job.track_selection.is_opus(track.index),
-                "opus_kbps": plan
-                    .audio
-                    .iter()
-                    .find(|p| p.source_index == track.index)
-                    .and_then(|p| p.opus_kbps),
-                "container_opus_kbps": {
-                    "encode": forced_kbps(&outputs[0]),
-                    "remux": forced_kbps(&outputs[1]),
-                },
-            })
-        })
-        .collect();
-
-    let subtitles: Vec<Value> = job
-        .subtitle_tracks
-        .iter()
-        .map(|track| {
-            let dropped = |output: &Path| {
-                crate::tracks::subtitle_codecs_for(output, std::slice::from_ref(track))
-                    .first()
-                    .is_some_and(Option::is_none)
-            };
-            json!({
-                "index": track.index,
-                "name": track.display_name(),
-                "selected": job.track_selection.subtitle_indices.contains(&track.index),
-                "container_drops": {
-                    "encode": dropped(&outputs[0]),
-                    "remux": dropped(&outputs[1]),
-                },
-            })
-        })
-        .collect();
-
-    // A DV choice only exists for a Dolby Vision source. `can_keep` carries the
-    // encoder constraint to the UI, which refuses the option without it.
-    let dv = job
-        .metadata
-        .as_ref()
-        .filter(|meta| meta.hdr_type == HdrType::DolbyVision)
-        .map(|meta| {
-            // A stored mode applies only on SVT-AV1; other encoders write HDR10.
-            let effective = job
-                .dv_mode
-                .filter(|_| encoder == Encoder::SvtAv1)
-                .unwrap_or_else(|| resolved_dv_mode(encoder, meta.dv_profile));
-            json!({
-                "profile": meta.dv_profile,
-                "mode": dv_mode_name(effective),
-                "recommended": dv_mode_name(resolved_dv_mode(encoder, meta.dv_profile)),
-                "can_keep": encoder == Encoder::SvtAv1,
-            })
-        });
-
-    (
-        200,
-        json!({
-            "id": id,
-            "filename": job.filename(),
-            "editable": tracks_editable(&state, id, job),
-            "audio": audio,
-            "subtitles": subtitles,
-            "remux_only": job.remux_only,
-            "output_names": outputs
-                .iter()
-                .map(|path| path.file_name().map(|name| name.to_string_lossy()))
-                .collect::<Vec<_>>(),
-            "dv": dv,
-            "hdr10_plus": job.metadata.as_ref().is_some_and(|meta| meta.hdr10_plus),
-            "remaining": remaining,
-        }),
-    )
 }
 
 /// Read a JSON array of track indices. An absent key yields `current`; a
@@ -965,7 +647,7 @@ pub fn queue_clear_finished(shared: &SharedState, body: &Value) -> (u16, Value) 
         return (
             409,
             json!({
-                "error": crate::i18n::t(lang, crate::i18n::Msg::WebClearFinishedRipPrompt),
+                "error": crate::i18n::t(lang, crate::i18n::Msg::ClearFinishedRipPrompt),
                 "needs_confirm": true,
             }),
         );
@@ -1076,26 +758,6 @@ fn redacted(config: &AppConfig) -> Value {
         *token = json!("");
     }
     value
-}
-
-/// The web UI's strings, resolved for the configured language: a flat
-/// `key -> text` map of [`crate::i18n::WEB_KEYS`]. Not content-negotiated —
-/// the language comes from the config, as it does for the TUI.
-pub fn strings(shared: &SharedState) -> Value {
-    let lang = lock(shared).config.language;
-    let mut map: serde_json::Map<String, Value> = crate::i18n::WEB_KEYS
-        .iter()
-        .map(|(key, msg)| ((*key).to_string(), Value::from(crate::i18n::t(lang, *msg))))
-        .collect();
-
-    // The page sets `<html lang>` from this, taken from the serde rename the
-    // config file uses.
-    let code = serde_json::to_value(lang)
-        .ok()
-        .and_then(|v| v.as_str().map(str::to_owned))
-        .unwrap_or_else(|| "en".to_string());
-    map.insert("html_lang".to_string(), Value::from(code));
-    map.into()
 }
 
 // Disc ripping. The drive is attached to this machine; a drive or title is
@@ -1418,32 +1080,8 @@ pub fn settings_get(shared: &SharedState) -> Value {
 }
 
 /// Report host-level settings capabilities for the current connection.
-pub fn settings_access(shared: &SharedState, local_request: bool) -> Value {
-    json!({
-        "local": local_request,
-        "autostart_supported": crate::daemon::service::supported(),
-        "autostart": crate::daemon::service::installed(),
-        "auth_token_set": !lock(shared).config.daemon.auth_token.is_empty(),
-        "setting_paths": crate::config::settings::SERIALIZED_SETTING_PATHS,
-        "preset_tables": preset_tables(),
-    })
-}
-
-/// The per-tier values each named quality preset writes into the config.
-fn preset_tables() -> Value {
-    let mut tables = serde_json::Map::new();
-    for preset in crate::config::QualityPreset::ALL {
-        if let Some(tables_for) = preset.presets() {
-            let name = serde_json::to_value(preset).unwrap_or(Value::Null);
-            if let Some(name) = name.as_str() {
-                tables.insert(
-                    name.to_string(),
-                    serde_json::to_value(tables_for).unwrap_or(Value::Null),
-                );
-            }
-        }
-    }
-    Value::Object(tables)
+pub fn settings_access(local_request: bool) -> Value {
+    json!({ "local": local_request })
 }
 
 /// Overlay `patch` onto `base`: objects merge key by key, and any other value
@@ -1659,91 +1297,14 @@ pub fn settings_service_post(
     let _writing = SETTINGS_WRITES
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    // The config write runs with no lock held.
-    let enabled_config = if enabled {
-        let config = {
-            let state = lock(shared);
-            if state.config.daemon.enabled {
-                None
-            } else {
-                let mut config = state.config.clone();
-                config.daemon.enabled = true;
-                Some(config)
-            }
-        };
-        match config {
-            None => false,
-            Some(config) => {
-                if let Err(error) = config.save() {
-                    return (
-                        500,
-                        json!({"error": t(lock(shared).config.language, Msg::ErrEnableDaemon)
-                            .replace("{error}", &error.to_string())}),
-                    );
-                }
-                lock(shared).config.daemon.enabled = true;
-                true
-            }
-        }
-    } else {
-        false
-    };
     let result = if enabled {
         crate::daemon::service::install().map(|_| ())
     } else {
         crate::daemon::service::uninstall_keep_running()
     };
     match result {
-        Ok(()) => (
-            200,
-            json!({
-                "enabled": crate::daemon::service::installed(),
-                "daemon_enabled": lock(shared).config.daemon.enabled,
-            }),
-        ),
-        Err(error) => {
-            if enabled_config {
-                let mut config = lock(shared).config.clone();
-                config.daemon.enabled = false;
-                if config.save().is_ok() {
-                    lock(shared).config.daemon.enabled = false;
-                }
-            }
-            (500, json!({"error": error.to_string()}))
-        }
-    }
-}
-
-/// Serialize a job status as a tagged JSON object.
-fn status_json(status: &JobStatus) -> Value {
-    match status {
-        JobStatus::Pending => json!({"kind": "pending"}),
-        JobStatus::Analyzing => json!({"kind": "analyzing"}),
-        JobStatus::AwaitingConfig => json!({"kind": "awaiting_config"}),
-        JobStatus::Ready => json!({"kind": "ready"}),
-        JobStatus::Encoding { progress } => json!({"kind": "encoding", "progress": progress}),
-        JobStatus::Ripping { progress } => json!({"kind": "ripping", "progress": progress}),
-        JobStatus::Searching { progress } => json!({"kind": "searching", "progress": progress}),
-        JobStatus::Verifying => json!({"kind": "verifying"}),
-        JobStatus::Done => json!({"kind": "done"}),
-        JobStatus::DoneWithVmaf { score } => json!({"kind": "done_vmaf", "vmaf": score}),
-        JobStatus::DoneVmafFailed { reason } => {
-            json!({"kind": "done_vmaf_failed", "reason": reason})
-        }
-        JobStatus::Skipped { reason } => json!({"kind": "skipped", "reason": reason}),
-        JobStatus::Error { message } => json!({"kind": "error", "message": message}),
-        JobStatus::QualityWarning {
-            vmaf,
-            min_score,
-            threshold,
-        } => {
-            json!({
-                "kind": "quality_warning",
-                "vmaf": vmaf,
-                "min_score": min_score,
-                "threshold": threshold,
-            })
-        }
+        Ok(()) => (200, json!({"enabled": crate::daemon::service::installed()})),
+        Err(error) => (500, json!({"error": error.to_string()})),
     }
 }
 
@@ -1752,12 +1313,13 @@ mod tests {
     #[cfg(unix)]
     use super::{Msg, fs_browse};
     use super::{
-        RecursiveScanGuard, queue, queue_cancel, queue_cancel_analysis, queue_clear_finished,
-        queue_move_up, queue_remove, settings_access, status, within_root,
+        RecursiveScanGuard, queue_cancel, queue_cancel_analysis, queue_clear_finished,
+        queue_move_up, queue_remove, settings_access, tracks_editable, within_root,
     };
     use super::{SharedState, Value, json, queue_add};
     use super::{snapshot, snapshot_wait};
     use crate::config::{AppConfig, DaemonConfig};
+    use crate::daemon::client::parse_snapshot;
     use crate::daemon::state::{DaemonState, EncodeSession, lock};
     use crate::queue::{EncodingJob, JobStatus};
     use std::path::PathBuf;
@@ -1890,19 +1452,9 @@ mod tests {
     }
 
     #[test]
-    fn settings_access_carries_the_named_preset_tables() {
-        let shared = Arc::new(Mutex::new(DaemonState::new(AppConfig::default())));
-
-        let body = settings_access(&shared, true);
-
-        let expected = serde_json::to_value(
-            crate::config::QualityPreset::High
-                .presets()
-                .expect("high is a named preset"),
-        )
-        .unwrap();
-        assert_eq!(body["preset_tables"]["high"], expected);
-        assert_eq!(body["preset_tables"]["custom"], serde_json::Value::Null);
+    fn settings_access_reports_only_whether_the_request_is_local() {
+        assert_eq!(settings_access(true), serde_json::json!({"local": true}));
+        assert_eq!(settings_access(false), serde_json::json!({"local": false}));
     }
 
     #[test]
@@ -1972,9 +1524,22 @@ mod tests {
             job.status = status;
             state.queue.push(job);
         }
+        let encode = Arc::new(AtomicBool::new(false));
+        let rip = Arc::new(AtomicBool::new(false));
+        let mut active = EncodingJob::new(PathBuf::from("active.mkv"));
+        active.status = JobStatus::Encoding { progress: 50.0 };
+        state.session = Some(EncodeSession {
+            job_ids: vec![state.queue.push(active)],
+            cancel_flag: encode.clone(),
+        });
+        state.encoding_active = true;
+        state.disc.active = true;
+        state.disc.cancel_flag = Some(rip.clone());
         let shared = Arc::new(Mutex::new(state));
 
         let (code, body) = queue_cancel_analysis(&shared);
+        assert!(!encode.load(std::sync::atomic::Ordering::Acquire));
+        assert!(!rip.load(std::sync::atomic::Ordering::Acquire));
 
         assert_eq!((code, body["skipped"].as_u64()), (200, Some(2)));
         let state = lock(&shared);
@@ -1988,6 +1553,7 @@ mod tests {
         assert!(matches!(statuses[1], JobStatus::Skipped { .. }));
         assert!(matches!(statuses[2], JobStatus::Ready));
         assert!(matches!(statuses[3], JobStatus::DoneWithVmaf { .. }));
+        assert!(matches!(statuses[4], JobStatus::Encoding { .. }));
         assert_eq!(state.queue.state.cancelled_count, 2);
         assert_eq!(state.queue.state.skipped_count, 2);
     }
@@ -2108,7 +1674,7 @@ mod tests {
     }
 
     #[test]
-    fn queue_rows_carry_crf_output_name_and_source_kept() {
+    fn the_snapshot_carries_crf_and_source_retention() {
         let mut state = DaemonState::new(AppConfig::default());
         let mut job = EncodingJob::new(PathBuf::from("/x/in.mkv"));
         job.status = JobStatus::DoneWithVmaf { score: 96.0 };
@@ -2117,83 +1683,33 @@ mod tests {
         job.output_path = Some(PathBuf::from("/x/out.mkv"));
         state.queue.push(job);
         let shared = Arc::new(Mutex::new(state));
-        let row = &queue(&shared)["jobs"][0];
-        assert_eq!(row["crf"], 30);
-        assert_eq!(row["source_kept_vmaf"], 91.0);
-        assert_eq!(row["output_name"], "out.mkv");
-        assert_eq!(
-            row["quality"],
-            crate::i18n::quality_description(crate::i18n::Language::English, 96.0)
-        );
+
+        let body = snapshot_wait(&shared, None, Duration::ZERO, Duration::ZERO);
+        let (queue, _) = parse_snapshot(body).expect("a snapshot").queue_state();
+        let job = &queue.jobs[0];
+        assert_eq!(job.crf, Some(30));
+        assert_eq!(job.source_kept_vmaf, Some(91.0));
+        assert_eq!(job.output_path, Some(PathBuf::from("/x/out.mkv")));
     }
 
+    /// The snapshot carries the exact session counters: `count_cancelled`
+    /// counts a job as skipped and cancelled, and the display subtracts.
     #[test]
-    fn status_reports_dependencies_and_vmaf() {
-        let mut state = DaemonState::new(AppConfig::default());
-        state.deps.vmaf = false;
-        state.deps.encoder = false;
-        let threshold = state.config.quality.vmaf_threshold;
-        let shared = Arc::new(Mutex::new(state));
-        let value = status(&shared);
-        assert_eq!(value["deps"]["vmaf"], false);
-        assert_eq!(value["deps"]["encoder"], false);
-        assert_eq!(value["deps"]["opus"], true);
-        assert_eq!(value["vmaf_threshold"], threshold);
-        // The web UI reads a drop in this value as a restart.
-        assert!(value["uptime_secs"].is_u64());
-        // The web UI reloads its strings when this stops matching its own.
-        assert_eq!(value["language"], "en");
-    }
-
-    /// Ripping, analyzing, verifying and encoding each report as the current job.
-    #[test]
-    fn every_working_phase_is_reported_as_current() {
-        for (phase, kind) in [
-            (JobStatus::Ripping { progress: 12.5 }, "ripping"),
-            (JobStatus::Analyzing, "analyzing"),
-            (JobStatus::Searching { progress: 20.0 }, "searching"),
-            (JobStatus::Verifying, "verifying"),
-            (JobStatus::Encoding { progress: 40.0 }, "encoding"),
-        ] {
-            let mut state = DaemonState::new(AppConfig::default());
-            let mut job = EncodingJob::new(PathBuf::from("/tmp/movie.mkv"));
-            job.status = phase;
-            state.queue.push(job);
-            let shared = Arc::new(Mutex::new(state));
-
-            let current = &status(&shared)["current"];
-            assert_eq!(current["filename"], "movie.mkv", "for {kind}");
-            assert_eq!(current["status"]["kind"], kind);
-        }
-    }
-
-    /// A queue holding only non-working states reports no current job.
-    #[test]
-    fn a_waiting_queue_has_no_current_job() {
-        let mut state = DaemonState::new(AppConfig::default());
-        let mut job = EncodingJob::new(PathBuf::from("/tmp/movie.mkv"));
-        job.status = JobStatus::AwaitingConfig;
-        state.queue.push(job);
-        let shared = Arc::new(Mutex::new(state));
-
-        assert!(status(&shared)["current"].is_null());
-    }
-
-    /// Both counts are session counters: they hold after the rows are cleared.
-    #[test]
-    fn cancelled_jobs_are_not_counted_again_as_skipped() {
+    fn the_snapshot_carries_exact_cancellation_counts() {
         let mut state = DaemonState::new(AppConfig::default());
         state.queue.state.skipped_count = 1;
         state.queue.state.count_cancelled(1);
         let shared = Arc::new(Mutex::new(state));
 
-        let counts = &status(&shared)["counts"];
-        assert_eq!(counts["cancelled"], 1);
-        assert_eq!(counts["skipped"], 1);
+        let body = snapshot_wait(&shared, None, Duration::ZERO, Duration::ZERO);
+        let (queue, _) = parse_snapshot(body).expect("a snapshot").queue_state();
+        assert_eq!(queue.cancelled_count, 1);
+        assert_eq!(queue.skipped_count, 2);
     }
 
+    /// Tracks close once the job sits in the running session.
     #[test]
-    fn queue_rows_close_tracks_of_a_job_in_the_running_session() {
+    fn tracks_close_once_their_job_is_in_the_running_session() {
         let mut state = DaemonState::new(AppConfig::default());
         let mut started = EncodingJob::new(PathBuf::from("/tmp/started.mkv"));
         started.status = JobStatus::Ready;
@@ -2206,21 +1722,17 @@ mod tests {
             cancel_flag: Arc::new(AtomicBool::new(false)),
         });
         state.encoding_active = true;
-        let shared = Arc::new(Mutex::new(state));
 
-        let body = queue(&shared);
-        let editable = |id: u64| {
-            body["jobs"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|row| row["id"] == id)
-                .unwrap()["tracks_editable"]
-                .clone()
-        };
-
-        assert_eq!(editable(started_id), serde_json::json!(false));
-        assert_eq!(editable(waiting_id), serde_json::json!(true));
+        assert!(!tracks_editable(
+            &state,
+            started_id,
+            &state.queue.state.jobs[0]
+        ));
+        assert!(tracks_editable(
+            &state,
+            waiting_id,
+            &state.queue.state.jobs[1]
+        ));
     }
 
     #[test]
@@ -2274,11 +1786,20 @@ mod tests {
             cancel_flag: cancelled.clone(),
         });
         state.encoding_active = true;
+        let rip = Arc::new(AtomicBool::new(false));
+        state.disc.active = true;
+        state.disc.cancel_flag = Some(rip.clone());
         let shared = Arc::new(Mutex::new(state));
 
         queue_cancel(&shared);
 
         let state = lock(&shared);
+        assert!(!rip.load(std::sync::atomic::Ordering::Acquire));
+        assert!(
+            !state
+                .analysis_cancel
+                .load(std::sync::atomic::Ordering::Acquire)
+        );
         assert!(cancelled.load(std::sync::atomic::Ordering::Relaxed));
         assert!(matches!(
             state.queue.job_by_id(waiting_id).unwrap().status,
@@ -2298,18 +1819,21 @@ mod tests {
         }
         let shared = Arc::new(Mutex::new(state));
 
-        let before = queue(&shared);
-        let second_id = before["jobs"][1]["id"].as_u64().unwrap();
-        assert_eq!(before["jobs"][1]["can_move_up"], true);
+        let body = snapshot_wait(&shared, None, Duration::ZERO, Duration::ZERO);
+        let (_, ids) = parse_snapshot(body).expect("a snapshot").queue_state();
+        let second_id = ids[1];
+        assert!(lock(&shared).queue.state.can_move_ready_up(1));
+
         assert_eq!(
             queue_move_up(&shared, &serde_json::json!({"id": second_id})),
             (200, serde_json::json!({"moved": true}))
         );
 
-        let after = queue(&shared);
-        assert_eq!(after["jobs"][0]["id"], second_id);
-        assert_eq!(after["jobs"][0]["filename"], "second.mkv");
-        assert_eq!(after["jobs"][0]["can_move_up"], false);
+        let body = snapshot_wait(&shared, None, Duration::ZERO, Duration::ZERO);
+        let (queue, ids) = parse_snapshot(body).expect("a snapshot").queue_state();
+        assert_eq!(ids[0], second_id);
+        assert_eq!(queue.jobs[0].filename(), "second.mkv");
+        assert!(!queue.can_move_ready_up(0));
     }
 
     /// An empty root allows everything; a configured one confines to itself.
@@ -2767,28 +2291,32 @@ mod tests {
             assert_eq!(rip(&shared, &json!({"drive": 0, "titles": [3]})).0, 400);
         }
 
-        /// The dashboard poll carries disc state; there is no second poll.
+        /// The snapshot carries disc state; there is no second poll.
         #[test]
-        fn status_carries_the_disc_block() {
+        fn the_snapshot_carries_the_disc_block() {
             let shared = scanned(Some("/tmp".to_string()));
-            let value = status(&shared);
-            assert_eq!(value["disc"]["active"], json!(false));
-            assert_eq!(value["disc"]["drive"], json!(0));
-            assert_eq!(value["disc"]["titles"][0]["id"], json!(3));
-            assert_eq!(value["disc"]["titles"][0]["chapters"], json!(12));
-            assert_eq!(value["disc"]["error"], Value::Null);
+            let body = snapshot_wait(&shared, None, Duration::ZERO, Duration::ZERO);
+            let snapshot = crate::daemon::client::parse_snapshot(body).expect("a snapshot");
+            assert!(!snapshot.disc.active);
+            assert_eq!(snapshot.disc.titles[0].id, 3);
+            assert_eq!(snapshot.disc.titles[0].chapters, 12);
+            assert_eq!(snapshot.disc.error, None);
         }
 
-        /// A drive listing is not reported as a running rip.
+        /// A drive listing keeps its own flag in the snapshot; `active` alone
+        /// does not say a rip is actionable.
         #[test]
-        fn a_drive_listing_is_not_reported_as_active() {
+        fn a_drive_listing_is_reported_as_a_listing() {
             let shared = scanned(Some("/tmp".to_string()));
             {
                 let mut state = lock(&shared);
                 state.disc.active = true;
                 state.disc.listing = true;
             }
-            assert_eq!(status(&shared)["disc"]["active"], json!(false));
+            let body = snapshot_wait(&shared, None, Duration::ZERO, Duration::ZERO);
+            let snapshot = crate::daemon::client::parse_snapshot(body).expect("a snapshot");
+            assert!(snapshot.disc.active);
+            assert!(snapshot.disc.listing);
         }
 
         /// The error and titles from the last run are dropped when a new
@@ -3169,14 +2697,14 @@ mod tests {
         fn local_settings_can_update_guarded_fields_without_exposing_the_token() {
             let current = live();
             let mut body = serde_json::to_value(&current).unwrap();
-            body["daemon"]["enabled"] = json!(true);
+            body["daemon"]["port"] = json!(9234);
             body["daemon"]["auth_token"] = json!("");
             let staging = std::env::temp_dir();
             body["disc"]["staging_directory"] = json!(staging);
 
             let merged = merged_settings(&body, &current, true).unwrap();
 
-            assert!(merged.daemon.enabled);
+            assert_eq!(merged.daemon.port, 9234);
             assert_eq!(merged.daemon.auth_token, current.daemon.auth_token);
             assert_eq!(
                 merged.disc.staging_directory,
@@ -3366,26 +2894,6 @@ mod tests {
             (Arc::new(Mutex::new(state)), id)
         }
 
-        #[test]
-        fn the_tracks_response_flags_an_hdr10_plus_source() {
-            let (shared, id) = shared_with_dv_job(Encoder::SvtAv1, Some(8));
-            assert_eq!(
-                job_tracks(&shared, &id.to_string()).1["hdr10_plus"],
-                json!(false)
-            );
-            shared
-                .lock()
-                .unwrap()
-                .queue
-                .job_by_id_mut(id)
-                .and_then(|job| job.metadata.as_mut())
-                .expect("the job has metadata")
-                .hdr10_plus = true;
-            let (code, body) = job_tracks(&shared, &id.to_string());
-            assert_eq!(code, 200);
-            assert_eq!(body["hdr10_plus"], json!(true));
-        }
-
         fn shared_with_job() -> (SharedState, u64) {
             let mut state = DaemonState::new(AppConfig::default());
             let mut job = EncodingJob::new(PathBuf::from("/tmp/movie.mkv"));
@@ -3413,41 +2921,6 @@ mod tests {
         /// The track view reports what a `WebM` output forces: Opus for other
         /// audio codecs and no bitmap subtitles, while a remux keeps the source
         /// container.
-        #[test]
-        fn track_view_shows_what_the_container_forces() {
-            let mut config = AppConfig::default();
-            config.output.container = "webm".to_string();
-            let mut state = DaemonState::new(config);
-            let mut job = EncodingJob::new(PathBuf::from("/tmp/movie.mkv"));
-            job.audio_tracks = audio_tracks(1);
-            job.subtitle_tracks = vec![crate::tracks::SubtitleTrack {
-                index: 0,
-                language: None,
-                codec: "hdmv_pgs_subtitle".to_string(),
-                title: None,
-                forced: false,
-                external: None,
-                external_stream: 0,
-            }];
-            job.track_selection.audio_indices = vec![0];
-            job.track_selection.subtitle_indices = vec![0];
-            job.generate_output_path(&state.config.output);
-            let id = state.queue.push(job);
-            let shared = Arc::new(Mutex::new(state));
-
-            let (code, body) = job_tracks(&shared, &id.to_string());
-            assert_eq!(code, 200);
-            assert_eq!(body["audio"][0]["opus_kbps"], json!(384));
-            assert_eq!(
-                body["audio"][0]["container_opus_kbps"],
-                json!({"encode": 384, "remux": null})
-            );
-            assert_eq!(
-                body["subtitles"][0]["container_drops"],
-                json!({"encode": true, "remux": false})
-            );
-        }
-
         /// Opus indices are kept a subset of the selected tracks.
         #[test]
         fn opus_indices_are_confined_to_selected_tracks() {
@@ -3545,7 +3018,6 @@ mod tests {
                 state.queue.push(job)
             };
 
-            assert_eq!(job_tracks(&shared, &id.to_string()).1["remaining"], 1);
             let (code, body) = job_tracks_set(
                 &shared,
                 &json!({
@@ -3600,10 +3072,6 @@ mod tests {
 
             let (code, _) = job_tracks_set(&shared, &json!({"id": id, "audio_indices": [0]}));
             assert_eq!(code, 409);
-            assert_eq!(
-                job_tracks(&shared, &id.to_string()).1["editable"],
-                json!(false)
-            );
         }
 
         /// The remux flag round-trips, and the output path is regenerated with
@@ -3624,10 +3092,6 @@ mod tests {
                 .clone()
                 .expect("remux job has an output path");
             assert_eq!(output.file_name().unwrap(), "movie_remux.mkv");
-            assert_eq!(
-                job_tracks(&shared, &id.to_string()).1["remux_only"],
-                json!(true)
-            );
 
             // And back again, onto the encode branch's suffix.
             let (code, body) = job_tracks_set(&shared, &json!({"id": id, "remux_only": false}));
@@ -3714,12 +3178,6 @@ mod tests {
                 body["error"]
             );
 
-            // The UI is told the same up front.
-            let offered = job_tracks(&shared, &id.to_string()).1;
-            assert_eq!(offered["dv"]["can_keep"], json!(false));
-            assert_eq!(offered["dv"]["mode"], json!("hdr10"));
-            assert_eq!(offered["dv"]["profile"], json!(8));
-
             // Converting to HDR10 is still allowed on that encoder.
             let (code, body) = job_tracks_set(&shared, &json!({"id": id, "dv_mode": "hdr10"}));
             assert_eq!(code, 200);
@@ -3733,9 +3191,6 @@ mod tests {
             let (shared, id) = shared_with_dv_job(Encoder::Nvenc, Some(8));
             lock(&shared).queue.job_by_id_mut(id).unwrap().dv_mode = Some(DvMode::KeepDolbyVision);
 
-            let offered = job_tracks(&shared, &id.to_string()).1;
-            assert_eq!(offered["dv"]["mode"], json!("hdr10"));
-
             let (code, body) = job_tracks_set(&shared, &json!({"id": id, "dv_mode": "keep"}));
             assert_eq!(code, 200, "{body}");
             assert_eq!(body["dv_mode"], json!("hdr10"));
@@ -3745,15 +3200,6 @@ mod tests {
         #[test]
         fn dv_mode_round_trips_on_svt_av1() {
             let (shared, id) = shared_with_dv_job(Encoder::SvtAv1, Some(7));
-
-            let offered = job_tracks(&shared, &id.to_string()).1;
-            assert_eq!(offered["dv"]["can_keep"], json!(true));
-            assert_eq!(offered["dv"]["recommended"], json!("keep"));
-            let (profile5, profile5_id) = shared_with_dv_job(Encoder::SvtAv1, Some(5));
-            assert_eq!(
-                job_tracks(&profile5, &profile5_id.to_string()).1["dv"]["recommended"],
-                json!("hdr10")
-            );
 
             let (code, body) = job_tracks_set(&shared, &json!({"id": id, "dv_mode": "keep"}));
             assert_eq!(code, 200);
@@ -3765,13 +3211,6 @@ mod tests {
 
             let (code, _) = job_tracks_set(&shared, &json!({"id": id, "dv_mode": "nonsense"}));
             assert_eq!(code, 400);
-        }
-
-        /// A job with no DV layer reports no DV block at all.
-        #[test]
-        fn a_non_dv_job_offers_no_dv_choice() {
-            let (shared, id) = shared_with_job();
-            assert_eq!(job_tracks(&shared, &id.to_string()).1["dv"], json!(null));
         }
 
         /// Turning remux off on a DV source resolves the DV mode.

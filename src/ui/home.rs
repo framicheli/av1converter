@@ -124,10 +124,7 @@ pub fn render_home(f: &mut Frame, app: &App) {
     let mut help_text = help_text;
     if !app.queue.jobs.is_empty() {
         help_text.push_span(Span::styled("Esc", Style::default().fg(Color::Yellow)));
-        help_text.push_span(Span::raw(format!(
-            "\u{a0}{}  ",
-            t(lang, Msg::WebBackToQueue)
-        )));
+        help_text.push_span(Span::raw(format!("\u{a0}{}  ", t(lang, Msg::BackToQueue))));
     }
     help_text.push_span(Span::styled("q", Style::default().fg(Color::Yellow)));
     help_text.push_span(Span::raw(format!("\u{a0}{}", t(lang, Msg::Quit))));
@@ -237,7 +234,7 @@ mod tests {
     /// The home screen renders `app.message` above the menu.
     #[test]
     fn a_message_reaches_the_home_screen() {
-        let mut app = App::new();
+        let mut app = crate::app::tests::empty_app();
         assert!(!rendered(&app).contains("MakeMKV was not found"));
 
         app.set_message("MakeMKV was not found");
@@ -249,7 +246,7 @@ mod tests {
 
     #[test]
     fn a_wrapped_notice_shows_every_line() {
-        let mut app = App::new();
+        let mut app = crate::app::tests::empty_app();
         app.set_message(&format!("{}LASTWORD", "word ".repeat(20)));
 
         let mut terminal = Terminal::new(TestBackend::new(50, 30)).unwrap();
@@ -279,7 +276,7 @@ mod tests {
 
     #[test]
     fn a_small_terminal_shows_every_menu_entry() {
-        let app = App::new();
+        let app = crate::app::tests::empty_app();
         let screen = rendered_at(&app, 50, 20);
         for label in [
             "Open video file",
@@ -294,7 +291,7 @@ mod tests {
 
     #[test]
     fn a_small_terminal_shows_the_whole_notice_and_the_selected_entry() {
-        let mut app = App::new();
+        let mut app = crate::app::tests::empty_app();
         app.home_index = 3;
         app.set_message(
             "MakeMKV was not found. Install it from makemkv.com, or set makemkvcon_path under [disc] in config.toml.",

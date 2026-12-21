@@ -10,7 +10,7 @@ pub mod home;
 mod queue;
 mod track_config;
 
-pub use config_screen::render_config_screen;
+pub use config_screen::{render_config_screen, render_deps_screen};
 pub use confirm_dialog::render_confirm_dialog;
 pub use disc::{render_disc_drives, render_disc_titles};
 pub use dv_dialog::render_dv_dialog;
@@ -56,33 +56,14 @@ pub fn render_too_small(
     f.render_widget(message, f.area());
 }
 
-pub fn render_shutting_down(f: &mut ratatui::Frame, lang: crate::i18n::Language) {
-    use ratatui::layout::Alignment;
-    use ratatui::style::{Color, Modifier, Style};
-    use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
-
-    f.render_widget(
-        Paragraph::new(crate::i18n::t(lang, crate::i18n::Msg::ShuttingDown))
-            .alignment(Alignment::Center)
-            .style(
-                Style::default()
-                    .fg(Color::Yellow)
-                    .add_modifier(Modifier::BOLD),
-            )
-            .wrap(Wrap { trim: true })
-            .block(Block::default().borders(Borders::ALL)),
-        f.area(),
-    );
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
         render_confirm_dialog, render_disc_drives, render_dv_dialog, render_explorer, render_queue,
-        render_shutting_down, render_track_config, terminal_too_small,
+        render_track_config, terminal_too_small,
     };
     use crate::analyzer::{HdrType, VideoMetadata};
-    use crate::app::{App, ConfirmAction, Entry, MessageKind, Screen, SelectionMode};
+    use crate::app::{ConfirmAction, Entry, MessageKind, Screen, SelectionMode};
     use crate::i18n::{Msg, t};
     use crate::queue::{EncodingJob, JobStatus};
     use ratatui::{Terminal, backend::TestBackend, layout::Rect};
@@ -147,7 +128,7 @@ mod tests {
 
     #[test]
     fn compact_confirmation_keeps_yes_and_no_visible() {
-        let mut app = App::new();
+        let mut app = crate::app::tests::empty_app();
         app.confirm_dialog = Some((ConfirmAction::ExitApp, false));
 
         let screen = rendered(20, 5, |frame| render_confirm_dialog(frame, &app));
@@ -159,7 +140,7 @@ mod tests {
 
     #[test]
     fn a_short_terminal_still_shows_the_confirmation_prompt() {
-        let mut app = App::new();
+        let mut app = crate::app::tests::empty_app();
         app.confirm_dialog = Some((ConfirmAction::ExitApp, false));
 
         let screen = rendered(60, 16, |frame| render_confirm_dialog(frame, &app));
@@ -169,7 +150,7 @@ mod tests {
 
     #[test]
     fn profile_five_warning_fits_the_supported_terminal() {
-        let mut app = App::new();
+        let mut app = crate::app::tests::empty_app();
         let mut job = EncodingJob::new("profile5.mkv".into());
         job.metadata = Some(VideoMetadata {
             width: 3840,
@@ -195,7 +176,7 @@ mod tests {
 
     #[test]
     fn a_long_notice_leaves_room_for_both_track_lists() {
-        let mut app = App::new();
+        let mut app = crate::app::tests::empty_app();
         let mut job = EncodingJob::new("movie.mkv".into());
         job.status = JobStatus::AwaitingConfig;
         job.audio_tracks = vec![crate::tracks::AudioTrack {
@@ -228,7 +209,7 @@ mod tests {
 
     #[test]
     fn drive_discovery_errors_are_visible_on_the_drive_screen() {
-        let mut app = App::new();
+        let mut app = crate::app::tests::empty_app();
         app.message = Some("drive permission denied".to_string());
         app.message_kind = MessageKind::Error;
 
@@ -239,7 +220,7 @@ mod tests {
 
     #[test]
     fn disc_images_have_a_scan_action_in_the_explorer() {
-        let mut app = App::new();
+        let mut app = crate::app::tests::empty_app();
         app.selection_mode = SelectionMode::DiscFolder;
         app.dir_entries = vec![Entry {
             path: "movie.iso".into(),
@@ -254,7 +235,7 @@ mod tests {
 
     #[test]
     fn a_recursive_folder_choice_says_so_in_the_explorer_title() {
-        let mut app = App::new();
+        let mut app = crate::app::tests::empty_app();
         app.selection_mode = SelectionMode::FolderRecursive;
 
         let screen = rendered(80, 24, |frame| render_explorer(frame, &mut app));
@@ -264,7 +245,7 @@ mod tests {
 
     #[test]
     fn analysis_progress_excludes_pending_rips() {
-        let mut app = App::new();
+        let mut app = crate::app::tests::empty_app();
         let mut ripping = EncodingJob::new("ripping.mkv".into());
         ripping.status = JobStatus::Ripping { progress: 50.0 };
         let mut analyzing = EncodingJob::new("analyzing.mkv".into());
@@ -272,10 +253,8 @@ mod tests {
         let mut analyzed = EncodingJob::new("analyzed.mkv".into());
         analyzed.status = JobStatus::AwaitingConfig;
         app.queue.jobs = vec![ripping, analyzing, analyzed];
-        let (_tx, rx) = std::sync::mpsc::channel();
-        app.analysis_receiver = Some(rx);
-        let (_disc_tx, disc_rx) = std::sync::mpsc::channel();
-        app.disc_receiver = Some(disc_rx);
+        app.session.ids = vec![1, 2, 3];
+        app.session.disc_active = true;
 
         let screen = rendered(120, 24, |frame| render_queue(frame, &mut app));
 
@@ -285,10 +264,9 @@ mod tests {
 
     #[test]
     fn the_queue_help_offers_cancelling_the_encode_during_a_rip() {
-        let mut app = App::new();
+        let mut app = crate::app::tests::empty_app();
         app.queue.jobs = vec![EncodingJob::new("a.mkv".into())];
-        let (_disc_tx, disc_rx) = std::sync::mpsc::channel();
-        app.disc_receiver = Some(disc_rx);
+        app.session.disc_active = true;
         app.encoding_active = true;
 
         let screen = rendered(160, 24, |frame| render_queue(frame, &mut app));
@@ -299,7 +277,7 @@ mod tests {
 
     #[test]
     fn a_message_reaches_the_queue_screen() {
-        let mut app = App::new();
+        let mut app = crate::app::tests::empty_app();
         app.queue.jobs = vec![EncodingJob::new("a.mkv".into())];
         app.set_timed_success("Removed 2 finished", 4);
 
@@ -310,12 +288,34 @@ mod tests {
     }
 
     #[test]
-    fn shutdown_replaces_the_previous_screen() {
-        let screen = rendered(40, 10, |frame| {
-            render_shutting_down(frame, crate::i18n::Language::English);
-        });
+    fn the_dependencies_screen_lists_status_and_command() {
+        let mut app = crate::app::tests::empty_app();
+        app.deps_report = vec![
+            crate::utils::DependencyReport {
+                key: "ffmpeg",
+                installed: true,
+                command: Some("brew install ffmpeg"),
+            },
+            crate::utils::DependencyReport {
+                key: "libvmaf",
+                installed: false,
+                command: Some("brew install ffmpeg"),
+            },
+            crate::utils::DependencyReport {
+                key: "makemkv",
+                installed: false,
+                command: None,
+            },
+        ];
 
-        assert!(screen.contains("Shutting down"));
+        let screen = rendered(100, 24, |frame| super::render_deps_screen(frame, &app));
+
+        let lang = app.config.language;
+        assert!(screen.contains(t(lang, Msg::DepsTitle)));
+        assert!(screen.contains(t(lang, Msg::DepInstalled)));
+        assert!(screen.contains(t(lang, Msg::DepMissing)));
+        assert!(screen.contains(t(lang, Msg::DepNoCommand)));
+        assert!(screen.contains("brew install ffmpeg"));
     }
 }
 
@@ -340,7 +340,7 @@ mod disc_screen_tests {
     }
 
     fn with_titles() -> App {
-        let mut app = App::new();
+        let mut app = crate::app::tests::empty_app();
         app.current_screen = Screen::DiscTitles;
         app.disc_state = DiscState::Ready;
         app.disc_titles = vec![DiscTitle {
@@ -381,7 +381,7 @@ mod disc_screen_tests {
         let mut app = with_titles();
         app.start_disc_rip();
         assert!(app.message.is_some());
-        assert!(app.disc_receiver.is_none());
+        assert!(!app.disc_operation_active());
     }
 
     /// An unmarked title uses the terminal's default foreground.

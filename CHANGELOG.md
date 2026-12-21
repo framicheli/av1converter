@@ -1,5 +1,37 @@
 # Changelog
 
+## [4.0.0] - Unreleased
+
+### Added
+
+- The daemon starts in the background on Windows too: `--start` detaches a console-free child that outlives the launching terminal, and `--stop` and `--restart` shut it down gracefully through a per-run stop event recorded in the PID file. A daemon started by an older release has no stop event and is reported as unstoppable instead of being force-killed.
+- The terminal UI reports, once per daemon run, where the saved queue was kept when the daemon could not read it.
+
+### Changed
+
+- All terminal sessions share the daemon’s queue. Leaving track configuration keeps the job waiting, and closing a terminal leaves staged rips intact.
+- Building from source now requires Rust 1.100.
+- `av1converter --start`, `--status` and `--install-service` print the bare listening address; no printed URL carries the access token any more.
+
+### Fixed
+
+- Selecting a folder with no videos no longer leaves the file explorer waiting for results.
+- Concurrent launches now wait for one daemon to initialize. `--status` reports when it is still starting. A busy port, invalid configuration or unavailable `browse_root` no longer triggers queue recovery or staging cleanup.
+- On Windows, `--stop` and `--restart` check that the stop event still belongs to the selected daemon before signalling it.
+
+### Breaking changes
+
+- Opening the TUI starts or joins a persistent daemon. Closing the last client no longer stops conversions. Use `av1converter --stop` to shut it down. Login autostart remains optional.
+- Removed `daemon.enabled`. If it was false and a queue or backup exists, run `av1converter --start` once to resume. Network listeners require an explicit start or login service.
+- Daemon startup now rejects invalid settings instead of silently substituting defaults. A configured `browse_root` must resolve to a directory at startup.
+- The embedded web UI is gone. The routes `GET /`, `/style.css`, `/app.js`, `/favicon.png`, `/api/status`, `/api/queue`, `GET /api/job/tracks`, `/api/settings/deps` and `/api/strings` now answer a JSON 404, and `GET /api/settings/access` answers only `{"local": bool}`. Scripts that drove the dashboard must use the TUI or the retained snapshot and action routes.
+
+## [3.3.0] - Unreleased
+
+### Added
+
+- A **Dependencies** view in the settings of both UIs (TUI: `d` on the Settings screen; web UI: top of the Settings tab). It lists every prerequisite — FFmpeg/FFprobe, the SVT-AV1 encoder, VMAF, Opus, libplacebo and MakeMKV — with its installed status and the install command for the current platform, copyable with `y` or a Copy button. It installs nothing itself; prerequisites outside `PATH` (a custom `makemkvcon_path`, for instance) can show as missing here while still working.
+
 ## [3.2.0] - Unreleased
 
 ### Added

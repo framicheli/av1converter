@@ -1,24 +1,31 @@
 //! Background daemon lifecycle: detaching from the terminal, the PID file,
 //! and stopping a running instance.
 //!
-//! Daemonization is Unix-only; on other platforms use `--start-foreground`.
+//! Unix detaches with `setsid` and stops with `SIGTERM`; Windows detaches a
+//! console-free child and stops it through a per-run named event. Both record
+//! the PID and the bound listener in the PID file, and Windows appends the
+//! event name as a third line.
 
 use std::fs::File;
 #[cfg(unix)]
 use std::io::Read;
 use std::io::{self, Write};
 use std::path::PathBuf;
-#[cfg(unix)]
 use std::time::{Duration, Instant};
+
+#[cfg(windows)]
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+#[cfg(windows)]
+use windows_sys::Win32::System::Threading::{
+    CreateEventW, EVENT_MODIFY_STATE, OpenEventW, SetEvent, WaitForSingleObject,
+};
 
 /// How long the parent waits for the detached child to bind its listener
 /// before declaring startup failed.
-#[cfg(unix)]
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long `stop` waits for the daemon to exit. Covers the daemon's
 /// `HTTP_JOIN_GRACE`, then its `SHUTDOWN_GRACE` for a rip, an encode and the
 /// worker join, and the final queue save.
-#[cfg(unix)]
 const STOP_TIMEOUT: Duration = Duration::from_secs(45);
 /// How long `lock_pid_file` waits out a lock held for a moment by a
 /// `locked_pid` probe.
@@ -39,47 +46,9 @@ pub fn pid_file() -> PathBuf {
     data_dir().join("daemon.pid")
 }
 
-/// Pid file held by a standalone TUI while it encodes.
-pub fn tui_lock_file() -> PathBuf {
-    #[cfg(test)]
-    {
-        std::env::temp_dir().join(format!("av1c_tui_lock_{}", std::process::id()))
-    }
-    #[cfg(not(test))]
-    {
-        data_dir().join("tui.lock")
-    }
-}
-
-/// Owns the TUI lock file; the file is removed on drop.
-pub struct TuiLockGuard {
-    path: PathBuf,
-}
-
-impl Drop for TuiLockGuard {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
-    }
-}
-
-/// Write this process's pid to the TUI lock file, replacing a stale one.
-pub fn write_tui_lock() -> io::Result<TuiLockGuard> {
-    #[cfg(not(test))]
-    crate::utils::ensure_private_dir(&data_dir())?;
-    write_tui_lock_at(&tui_lock_file())
-}
-
-pub(crate) fn write_tui_lock_at(path: &std::path::Path) -> io::Result<TuiLockGuard> {
-    std::fs::write(path, std::process::id().to_string())?;
-    Ok(TuiLockGuard {
-        path: path.to_path_buf(),
-    })
-}
-
-/// Pid of the TUI that is encoding, if its process is alive. A dead or
-/// unreadable lock file is removed.
+/// Older standalone encoders own `tui.lock` until their encode ends.
 pub fn tui_encoding_pid() -> Option<u32> {
-    tui_encoding_pid_in(&tui_lock_file())
+    tui_encoding_pid_in(&data_dir().join("tui.lock"))
 }
 
 pub(crate) fn tui_encoding_pid_in(path: &std::path::Path) -> Option<u32> {
@@ -142,12 +111,25 @@ fn locked_pid(path: &std::path::Path) -> Option<u32> {
         .ok()
 }
 
-/// Append the bound socket address as the second line of the PID file.
+/// Publish the listener and, on Windows, the stop event in one write.
 pub(crate) fn append_listen(path: &std::path::Path, listen: &str) -> io::Result<()> {
     let mut file = std::fs::OpenOptions::new().append(true).open(path)?;
-    writeln!(file)?;
-    file.write_all(listen.as_bytes())?;
+    file.write_all(format!("\n{listen}").as_bytes())?;
     file.sync_all()
+}
+
+/// The stop event name recorded in the PID file, if any (Windows).
+#[cfg(any(windows, test))]
+fn stop_event_in(path: &std::path::Path, pid: u32) -> Option<String> {
+    let record = std::fs::read_to_string(path).ok()?;
+    let mut lines = record.lines();
+    if lines.next()?.parse::<u32>().ok()? != pid {
+        return None;
+    }
+    lines
+        .nth(1)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
 }
 
 /// The socket address the running daemon bound, from the PID file.
@@ -168,30 +150,8 @@ fn listen_in(path: &std::path::Path) -> Option<std::net::SocketAddr> {
 
 /// PID recorded in the locked PID file, if that process is still alive.
 /// An unlocked file is stale even if its old PID has since been reused.
-/// Without file locks, a file with no readable PID is removed once it is more
-/// than 5 seconds old.
 pub fn running_pid() -> Option<u32> {
-    let path = pid_file();
-    let Some(pid) = locked_pid(&path) else {
-        #[cfg(not(unix))]
-        if std::fs::metadata(&path)
-            .and_then(|m| m.modified())
-            .is_ok_and(|t| {
-                t.elapsed()
-                    .is_ok_and(|age| age > std::time::Duration::from_secs(5))
-            })
-        {
-            let _ = std::fs::remove_file(&path);
-        }
-        return None;
-    };
-    if alive(pid) {
-        Some(pid)
-    } else {
-        #[cfg(not(unix))]
-        let _ = std::fs::remove_file(path);
-        None
-    }
+    locked_pid(&pid_file()).filter(|&pid| alive(pid))
 }
 
 /// Lock the PID file at `path`. A lock won on an inode a departing daemon has
@@ -213,7 +173,7 @@ fn lock_pid_file(path: &std::path::Path, pid: u32) -> io::Result<File> {
             let busy = io::Error::last_os_error()
                 .raw_os_error()
                 .is_some_and(|code| code == libc::EAGAIN || code == libc::EWOULDBLOCK);
-            if busy && Instant::now() < deadline {
+            if busy && Instant::now() < deadline && locked_pid(path).is_none() {
                 std::thread::sleep(Duration::from_millis(20));
                 continue;
             }
@@ -247,13 +207,23 @@ fn is_linked_at(file: &File, path: &std::path::Path) -> io::Result<bool> {
 
 #[cfg(not(unix))]
 fn lock_pid_file(path: &std::path::Path, pid: u32) -> io::Result<File> {
-    let mut file = std::fs::OpenOptions::new()
-        .create_new(true)
+    // A Windows file lock also blocks reads, so lock a sibling, not the record.
+    let lock = File::options()
+        .create(true)
+        .truncate(false)
         .write(true)
-        .open(path)?;
+        .open(path.with_extension("lock"))?;
+    lock.try_lock().map_err(io::Error::from)?;
+    if locked_pid(path).is_some_and(alive) {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "another daemon owns the PID file",
+        ));
+    }
+    let mut file = File::create(path)?;
     file.write_all(pid.to_string().as_bytes())?;
     file.sync_all()?;
-    Ok(file)
+    Ok(lock)
 }
 
 /// Owns the PID file for the lifetime of the daemon.
@@ -325,79 +295,102 @@ pub(crate) fn alive(_pid: u32) -> bool {
     false
 }
 
-/// Re-exec ourselves as `--start-foreground`, detached in a new session with
-/// stdio redirected to [`log_file`]. Returns the daemon PID.
-#[cfg(unix)]
-pub fn spawn_background() -> io::Result<u32> {
-    use std::os::unix::process::CommandExt;
-    use std::process::{Command, Stdio};
-
+/// Open the startup log the detached daemon writes before its own rolling log
+/// opens. Rewritten at every start; on Unix readable by its owner only.
+fn startup_log() -> io::Result<File> {
     crate::utils::ensure_private_dir(&data_dir())?;
     let mut options = std::fs::OpenOptions::new();
     options.create(true).write(true).truncate(true);
-    // The capture holds the paths of everything the daemon prints, and is
-    // readable by its owner only.
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let log = options.open(log_file())?;
+    options.open(log_file())
+}
+
+/// Private launch intent passed only to the re-executed owner.
+pub const IMPLICIT_START: &str = "AV1_IMPLICIT_START";
+
+/// Detach the daemon and return the PID and listener that won startup.
+#[cfg(any(unix, windows))]
+pub fn spawn_background(implicit: bool) -> io::Result<(u32, std::net::SocketAddr)> {
+    #[cfg(unix)]
+    use std::os::unix::process::CommandExt;
+    #[cfg(windows)]
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    let deadline = Instant::now() + STARTUP_TIMEOUT;
+    let log = startup_log()?;
     let log_err = log.try_clone()?;
 
     let mut cmd = Command::new(std::env::current_exe()?);
     cmd.arg("--start-foreground")
         .env(crate::utils::logger::BACKGROUND_ENV, "1")
+        .env(IMPLICIT_START, if implicit { "1" } else { "0" })
         .stdin(Stdio::null())
         .stdout(log)
-        .stderr(log_err)
-        .current_dir("/");
-    // New session: no controlling terminal, and no HUP when the launching
-    // shell closes.
+        .stderr(log_err);
+    #[cfg(unix)]
     unsafe {
-        cmd.pre_exec(|| {
+        cmd.current_dir("/").pre_exec(|| {
             if libc::setsid() == -1 {
                 return Err(io::Error::last_os_error());
             }
             Ok(())
         });
     }
+    #[cfg(windows)]
+    cmd.creation_flags(windows_sys::Win32::System::Threading::DETACHED_PROCESS);
     let mut child = cmd.spawn()?;
-
-    // An exit before the listen address is recorded means startup failed
-    // (disabled in config, port in use, …); the reason is in the log file.
-    wait_for_listen(&mut child, &pid_file(), STARTUP_TIMEOUT)?;
-    Ok(child.id())
+    wait_for_listen(Some(&mut child), &pid_file(), deadline)
 }
 
-/// Wait until `child` holds the PID lock at `path` and has recorded its bound
-/// address there, failing if it exits first or `timeout` passes.
-#[cfg(unix)]
+/// Background mode is unavailable on platforms with neither detachment path.
+#[cfg(all(not(unix), not(windows)))]
+pub fn spawn_background(_implicit: bool) -> io::Result<(u32, std::net::SocketAddr)> {
+    Err(io::Error::other(
+        "background mode is only supported on Unix and Windows; use --start-foreground",
+    ))
+}
+
+/// Wait for a daemon that owns the queue but has not published its address yet.
+pub fn wait_for_owner() -> io::Result<std::net::SocketAddr> {
+    wait_for_listen(None, &pid_file(), Instant::now() + STARTUP_TIMEOUT).map(|(_, addr)| addr)
+}
+
+/// A concurrent launcher may have won ownership even if our child exited.
 fn wait_for_listen(
-    child: &mut std::process::Child,
+    mut child: Option<&mut std::process::Child>,
     path: &std::path::Path,
-    timeout: Duration,
-) -> io::Result<()> {
-    let deadline = Instant::now() + timeout;
+    deadline: Instant,
+) -> io::Result<(u32, std::net::SocketAddr)> {
     loop {
-        if child.try_wait()?.is_some() {
+        let exited = match child.as_mut() {
+            Some(child) => child.try_wait()?.is_some(),
+            None => true,
+        };
+        if let Some(pid) = locked_pid(path).filter(|&pid| alive(pid)) {
+            // Do not return with a competing child still able to acquire the lock.
+            if (exited || child.as_ref().is_some_and(|child| child.id() == pid))
+                && let Some(addr) = listen_in(path)
+                && locked_pid(path) == Some(pid)
+            {
+                return Ok((pid, addr));
+            }
+        } else if exited {
             return Err(io::Error::other("daemon exited during startup"));
         }
-        if locked_pid(path) == Some(child.id()) && listen_in(path).is_some() {
-            return Ok(());
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "daemon did not start listening in time",
+            ));
         }
-        if Instant::now() >= deadline {
-            return Err(io::Error::other("daemon did not start listening in time"));
-        }
-        std::thread::sleep(Duration::from_millis(100));
+        std::thread::sleep(remaining.min(Duration::from_millis(100)));
     }
-}
-
-#[cfg(not(unix))]
-pub fn spawn_background() -> io::Result<u32> {
-    Err(io::Error::other(
-        "background mode is only supported on Unix; use --start-foreground",
-    ))
 }
 
 /// Send SIGTERM and wait for the daemon to exit (it may spend up to its
@@ -428,9 +421,112 @@ fn stop_at(path: &std::path::Path, pid: u32) -> io::Result<()> {
     Err(io::Error::other("daemon did not exit in time"))
 }
 
-#[cfg(not(unix))]
+#[cfg(all(not(unix), not(windows)))]
 pub fn stop(_pid: u32) -> io::Result<()> {
-    Err(io::Error::other("--stop is only supported on Unix"))
+    Err(io::Error::other(
+        "--stop is only supported on Unix and Windows",
+    ))
+}
+
+/// Signal the daemon's per-run stop event and wait for it to exit. A record
+/// that no longer names this PID, or a legacy daemon without an event, is
+/// never signalled and never force-killed.
+#[cfg(windows)]
+pub fn stop(pid: u32) -> io::Result<()> {
+    stop_at(&pid_file(), pid)
+}
+
+/// While the PID file at `path` still names `pid`, raise its stop event and
+/// wait until the record is released. A PID the record does not name is left
+/// alone; a daemon without a recorded event is refused rather than killed.
+#[cfg(windows)]
+fn stop_at(path: &std::path::Path, pid: u32) -> io::Result<()> {
+    if locked_pid(path) != Some(pid) {
+        return Ok(());
+    }
+    let Some(name) = stop_event_in(path, pid) else {
+        return Err(io::Error::other(
+            "the running daemon has no stop event; restart it instead of forcing it down",
+        ));
+    };
+    let event = StopEvent::open(name)?;
+    if !event.signal_if_current(path, pid)? {
+        return Ok(());
+    }
+    let deadline = Instant::now() + STOP_TIMEOUT;
+    while Instant::now() < deadline {
+        if stop_event_in(path, pid).as_deref() != Some(event.name()) {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Err(io::Error::other("daemon did not exit in time"))
+}
+
+/// A per-run Windows event that `stop` signals to request shutdown.
+/// The handle is closed when the guard drops.
+#[cfg(windows)]
+pub struct StopEvent {
+    handle: HANDLE,
+    name: String,
+}
+
+#[cfg(windows)]
+impl StopEvent {
+    /// Create a fresh, unsignalled manual-reset event with a random name.
+    pub fn create() -> io::Result<Self> {
+        let name = format!(
+            "Local\\av1c-daemon-{}",
+            crate::utils::random_hex(8).map_err(io::Error::other)?
+        );
+        let wide = to_wide(&name);
+        let handle = unsafe { CreateEventW(std::ptr::null(), 1, 0, wide.as_ptr()) };
+        if handle.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self { handle, name })
+    }
+
+    fn open(name: String) -> io::Result<Self> {
+        let handle = unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, to_wide(&name).as_ptr()) };
+        if handle.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self { handle, name })
+    }
+
+    fn signal_if_current(&self, path: &std::path::Path, pid: u32) -> io::Result<bool> {
+        if stop_event_in(path, pid).as_deref() != Some(self.name()) {
+            return Ok(false);
+        }
+        if unsafe { SetEvent(self.handle) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(true)
+    }
+
+    /// The event name recorded in the PID file.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Whether the event has been raised.
+    pub fn is_signaled(&self) -> bool {
+        unsafe { WaitForSingleObject(self.handle, 0) == WAIT_OBJECT_0 }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for StopEvent {
+    fn drop(&mut self) {
+        unsafe { CloseHandle(self.handle) };
+    }
+}
+
+/// UTF-16 with a terminating null, as the wide Win32 string APIs expect.
+#[cfg(windows)]
+fn to_wide(value: &str) -> Vec<u16> {
+    value.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
 #[cfg(test)]
@@ -461,11 +557,42 @@ mod tests {
         std::env::temp_dir().join(format!("av1c_tui_lock_{name}_{}", std::process::id()))
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn a_reused_pid_does_not_signal_either_event() {
+        let pid = std::process::id();
+        let path = std::env::temp_dir().join(format!("av1c_reused_pid_{pid}"));
+        let old = StopEvent::create().unwrap();
+        let new = StopEvent::create().unwrap();
+        let target = StopEvent::open(old.name().to_owned()).unwrap();
+        std::fs::write(&path, format!("{pid}\n127.0.0.1:8399\n{}", new.name())).unwrap();
+        assert!(!target.signal_if_current(&path, pid).unwrap());
+        assert!(!old.is_signaled());
+        assert!(!new.is_signaled());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_stop_event_belongs_only_to_the_recorded_owner() {
+        let path = std::env::temp_dir().join(format!("av1c_stop_event_{}", std::process::id()));
+        std::fs::write(&path, "21\n127.0.0.1:8399\nfirst").unwrap();
+        let first = stop_event_in(&path, 21).unwrap();
+        assert_eq!(first, "first");
+        std::fs::write(&path, "22\n127.0.0.1:8399\nsecond").unwrap();
+        assert_eq!(stop_event_in(&path, 21), None);
+        std::fs::write(&path, "21\n127.0.0.1:8399\nsecond").unwrap();
+        assert_ne!(stop_event_in(&path, 21).unwrap(), first);
+        std::fs::write(&path, "21\n127.0.0.1:8399").unwrap();
+        assert_eq!(stop_event_in(&path, 21), None);
+        std::fs::remove_file(path).unwrap();
+    }
+
     #[test]
     fn a_live_tui_lock_names_its_pid() {
         let path = tui_lock_path("live");
-        let _guard = write_tui_lock_at(&path).unwrap();
+        std::fs::write(&path, std::process::id().to_string()).unwrap();
         assert_eq!(tui_encoding_pid_in(&path), Some(std::process::id()));
+        std::fs::remove_file(path).unwrap();
     }
 
     #[cfg(unix)]
@@ -482,15 +609,6 @@ mod tests {
         let path = tui_lock_path("garbage");
         std::fs::write(&path, "x").unwrap();
         assert_eq!(tui_encoding_pid_in(&path), None);
-        assert!(!path.exists());
-    }
-
-    #[test]
-    fn dropping_the_tui_lock_guard_removes_the_file() {
-        let path = tui_lock_path("drop");
-        let guard = write_tui_lock_at(&path).unwrap();
-        assert!(path.exists());
-        drop(guard);
         assert!(!path.exists());
     }
 
@@ -583,6 +701,36 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn a_starting_owner_is_not_absent() {
+        let path = std::env::temp_dir().join(format!("av1c_starting_{}", std::process::id()));
+        let _guard = lock_pid_file(&path, std::process::id()).unwrap();
+        let mut loser = std::process::Command::new("sh")
+            .args(["-c", "exit 1"])
+            .spawn()
+            .unwrap();
+        loser.wait().unwrap();
+        assert_eq!(listen_in(&path), None);
+        assert_eq!(
+            wait_for_listen(Some(&mut loser), &path, Instant::now())
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::TimedOut
+        );
+        append_listen(&path, "127.0.0.1:8399").unwrap();
+        assert_eq!(
+            wait_for_listen(
+                Some(&mut loser),
+                &path,
+                Instant::now() + Duration::from_secs(1)
+            )
+            .unwrap(),
+            (std::process::id(), "127.0.0.1:8399".parse().unwrap())
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn startup_waits_for_the_recorded_listen_address() {
         let path = std::env::temp_dir().join(format!("av1c_pid_startup_{}", std::process::id()));
         let _ = std::fs::remove_file(&path);
@@ -591,16 +739,37 @@ mod tests {
             .args(["-c", "exit 1"])
             .spawn()
             .unwrap();
-        assert!(wait_for_listen(&mut exited, &path, Duration::from_secs(5)).is_err());
+        assert!(
+            wait_for_listen(
+                Some(&mut exited),
+                &path,
+                Instant::now() + Duration::from_secs(5)
+            )
+            .is_err()
+        );
 
         let mut running = std::process::Command::new("sleep")
             .arg("10")
             .spawn()
             .unwrap();
         let _guard = lock_pid_file(&path, running.id()).unwrap();
-        assert!(wait_for_listen(&mut running, &path, Duration::from_millis(300)).is_err());
+        assert!(
+            wait_for_listen(
+                Some(&mut running),
+                &path,
+                Instant::now() + Duration::from_millis(300)
+            )
+            .is_err()
+        );
         append_listen(&path, "127.0.0.1:9124").unwrap();
-        assert!(wait_for_listen(&mut running, &path, Duration::from_secs(5)).is_ok());
+        assert!(
+            wait_for_listen(
+                Some(&mut running),
+                &path,
+                Instant::now() + Duration::from_secs(5)
+            )
+            .is_ok()
+        );
 
         let _ = running.kill();
         let _ = running.wait();

@@ -98,7 +98,6 @@ pub enum Msg {
     SelectCurrentFolder,
     SwitchFile,
     Cancelling,
-    ShuttingDown,
 
     // ── Home ─────────────────────────────────────────────────────────────────
     MenuTitle,
@@ -119,7 +118,6 @@ pub enum Msg {
     DiscNoTitles,
     DiscRipAction,
     DiscChapterCount,
-    WebAddDisc,
     StatusRipping,
     DiscNotInstalled,
     DiscNoDrive,
@@ -146,11 +144,6 @@ pub enum Msg {
     SelectedCount,
     NoVideoFiles,
     ScanningFiles,
-    FolderScanFailed,
-    NonUtf8Path,
-    DriveDiscoveryStopped,
-    DiscRunStopped,
-    EncodingStopped,
 
     // ── File confirm ─────────────────────────────────────────────────────────
     ConfirmSelection,
@@ -264,11 +257,7 @@ pub enum Msg {
     CancelDiscPrompt,
     ExitAppTitle,
     ExitAppPrompt,
-    ExitAppActivePrompt,
     ExitAppUnsavedPrompt,
-    ExitAppRipsPrompt,
-    AbandonTrackConfigTitle,
-    AbandonTrackConfigPrompt,
     DiscardConfigTitle,
     DiscardConfigPrompt,
     CancelAnalysisTitle,
@@ -281,7 +270,6 @@ pub enum Msg {
     Settings,
     EnterToEdit,
     SavedExclaim,
-    SaveFailed,
     UnsavedChanges,
     InvalidAddress,
     InvalidPort,
@@ -330,15 +318,12 @@ pub enum Msg {
     CfgAmfQuality,
     EncoderSvtAv1,
     VmafMinScore,
-    WebPrimaryNav,
-    WebRequestFailed,
     CfgOutputSuffix,
     CfgOutputContainer,
     CfgSameDirectory,
     CfgAudioLanguages,
     CfgSubtitleLanguages,
     CfgLanguage,
-    CfgDaemonEnabled,
     CfgDaemonAutostart,
     CfgDaemonAutostartHint,
     CfgDaemonBindAddress,
@@ -361,14 +346,13 @@ pub enum Msg {
     CfgDaemonBehindProxy,
 
     // ── Daemon mode ──────────────────────────────────────────────────────────
-    DaemonDisabledError,
+    DaemonLegacyConsent,
+    DaemonManualLan,
     DaemonListening,
     DaemonPublicHttp,
     DaemonPublicHttpRefused,
     DaemonTokenGenerated,
-    DaemonTokenGeneratedSeeStatus,
     EncoderUnavailable,
-    ConfigLoadFailed,
     ConfigUnreadableRefused,
     DaemonShuttingDown,
     DaemonStarted,
@@ -389,94 +373,36 @@ pub enum Msg {
     DaemonAutostartOn,
     DaemonAutostartOff,
 
-    // ── Web UI ───────────────────────────────────────────────────────────────
-    WebTabQueue,
-    WebOffline,
-    WebIdle,
-    WebStatInQueue,
-    WebCurrentFile,
-    WebIdleNothing,
-    WebOverallProgress,
-    WebAddFile,
-    WebAddFolder,
-    WebAddFolderRecursive,
-    WebClearFinished,
-    WebSize,
-    WebSaved,
-    WebQueueEmpty,
-    WebTagRemux,
-    WebVmafFailed,
-    WebLowVmaf,
-    WebReasonRestartInterrupted,
-    WebSelectFolderRecursive,
-    WebHiddenFiles,
-    WebParentDirectory,
-    WebKindFolder,
-    WebKindVideoFile,
-    WebKindFile,
-    WebKindSymlink,
-    WebKindNotSelectable,
-    WebKindDiscImage,
-    WebTracksTitle,
-    WebTracksHint,
-    WebCloseTracks,
-    WebTracksLocked,
-    WebTracksUpdated,
-    WebApplyRemaining,
-    WebTracksApplied,
-    WebNoAudioTracks,
-    WebNoSubtitleTracks,
-    WebSelectAll,
-    WebClearAll,
-    WebOptions,
-    WebTrackExclude,
-    WebAlreadyOpusCopied,
-    WebRemuxHint,
-    WebDolbyVision,
-    WebDvRemuxHint,
-    WebDvSourceHint,
-    WebDvSourceHintPlain,
-    WebDvHint,
-    WebDvProfile,
-    WebRemovedFinished,
-    WebAddedFiles,
-    WebAlreadyQueued,
-    WebNothingAdded,
-    WebSkippedFiles,
-    WebUnauthorized,
-    WebRemoveFromQueue,
-    WebGroupGeneral,
-    WebGroupQuality,
-    WebGroupPerformance,
-    WebGroupOutput,
-    WebGroupAudio,
-    WebGroupDaemon,
-    WebGroupDisc,
-    WebGroupVideo,
+    // ── TUI screens ─────────────────────────────────────────────────────────
+    ClearFinished,
+    SelectFolderRecursive,
+    TracksTitle,
+    TracksLocked,
+    ApplyRemaining,
+    TracksApplied,
+    SelectAll,
+    ClearAll,
+    RemovedFinished,
+    NothingAdded,
+    RemoveFromQueue,
+    GroupGeneral,
+    GroupQuality,
+    GroupPerformance,
+    GroupOutput,
+    GroupAudio,
+    GroupDaemon,
+    GroupVideo,
     PictureCropped,
     PictureDeinterlaced,
     PictureInverseTelecined,
-    WebGroupRateFactors,
-    WebCfgOutputDirectory,
-    WebCfgSelectAllFallback,
-    WebCfgAudioDefault,
-    WebCfgAudioModeCopy,
-    WebCfgAudioModeOpus,
-    WebSettingsNote,
-    WebDaemonNote,
-    WebLocalOnlyNote,
-    WebRestartRequired,
-    WebTokenHint,
-    WebDismissSummary,
-    WebDismiss,
-    WebScanning,
-    WebDeleteSourceWarning,
-    WebSaveSettings,
-    WebBackToQueue,
-    WebConfirmTracks,
-    WebSessionTotals,
-    WebSessionSummary,
-    WebSessionSummaryCancelled,
+    GroupRateFactors,
+    CfgOutputDirectory,
+    CfgSelectAllFallback,
+    CfgAudioModeOpus,
+    RestartRequired,
+    DeleteSourceWarning,
+    BackToQueue,
+    ConfirmTracks,
     ErrOutsideBrowseRoot,
     ErrPathMissing,
     ErrNotVideoFile,
@@ -488,7 +414,6 @@ pub enum Msg {
     ErrScanRunning,
     ErrScanDiscFirst,
     ErrAutostartLocalOnly,
-    ErrEnableDaemon,
     ErrIo,
     ErrAnalysisFailed,
     ErrConfigFailed,
@@ -496,7 +421,6 @@ pub enum Msg {
     ErrParseFailed,
     ErrCommandFailed,
     ErrAnalysisPanicked,
-    ErrAnalysisThreadPanicked,
     ErrNoVideoStream,
     ErrSourceChangedSinceAnalysis,
     ErrSourceChangedWhilePreparing,
@@ -508,27 +432,30 @@ pub enum Msg {
     ErrFfmpegFailed,
     ErrPathNotUtf8,
     ErrEncodePanicked,
-    WebApplyRemainingHint,
-    WebSaving,
-    WebBrowse,
-    WebLoading,
-    WebFinishedWithErrors,
-    WebConversionStopped,
-    WebRemoveRipPrompt,
-    WebClearFinishedRipPrompt,
-    WebDurationHoursMinutes,
-    WebDurationMinutesSeconds,
-    WebDurationSeconds,
+    Browse,
+    RemoveRipPrompt,
+    ClearFinishedRipPrompt,
     TerminalTooSmall,
     DaemonVersionMismatch,
     DaemonUnreachable,
     DaemonUnreachableRetrying,
     DaemonTokenRejected,
-    DaemonStartedElsewhere,
     JobRemovedByDaemon,
     DaemonRestartedEditDiscarded,
     DaemonRequestFailed,
     HostSettingsReadOnly,
+    DepsTitle,
+    DepFfmpeg,
+    DepSvtAv1,
+    DepVmaf,
+    DepOpus,
+    DepLibplacebo,
+    DepMakemkv,
+    DepInstalled,
+    DepMissing,
+    DepCopyCommand,
+    DepCopied,
+    DepNoCommand,
 }
 
 /// Resolve a message key for the given language.
@@ -803,14 +730,6 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
             De => "Wird abgebrochen…",
             Zh => "正在取消…",
         },
-        Msg::ShuttingDown => match lang {
-            En => "Shutting down…",
-            It => "Arresto in corso…",
-            Es => "Cerrando…",
-            Fr => "Arrêt en cours…",
-            De => "Wird beendet…",
-            Zh => "正在关闭…",
-        },
 
         // ── Home ─────────────────────────────────────────────────────────────
         Msg::MenuTitle => match lang {
@@ -946,12 +865,6 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
             Fr => "Extraire",
             De => "Auslesen",
             Zh => "翻录",
-        },
-        Msg::WebAddDisc => match lang {
-            En | De => "+ Disc",
-            It | Es => "+ Disco",
-            Fr => "+ Disque",
-            Zh => "+ 光盘",
         },
         Msg::DiscChapterCount => match lang {
             En => "{n} chapters",
@@ -1217,46 +1130,6 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
             Fr => "Analyse des fichiers…",
             De => "Dateien werden durchsucht…",
             Zh => "正在扫描文件…",
-        },
-        Msg::FolderScanFailed => match lang {
-            En => "Folder scan stopped unexpectedly",
-            It => "La scansione della cartella si è interrotta inaspettatamente",
-            Es => "El escaneo de la carpeta se detuvo inesperadamente",
-            Fr => "L'analyse du dossier s'est arrêtée de façon inattendue",
-            De => "Die Ordnersuche wurde unerwartet beendet",
-            Zh => "文件夹扫描意外停止",
-        },
-        Msg::NonUtf8Path => match lang {
-            En => "File path contains non-UTF-8 characters",
-            It => "Il percorso del file contiene caratteri non UTF-8",
-            Es => "La ruta del archivo contiene caracteres no UTF-8",
-            Fr => "Le chemin du fichier contient des caractères non UTF-8",
-            De => "Der Dateipfad enthält Nicht-UTF-8-Zeichen",
-            Zh => "文件路径包含非 UTF-8 字符",
-        },
-        Msg::DriveDiscoveryStopped => match lang {
-            En => "drive discovery stopped unexpectedly",
-            It => "la ricerca delle unità si è interrotta inaspettatamente",
-            Es => "la detección de unidades se detuvo inesperadamente",
-            Fr => "la détection des lecteurs s'est arrêtée de façon inattendue",
-            De => "die Laufwerkssuche wurde unerwartet beendet",
-            Zh => "光驱检测意外停止",
-        },
-        Msg::DiscRunStopped => match lang {
-            En => "the run stopped unexpectedly",
-            It => "l'operazione si è interrotta inaspettatamente",
-            Es => "la operación se detuvo inesperadamente",
-            Fr => "l'opération s'est arrêtée de façon inattendue",
-            De => "der Vorgang wurde unerwartet beendet",
-            Zh => "操作意外停止",
-        },
-        Msg::EncodingStopped => match lang {
-            En => "Encoding stopped unexpectedly",
-            It => "La codifica si è interrotta inaspettatamente",
-            Es => "La codificación se detuvo inesperadamente",
-            Fr => "L'encodage s'est arrêté de façon inattendue",
-            De => "Die Kodierung wurde unerwartet beendet",
-            Zh => "编码意外停止",
         },
 
         // ── File confirm ─────────────────────────────────────────────────────
@@ -2108,14 +1981,6 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
             De => "Möchten Sie wirklich beenden?",
             Zh => "确定要退出吗？",
         },
-        Msg::ExitAppActivePrompt => match lang {
-            En => "Active work will be cancelled before exit. Continue?",
-            It => "Il lavoro attivo verrà annullato prima dell'uscita. Continuare?",
-            Es => "El trabajo activo se cancelará antes de salir. ¿Continuar?",
-            Fr => "Le travail en cours sera annulé avant de quitter. Continuer ?",
-            De => "Aktive Vorgänge werden vor dem Beenden abgebrochen. Fortfahren?",
-            Zh => "退出前将取消正在进行的任务。是否继续？",
-        },
         Msg::ExitAppUnsavedPrompt => match lang {
             En => "Unsaved settings will be lost. Exit anyway?",
             It => "Le impostazioni non salvate andranno perse. Uscire comunque?",
@@ -2123,32 +1988,6 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
             Fr => "Les paramètres non enregistrés seront perdus. Quitter quand même ?",
             De => "Ungespeicherte Einstellungen gehen verloren. Trotzdem beenden?",
             Zh => "未保存的设置将丢失。仍要退出吗？",
-        },
-        Msg::ExitAppRipsPrompt => match lang {
-            En => "Ripped titles still in the queue will be deleted. Exit anyway?",
-            It => "I titoli estratti ancora in coda verranno eliminati. Uscire comunque?",
-            Es => {
-                "Los títulos extraídos que siguen en la cola se eliminarán. ¿Salir de todos modos?"
-            }
-            Fr => "Les titres extraits encore dans la file seront supprimés. Quitter quand même ?",
-            De => "Ausgelesene Titel in der Warteschlange werden gelöscht. Trotzdem beenden?",
-            Zh => "队列中的已翻录标题将被删除。仍要退出吗？",
-        },
-        Msg::AbandonTrackConfigTitle => match lang {
-            En => "Discard Batch",
-            It => "Annulla lotto",
-            Es => "Descartar lote",
-            Fr => "Abandonner le lot",
-            De => "Stapel verwerfen",
-            Zh => "放弃批次",
-        },
-        Msg::AbandonTrackConfigPrompt => match lang {
-            En => "Are you sure you want to discard this batch and return home?",
-            It => "Vuoi davvero annullare questo lotto e tornare al menu principale?",
-            Es => "¿Seguro que quieres descartar este lote y volver al inicio?",
-            Fr => "Voulez-vous vraiment abandonner ce lot et revenir à l'accueil ?",
-            De => "Möchten Sie diesen Stapel wirklich verwerfen und zum Hauptmenü zurückkehren?",
-            Zh => "确定要放弃此批次并返回主页吗？",
         },
         Msg::DiscardConfigTitle => match lang {
             En => "Discard Changes",
@@ -2231,14 +2070,6 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
             Fr => "Enregistré !",
             De => "Gespeichert!",
             Zh => "已保存！",
-        },
-        Msg::SaveFailed => match lang {
-            En => "Save failed",
-            It => "Salvataggio non riuscito",
-            Es => "Error al guardar",
-            Fr => "Échec de l'enregistrement",
-            De => "Speichern fehlgeschlagen",
-            Zh => "保存失败",
         },
         Msg::UnsavedChanges => match lang {
             En => "Unsaved changes",
@@ -2450,7 +2281,7 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
             De => "Ausgelesene Discs in der Warteschlange benötigen einen Ausgabeordner",
             Zh => "队列中的光盘翻录需要输出目录",
         },
-        Msg::CfgGroupTracks | Msg::WebTracksTitle => match lang {
+        Msg::CfgGroupTracks | Msg::TracksTitle => match lang {
             En => "Tracks",
             It => "Tracce",
             Es => "Pistas",
@@ -2631,21 +2462,6 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
             De => "(Min. {score})",
             Zh => "（最低 {score}）",
         },
-        Msg::WebPrimaryNav => match lang {
-            En => "Primary",
-            It | Fr => "Principale",
-            Es => "Principal",
-            De => "Hauptnavigation",
-            Zh => "主导航",
-        },
-        Msg::WebRequestFailed => match lang {
-            En => "Request failed ({status})",
-            It => "Richiesta non riuscita ({status})",
-            Es => "La solicitud ha fallado ({status})",
-            Fr => "Échec de la requête ({status})",
-            De => "Anfrage fehlgeschlagen ({status})",
-            Zh => "请求失败（{status}）",
-        },
         Msg::CfgOutputSuffix => match lang {
             En => "Output Suffix",
             It => "Suffisso output",
@@ -2694,14 +2510,6 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
             De => "Sprache",
             Zh => "语言",
         },
-        Msg::CfgDaemonEnabled => match lang {
-            En => "Web Daemon Enabled",
-            It => "Daemon web abilitato",
-            Es => "Daemon web habilitado",
-            Fr => "Daemon web activé",
-            De => "Web-Daemon aktiviert",
-            Zh => "启用 Web 守护进程",
-        },
         Msg::CfgDaemonAutostart => match lang {
             En => "Run at Startup",
             It => "Avvia all'accesso",
@@ -2711,22 +2519,18 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
             Zh => "登录时启动",
         },
         Msg::CfgDaemonAutostartHint => match lang {
-            En => {
-                "Starts the web UI at login. A waiting queue will encode when the machine comes up. --stop lasts until the next login."
-            }
+            En => "Start the daemon at login to resume queued work without opening the TUI.",
             It => {
-                "Avvia l'interfaccia web all'accesso. Una coda in attesa verrà codificata all'avvio. --stop vale fino al prossimo accesso."
+                "Avvia il daemon all’accesso per riprendere i lavori in coda senza aprire la TUI."
             }
-            Es => {
-                "Arranca la interfaz web al iniciar sesión. Una cola pendiente se codificará al encender. --stop dura hasta el próximo inicio de sesión."
-            }
+            Es => "Inicia el daemon al iniciar sesión para reanudar la cola sin abrir la TUI.",
             Fr => {
-                "Démarre l'interface web à la connexion. Une file d'attente sera encodée au démarrage. --stop tient jusqu'à la prochaine connexion."
+                "Démarrer le daemon à la connexion pour reprendre les tâches en attente sans ouvrir la TUI."
             }
             De => {
-                "Startet die Web-UI bei der Anmeldung. Eine wartende Warteschlange wird beim Hochfahren kodiert. --stop gilt bis zur nächsten Anmeldung."
+                "Den Daemon bei der Anmeldung starten, um die Warteschlange ohne Öffnen der TUI fortzusetzen."
             }
-            Zh => "登录时启动 Web 界面。等待中的队列会在开机后开始编码。--stop 只持续到下次登录。",
+            Zh => "登录时启动守护进程，无需打开终端界面即可恢复队列中的任务。",
         },
         Msg::CfgDaemonBindAddress => match lang {
             En => "Daemon Bind Address",
@@ -2867,33 +2671,51 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
             De => "Hinter einem Reverse-Proxy (jede Web-Anfrage als entfernt behandeln)",
             Zh => "位于反向代理之后（将每个 Web 请求视为远程请求）",
         },
-        Msg::DaemonDisabledError => match lang {
+        Msg::DaemonLegacyConsent => match lang {
             En => {
-                "Daemon mode is disabled. Enable it in Settings or set enabled = true under [daemon] in config.toml."
+                "The daemon was disabled. Starting it may resume saved conversions. Run `av1converter --start` once to continue."
             }
             It => {
-                "La modalità daemon è disabilitata. Abilitala nelle Impostazioni o imposta enabled = true sotto [daemon] in config.toml."
+                "Il daemon era disabilitato. Avviandolo potresti riprendere le conversioni salvate. Esegui `av1converter --start` una volta per continuare."
             }
             Es => {
-                "El modo daemon está deshabilitado. Habilítalo en Ajustes o establece enabled = true bajo [daemon] en config.toml."
+                "El daemon estaba deshabilitado. Al iniciarlo podrían reanudarse las conversiones guardadas. Ejecuta `av1converter --start` una vez para continuar."
             }
             Fr => {
-                "Le mode daemon est désactivé. Activez-le dans les Paramètres ou définissez enabled = true sous [daemon] dans config.toml."
+                "Le daemon était désactivé. Son démarrage peut reprendre les conversions enregistrées. Lancez `av1converter --start` une fois pour continuer."
             }
             De => {
-                "Der Daemon-Modus ist deaktiviert. Aktivieren Sie ihn in den Einstellungen oder setzen Sie enabled = true unter [daemon] in config.toml."
+                "Der Daemon war deaktiviert. Beim Start können gespeicherte Konvertierungen fortgesetzt werden. Führe einmal `av1converter --start` aus, um fortzufahren."
             }
             Zh => {
-                "守护进程模式已禁用。请在设置中启用，或在 config.toml 的 [daemon] 下设置 enabled = true。"
+                "守护进程之前已禁用。启动后可能会恢复已保存的转换任务。请运行一次 `av1converter --start` 以继续。"
             }
         },
+        Msg::DaemonManualLan => match lang {
+            En => {
+                "Automatic startup requires a loopback address. Run `av1converter --start` to listen on the network."
+            }
+            It => {
+                "L'avvio automatico richiede un indirizzo di loopback. Esegui `av1converter --start` per ascoltare sulla rete."
+            }
+            Es => {
+                "El inicio automático requiere una dirección de bucle local. Ejecuta `av1converter --start` para escuchar en la red."
+            }
+            Fr => {
+                "Le démarrage automatique nécessite une adresse de bouclage. Lancez `av1converter --start` pour écouter sur le réseau."
+            }
+            De => {
+                "Der automatische Start erfordert eine Loopback-Adresse. Starte den Daemon mit `av1converter --start` für den Netzwerkzugriff."
+            }
+            Zh => "自动启动需要回环地址。要在网络上监听，请运行 `av1converter --start`。",
+        },
         Msg::DaemonListening => match lang {
-            En => "Web UI listening on",
-            It => "Interfaccia web in ascolto su",
-            Es => "Interfaz web escuchando en",
-            Fr => "Interface web à l'écoute sur",
-            De => "Web-UI lauscht auf",
-            Zh => "Web 界面监听于",
+            En => "Daemon listening on",
+            It => "Demone in ascolto su",
+            Es => "Daemon escuchando en",
+            Fr => "Daemon à l'écoute sur",
+            De => "Daemon lauscht auf",
+            Zh => "守护进程监听于",
         },
         Msg::ConfigUnreadableRefused => match lang {
             En => "config.toml could not be read; fix or remove it and try again",
@@ -2904,26 +2726,6 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
                 "config.toml konnte nicht gelesen werden; korrigieren oder entfernen Sie die Datei und versuchen Sie es erneut"
             }
             Zh => "无法读取 config.toml；请修复或删除该文件后重试",
-        },
-        Msg::ConfigLoadFailed => match lang {
-            En => {
-                "config.toml could not be read; using defaults. Saving settings keeps the old file as a config.toml.unreadable-… copy"
-            }
-            It => {
-                "Impossibile leggere config.toml; uso i valori predefiniti. Salvando le impostazioni il vecchio file resta come copia config.toml.unreadable-…"
-            }
-            Es => {
-                "No se pudo leer config.toml; se usan los valores predeterminados. Al guardar los ajustes, el archivo anterior se conserva como copia config.toml.unreadable-…"
-            }
-            Fr => {
-                "Impossible de lire config.toml ; valeurs par défaut utilisées. L'enregistrement des paramètres conserve l'ancien fichier en copie config.toml.unreadable-…"
-            }
-            De => {
-                "config.toml konnte nicht gelesen werden; es gelten die Standardwerte. Beim Speichern bleibt die alte Datei als Kopie config.toml.unreadable-… erhalten"
-            }
-            Zh => {
-                "无法读取 config.toml；正在使用默认值。保存设置时旧文件会保留为 config.toml.unreadable-… 副本"
-            }
         },
         Msg::EncoderUnavailable => match lang {
             En => {
@@ -2945,43 +2747,21 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
         },
         Msg::DaemonTokenGenerated => match lang {
             En => {
-                "No strong access token was set, so one has been generated and saved to the config. Open the URL below to authorise your browser."
+                "No strong access token was set, so one has been generated and saved to the config. The daemon reads it from there."
             }
             It => {
-                "Non era impostato un token di accesso sicuro: ne è stato generato uno e salvato nella configurazione. Apri l'URL qui sotto per autorizzare il browser."
+                "Non era impostato un token di accesso sicuro: ne è stato generato uno e salvato nella configurazione. Il demone lo legge da lì."
             }
             Es => {
-                "No había un token de acceso seguro, así que se ha generado uno y guardado en la configuración. Abre la URL de abajo para autorizar tu navegador."
+                "No había un token de acceso seguro, así que se ha generado uno y guardado en la configuración. El daemon lo lee desde ahí."
             }
             Fr => {
-                "Aucun jeton d'accès robuste n'était défini : un jeton a été généré et enregistré dans la configuration. Ouvrez l'URL ci-dessous pour autoriser votre navigateur."
+                "Aucun jeton d'accès robuste n'était défini : un jeton a été généré et enregistré dans la configuration. Le daemon le lit depuis celle-ci."
             }
             De => {
-                "Es war kein starkes Zugriffstoken gesetzt, daher wurde eines erzeugt und in der Konfiguration gespeichert. Öffnen Sie die URL unten, um Ihren Browser zu autorisieren."
+                "Es war kein starkes Zugriffstoken gesetzt, daher wurde eines erzeugt und in der Konfiguration gespeichert. Der Daemon liest es von dort."
             }
-            Zh => {
-                "未设置安全的访问令牌，已生成一个并保存到配置中。请打开下方的网址以授权您的浏览器。"
-            }
-        },
-        Msg::DaemonTokenGeneratedSeeStatus => match lang {
-            En => {
-                "No strong access token was set, so one has been generated and saved to the config. Run av1converter --status to see the URL that authorises your browser."
-            }
-            It => {
-                "Non era impostato un token di accesso sicuro: ne è stato generato uno e salvato nella configurazione. Esegui av1converter --status per vedere l'URL che autorizza il browser."
-            }
-            Es => {
-                "No había un token de acceso seguro, así que se ha generado uno y guardado en la configuración. Ejecuta av1converter --status para ver la URL que autoriza tu navegador."
-            }
-            Fr => {
-                "Aucun jeton d'accès robuste n'était défini : un jeton a été généré et enregistré dans la configuration. Lancez av1converter --status pour afficher l'URL qui autorise votre navigateur."
-            }
-            De => {
-                "Es war kein starkes Zugriffstoken gesetzt, daher wurde eines erzeugt und in der Konfiguration gespeichert. Führen Sie av1converter --status aus, um die URL zu sehen, die Ihren Browser autorisiert."
-            }
-            Zh => {
-                "未设置安全的访问令牌，已生成一个并保存到配置中。运行 av1converter --status 查看用于授权浏览器的网址。"
-            }
+            Zh => "未设置安全的访问令牌，已生成一个并保存到配置中。守护进程会从配置中读取它。",
         },
         Msg::DaemonPublicHttp => match lang {
             En => {
@@ -3183,87 +2963,8 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
             De => "Startet nicht bei der Anmeldung",
             Zh => "登录时不启动",
         },
-        // ── Web UI ───────────────────────────────────────────────────────────
-        Msg::WebTabQueue => match lang {
-            En => "Queue",
-            It => "Coda",
-            Es => "Cola",
-            Fr => "File",
-            De => "Warteschlange",
-            Zh => "队列",
-        },
-        Msg::WebOffline => match lang {
-            En => "Daemon unreachable — retrying…",
-            It => "Daemon irraggiungibile — nuovo tentativo…",
-            Es => "Daemon inaccesible — reintentando…",
-            Fr => "Daemon injoignable — nouvelle tentative…",
-            De => "Daemon nicht erreichbar — neuer Versuch…",
-            Zh => "无法连接守护进程 — 正在重试…",
-        },
-        Msg::WebIdle => match lang {
-            En => "Idle",
-            It => "Inattivo",
-            Es => "Inactivo",
-            Fr => "Inactif",
-            De => "Leerlauf",
-            Zh => "空闲",
-        },
-        Msg::WebStatInQueue => match lang {
-            En => "In queue",
-            It => "In coda",
-            Es => "En cola",
-            Fr => "Dans la file",
-            De => "In Warteschlange",
-            Zh => "队列中",
-        },
-        Msg::WebCurrentFile => match lang {
-            En => "Current file",
-            It => "File corrente",
-            Es => "Archivo actual",
-            Fr => "Fichier en cours",
-            De => "Aktuelle Datei",
-            Zh => "当前文件",
-        },
-        Msg::WebIdleNothing => match lang {
-            En => "Idle — nothing encoding",
-            It => "Inattivo — nessuna codifica",
-            Es => "Inactivo — sin codificación",
-            Fr => "Inactif — aucun encodage",
-            De => "Bereit — keine Kodierung",
-            Zh => "空闲 — 无编码任务",
-        },
-        Msg::WebOverallProgress => match lang {
-            En => "Overall progress",
-            It => "Avanzamento totale",
-            Es => "Progreso total",
-            Fr => "Progression totale",
-            De => "Gesamtfortschritt",
-            Zh => "总进度",
-        },
-        Msg::WebAddFile => match lang {
-            En | It => "+ File",
-            Es => "+ Archivo",
-            Fr => "+ Fichier",
-            De => "+ Datei",
-            Zh => "+ 文件",
-        },
-        Msg::WebAddFolder => match lang {
-            En => "+ Folder",
-            It => "+ Cartella",
-            Es => "+ Carpeta",
-            Fr => "+ Dossier",
-            De => "+ Ordner",
-            Zh => "+ 文件夹",
-        },
-        Msg::WebAddFolderRecursive => match lang {
-            En => "+ Folder (recursive)",
-            It => "+ Cartella (ricorsiva)",
-            Es => "+ Carpeta (recursiva)",
-            Fr => "+ Dossier (récursif)",
-            De => "+ Ordner (rekursiv)",
-            Zh => "+ 文件夹（递归）",
-        },
-        Msg::WebClearFinished => match lang {
+        // ── TUI screens ─────────────────────────────────────────────────────
+        Msg::ClearFinished => match lang {
             En => "Clear finished",
             It => "Rimuovi completati",
             Es => "Quitar completados",
@@ -3271,60 +2972,7 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
             De => "Fertige entfernen",
             Zh => "清除已完成",
         },
-        Msg::WebSize => match lang {
-            En => "Size",
-            It => "Dimensione",
-            Es => "Tamaño",
-            Fr => "Taille",
-            De => "Größe",
-            Zh => "大小",
-        },
-        Msg::WebSaved => match lang {
-            En => "Saved",
-            It => "Risparmio",
-            Es => "Ahorro",
-            Fr => "Économisé",
-            De => "Gespart",
-            Zh => "已节省",
-        },
-        Msg::WebQueueEmpty => match lang {
-            En => "Queue is empty — add files to start encoding",
-            It => "La coda è vuota — aggiungi file per iniziare",
-            Es => "La cola está vacía — añade archivos para empezar",
-            Fr => "La file est vide — ajoutez des fichiers pour commencer",
-            De => "Warteschlange leer — Dateien hinzufügen, um zu starten",
-            Zh => "队列为空 — 添加文件以开始编码",
-        },
-        Msg::WebTagRemux => match lang {
-            En | It | Es | Fr => "remux",
-            De => "Remux",
-            Zh => "重封装",
-        },
-        Msg::WebVmafFailed => match lang {
-            En => "VMAF failed",
-            It => "VMAF fallito",
-            Es => "VMAF falló",
-            Fr => "VMAF échoué",
-            De => "VMAF fehlgeschlagen",
-            Zh => "VMAF 失败",
-        },
-        Msg::WebLowVmaf => match lang {
-            En => "Low VMAF",
-            It => "VMAF basso",
-            Es => "VMAF bajo",
-            Fr => "VMAF faible",
-            De => "Niedriger VMAF",
-            Zh => "VMAF 偏低",
-        },
-        Msg::WebReasonRestartInterrupted => match lang {
-            En => "interrupted by a daemon restart",
-            It => "interrotto da un riavvio del daemon",
-            Es => "interrumpido por un reinicio del daemon",
-            Fr => "interrompu par un redémarrage du daemon",
-            De => "durch einen Daemon-Neustart unterbrochen",
-            Zh => "被守护进程重启中断",
-        },
-        Msg::WebSelectFolderRecursive => match lang {
+        Msg::SelectFolderRecursive => match lang {
             En => "Select a folder (recursive)",
             It => "Seleziona una cartella (ricorsiva)",
             Es => "Seleccionar una carpeta (recursiva)",
@@ -3332,86 +2980,7 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
             De => "Ordner wählen (rekursiv)",
             Zh => "选择文件夹（递归）",
         },
-        Msg::WebHiddenFiles => match lang {
-            En => "Hidden files",
-            It => "File nascosti",
-            Es => "Archivos ocultos",
-            Fr => "Fichiers cachés",
-            De => "Versteckte Dateien",
-            Zh => "隐藏文件",
-        },
-        Msg::WebParentDirectory => match lang {
-            En => "Parent directory",
-            It => "Cartella superiore",
-            Es => "Carpeta superior",
-            Fr => "Dossier parent",
-            De => "Übergeordneter Ordner",
-            Zh => "上级目录",
-        },
-        Msg::WebKindFolder => match lang {
-            En => "folder",
-            It => "cartella",
-            Es => "carpeta",
-            Fr => "dossier",
-            De => "Ordner",
-            Zh => "文件夹",
-        },
-        Msg::WebKindVideoFile => match lang {
-            En => "video file",
-            It => "file video",
-            Es => "archivo de video",
-            Fr => "fichier vidéo",
-            De => "Videodatei",
-            Zh => "视频文件",
-        },
-        Msg::WebKindFile => match lang {
-            En | It => "file",
-            Es => "archivo",
-            Fr => "fichier",
-            De => "Datei",
-            Zh => "文件",
-        },
-        Msg::WebKindSymlink => match lang {
-            En => "symlink",
-            It => "collegamento",
-            Es => "enlace simbólico",
-            Fr => "lien symbolique",
-            De => "Symlink",
-            Zh => "符号链接",
-        },
-        Msg::WebKindNotSelectable => match lang {
-            En => "not selectable",
-            It => "non selezionabile",
-            Es => "no seleccionable",
-            Fr => "non sélectionnable",
-            De => "nicht auswählbar",
-            Zh => "不可选择",
-        },
-        Msg::WebKindDiscImage => match lang {
-            En => "disc image",
-            It => "immagine disco",
-            Es => "imagen de disco",
-            Fr => "image disque",
-            De => "Disc-Abbild",
-            Zh => "光盘映像",
-        },
-        Msg::WebTracksHint => match lang {
-            En => "Choose audio and subtitle tracks",
-            It => "Scegli le tracce audio e dei sottotitoli",
-            Es => "Elegir pistas de audio y subtítulos",
-            Fr => "Choisir les pistes audio et de sous-titres",
-            De => "Audio- und Untertitelspuren wählen",
-            Zh => "选择音频和字幕轨道",
-        },
-        Msg::WebCloseTracks => match lang {
-            En => "Close track selection",
-            It => "Chiudi la selezione delle tracce",
-            Es => "Cerrar la selección de pistas",
-            Fr => "Fermer la sélection des pistes",
-            De => "Spurauswahl schließen",
-            Zh => "关闭轨道选择",
-        },
-        Msg::WebTracksLocked => match lang {
+        Msg::TracksLocked => match lang {
             En => "This job is already encoding — tracks cannot be changed.",
             It => "Questo lavoro è già in codifica — le tracce non sono modificabili.",
             Es => "Este trabajo ya se está codificando — las pistas no se pueden cambiar.",
@@ -3419,15 +2988,7 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
             De => "Dieser Auftrag wird bereits kodiert — Spuren können nicht geändert werden.",
             Zh => "此任务正在编码 — 无法更改轨道。",
         },
-        Msg::WebTracksUpdated => match lang {
-            En => "Tracks updated",
-            It => "Tracce aggiornate",
-            Es => "Pistas actualizadas",
-            Fr => "Pistes mises à jour",
-            De => "Spuren aktualisiert",
-            Zh => "轨道已更新",
-        },
-        Msg::WebApplyRemaining => match lang {
+        Msg::ApplyRemaining => match lang {
             En => "Apply to remaining files",
             It => "Applica ai file rimanenti",
             Es => "Aplicar a los archivos restantes",
@@ -3435,7 +2996,7 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
             De => "Auf verbleibende Dateien anwenden",
             Zh => "应用于剩余文件",
         },
-        Msg::WebTracksApplied => match lang {
+        Msg::TracksApplied => match lang {
             En => "Applied to {n} files",
             It => "Applicato a {n} file",
             Es => "Aplicado a {n} archivos",
@@ -3443,23 +3004,7 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
             De => "Auf {n} Dateien angewendet",
             Zh => "已应用于 {n} 个文件",
         },
-        Msg::WebNoAudioTracks => match lang {
-            En => "No audio tracks",
-            It => "Nessuna traccia audio",
-            Es => "Sin pistas de audio",
-            Fr => "Aucune piste audio",
-            De => "Keine Audiospuren",
-            Zh => "无音频轨道",
-        },
-        Msg::WebNoSubtitleTracks => match lang {
-            En => "No subtitle tracks",
-            It => "Nessuna traccia sottotitoli",
-            Es => "Sin pistas de subtítulos",
-            Fr => "Aucune piste de sous-titres",
-            De => "Keine Untertitelspuren",
-            Zh => "无字幕轨道",
-        },
-        Msg::WebSelectAll => match lang {
+        Msg::SelectAll => match lang {
             En => "Select all",
             It => "Seleziona tutto",
             Es => "Seleccionar todo",
@@ -3467,7 +3012,7 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
             De => "Alle auswählen",
             Zh => "全选",
         },
-        Msg::WebClearAll => match lang {
+        Msg::ClearAll => match lang {
             En => "Clear all",
             It => "Deseleziona tutto",
             Es => "Deseleccionar todo",
@@ -3475,82 +3020,7 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
             De => "Auswahl aufheben",
             Zh => "全部取消",
         },
-        Msg::WebOptions => match lang {
-            En | Fr => "Options",
-            It => "Opzioni",
-            Es => "Opciones",
-            De => "Optionen",
-            Zh => "选项",
-        },
-        Msg::WebTrackExclude => match lang {
-            En => "Exclude",
-            It => "Escludi",
-            Es => "Excluir",
-            Fr => "Exclure",
-            De => "Ausschließen",
-            Zh => "排除",
-        },
-        Msg::WebAlreadyOpusCopied => match lang {
-            En => "already Opus — copied",
-            It => "già Opus — copiata",
-            Es => "ya es Opus — copiada",
-            Fr => "déjà Opus — copiée",
-            De => "bereits Opus — kopiert",
-            Zh => "已是 Opus — 直接复制",
-        },
-        Msg::WebRemuxHint => match lang {
-            En => "Repackage without re-encoding the video. Default for sources already in AV1.",
-            It => {
-                "Ricontenitorizza senza ricodificare il video. Predefinito per sorgenti già in AV1."
-            }
-            Es => "Reempaqueta sin recodificar el video. Predeterminado para fuentes ya en AV1.",
-            Fr => "Réencapsule sans réencoder la vidéo. Par défaut pour les sources déjà en AV1.",
-            De => {
-                "Neu verpacken, ohne das Video neu zu kodieren. Standard für Quellen, die bereits AV1 sind."
-            }
-            Zh => "重新封装而不重新编码视频。已是 AV1 的源默认使用此项。",
-        },
-        Msg::WebDolbyVision => match lang {
-            En | It | Es | Fr | De => "Dolby Vision",
-            Zh => "杜比视界",
-        },
-        Msg::WebDvRemuxHint => match lang {
-            En => "A remux keeps the source stream untouched, Dolby Vision included.",
-            It => "Un remux lascia intatto il flusso sorgente, Dolby Vision compreso.",
-            Es => "Un remux deja intacto el flujo de origen, incluido Dolby Vision.",
-            Fr => "Un remux laisse le flux source intact, Dolby Vision compris.",
-            De => "Ein Remux lässt den Quellstream unangetastet, samt Dolby Vision.",
-            Zh => "重封装会保持源流不变，包括杜比视界。",
-        },
-        Msg::WebDvSourceHint => match lang {
-            En => "Dolby Vision {profile} source.",
-            It => "Sorgente Dolby Vision {profile}.",
-            Es => "Fuente Dolby Vision {profile}.",
-            Fr => "Source Dolby Vision {profile}.",
-            De => "Dolby-Vision-Quelle {profile}.",
-            Zh => "杜比视界 {profile} 源。",
-        },
-        Msg::WebDvSourceHintPlain => match lang {
-            En => "Dolby Vision source.",
-            It => "Sorgente Dolby Vision.",
-            Es => "Fuente Dolby Vision.",
-            Fr => "Source Dolby Vision.",
-            De => "Dolby-Vision-Quelle.",
-            Zh => "杜比视界源。",
-        },
-        Msg::WebDvHint => match lang {
-            En | It | Es | Fr | De => "{source} {detail}.",
-            Zh => "{source}{detail}。",
-        },
-        Msg::WebDvProfile => match lang {
-            En => "profile {n}",
-            It => "profilo {n}",
-            Es => "perfil {n}",
-            Fr => "profil {n}",
-            De => "Profil {n}",
-            Zh => "Profile {n}",
-        },
-        Msg::WebRemovedFinished => match lang {
+        Msg::RemovedFinished => match lang {
             En => "Removed {n} finished job(s)",
             It => "Rimossi {n} lavori completati",
             Es => "Se quitaron {n} trabajos completados",
@@ -3558,23 +3028,7 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
             De => "{n} fertige Aufträge entfernt",
             Zh => "已移除 {n} 个已完成任务",
         },
-        Msg::WebAddedFiles => match lang {
-            En => "Added {n} file(s) to the queue",
-            It => "Aggiunti {n} file alla coda",
-            Es => "Se añadieron {n} archivos a la cola",
-            Fr => "{n} fichier(s) ajouté(s) à la file",
-            De => "{n} Datei(en) zur Warteschlange hinzugefügt",
-            Zh => "已将 {n} 个文件加入队列",
-        },
-        Msg::WebAlreadyQueued => match lang {
-            En => "{n} already queued",
-            It => "{n} già in coda",
-            Es => "{n} ya en cola",
-            Fr => "{n} déjà dans la file",
-            De => "{n} bereits in der Warteschlange",
-            Zh => "{n} 个已在队列中",
-        },
-        Msg::WebNothingAdded => match lang {
+        Msg::NothingAdded => match lang {
             En => "Nothing was added",
             It => "Nessun file aggiunto",
             Es => "No se añadió nada",
@@ -3582,23 +3036,7 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
             De => "Nichts hinzugefügt",
             Zh => "未添加任何文件",
         },
-        Msg::WebSkippedFiles => match lang {
-            En => "{n} skipped",
-            It => "{n} saltati",
-            Es => "{n} omitidos",
-            Fr => "{n} ignoré(s)",
-            De => "{n} übersprungen",
-            Zh => "{n} 个已跳过",
-        },
-        Msg::WebUnauthorized => match lang {
-            En => "Unauthorized — open the UI with #token=… from your config",
-            It => "Non autorizzato — apri l'interfaccia con #token=… dalla configurazione",
-            Es => "No autorizado — abre la interfaz con #token=… de tu configuración",
-            Fr => "Non autorisé — ouvrez l'interface avec #token=… depuis votre configuration",
-            De => "Nicht autorisiert — Oberfläche mit #token=… aus der Konfiguration öffnen",
-            Zh => "未授权 — 请使用配置中的 #token=… 打开界面",
-        },
-        Msg::WebRemoveFromQueue => match lang {
+        Msg::RemoveFromQueue => match lang {
             En => "Remove from queue",
             It => "Rimuovi dalla coda",
             Es => "Quitar de la cola",
@@ -3606,14 +3044,14 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
             De => "Aus der Warteschlange entfernen",
             Zh => "从队列中移除",
         },
-        Msg::WebGroupGeneral => match lang {
+        Msg::GroupGeneral => match lang {
             En | Es => "General",
             It => "Generale",
             Fr => "Général",
             De => "Allgemein",
             Zh => "常规",
         },
-        Msg::WebGroupQuality => match lang {
+        Msg::GroupQuality => match lang {
             En => "Quality",
             It => "Qualità",
             Es => "Calidad",
@@ -3621,29 +3059,29 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
             De => "Qualität",
             Zh => "质量",
         },
-        Msg::WebGroupPerformance => match lang {
+        Msg::GroupPerformance => match lang {
             En | Fr => "Performance",
             It => "Prestazioni",
             Es => "Rendimiento",
             De => "Leistung",
             Zh => "性能",
         },
-        Msg::WebGroupOutput => match lang {
+        Msg::GroupOutput => match lang {
             En | It => "Output",
             Es => "Salida",
             Fr => "Sortie",
             De => "Ausgabe",
             Zh => "输出",
         },
-        Msg::WebGroupAudio => match lang {
+        Msg::GroupAudio => match lang {
             En | It | Es | Fr | De => "Audio",
             Zh => "音频",
         },
-        Msg::WebGroupDaemon => match lang {
+        Msg::GroupDaemon => match lang {
             En | It | Es | Fr | De => "Daemon",
             Zh => "守护进程",
         },
-        Msg::WebGroupVideo => match lang {
+        Msg::GroupVideo => match lang {
             En => "Picture",
             It => "Immagine",
             Es => "Imagen",
@@ -3674,15 +3112,7 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
             De => "Inverse Telecine angewendet",
             Zh => "已反胶转视",
         },
-        Msg::WebGroupDisc => match lang {
-            En => "Disc ripping",
-            It => "Estrazione dischi",
-            Es => "Extracción de discos",
-            Fr => "Extraction de disques",
-            De => "Discs auslesen",
-            Zh => "光盘翻录",
-        },
-        Msg::WebGroupRateFactors => match lang {
+        Msg::GroupRateFactors => match lang {
             En => "Rate factors",
             It => "Fattori di qualità",
             Es => "Factores de calidad",
@@ -3690,7 +3120,7 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
             De => "Ratenfaktoren",
             Zh => "码率因子",
         },
-        Msg::WebCfgOutputDirectory => match lang {
+        Msg::CfgOutputDirectory => match lang {
             En => "Output directory (also used for disc rips)",
             It => "Cartella di output (usata anche per le estrazioni da disco)",
             Es => "Carpeta de salida (también para las extracciones de disco)",
@@ -3698,7 +3128,7 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
             De => "Ausgabeordner (auch für Disc-Rips)",
             Zh => "输出目录（光盘提取也使用）",
         },
-        Msg::WebCfgSelectAllFallback => match lang {
+        Msg::CfgSelectAllFallback => match lang {
             En => "Select all tracks as fallback",
             It => "Seleziona tutte le tracce come ripiego",
             Es => "Seleccionar todas las pistas como alternativa",
@@ -3706,23 +3136,7 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
             De => "Alle Spuren als Rückfall auswählen",
             Zh => "回退时选择所有轨道",
         },
-        Msg::WebCfgAudioDefault => match lang {
-            En => "New files default to",
-            It => "Impostazione predefinita per i nuovi file",
-            Es => "Valor predeterminado para archivos nuevos",
-            Fr => "Valeur par défaut des nouveaux fichiers",
-            De => "Standard für neue Dateien",
-            Zh => "新文件默认",
-        },
-        Msg::WebCfgAudioModeCopy => match lang {
-            En => "Copy the source tracks",
-            It => "Copia le tracce sorgente",
-            Es => "Copiar las pistas de origen",
-            Fr => "Copier les pistes source",
-            De => "Quellspuren kopieren",
-            Zh => "复制源轨道",
-        },
-        Msg::WebCfgAudioModeOpus => match lang {
+        Msg::CfgAudioModeOpus => match lang {
             En => "Convert to Opus",
             It => "Converti in Opus",
             Es => "Convertir a Opus",
@@ -3730,51 +3144,7 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
             De => "In Opus konvertieren",
             Zh => "转换为 Opus",
         },
-        Msg::WebSettingsNote => match lang {
-            En => {
-                "Encoder, quality and output changes apply to waiting jobs; track defaults apply to newly added files."
-            }
-            It => {
-                "Le modifiche a encoder, qualità e output valgono per i lavori in attesa; le tracce predefinite solo per i nuovi file."
-            }
-            Es => {
-                "Los cambios de codificador, calidad y salida se aplican a los trabajos en espera; las pistas predeterminadas solo a archivos nuevos."
-            }
-            Fr => {
-                "Les changements d'encodeur, de qualité et de sortie s'appliquent aux tâches en attente ; les pistes par défaut aux nouveaux fichiers."
-            }
-            De => {
-                "Encoder-, Qualitäts- und Ausgabeänderungen gelten für wartende Aufträge; Spurvorgaben nur für neu hinzugefügte Dateien."
-            }
-            Zh => "编码器、质量和输出更改适用于等待中的任务；轨道默认值仅适用于新添加的文件。",
-        },
-        Msg::WebDaemonNote => match lang {
-            En => {
-                "Host access settings can only be changed from a browser running on the daemon host."
-            }
-            It => {
-                "Le impostazioni di accesso all'host si modificano solo da un browser in esecuzione sull'host del daemon."
-            }
-            Es => {
-                "Los ajustes de acceso al host solo pueden cambiarse desde un navegador ejecutado en el host del daemon."
-            }
-            Fr => {
-                "Les paramètres d'accès à l'hôte ne sont modifiables que depuis un navigateur exécuté sur l'hôte du daemon."
-            }
-            De => {
-                "Host-Zugriffseinstellungen können nur in einem Browser auf dem Daemon-Host geändert werden."
-            }
-            Zh => "主机访问设置只能从守护进程主机上运行的浏览器更改。",
-        },
-        Msg::WebLocalOnlyNote => match lang {
-            En => "This setting is read-only for remote browsers.",
-            It => "Questa impostazione è di sola lettura per i browser remoti.",
-            Es => "Este ajuste es de solo lectura para navegadores remotos.",
-            Fr => "Ce paramètre est en lecture seule pour les navigateurs distants.",
-            De => "Diese Einstellung ist für entfernte Browser schreibgeschützt.",
-            Zh => "远程浏览器只能读取此设置。",
-        },
-        Msg::WebRestartRequired => match lang {
+        Msg::RestartRequired => match lang {
             En => "Requires a daemon restart.",
             It => "Richiede il riavvio del daemon.",
             Es => "Requiere reiniciar el daemon.",
@@ -3782,57 +3152,7 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
             De => "Erfordert einen Neustart des Daemons.",
             Zh => "需要重启守护进程。",
         },
-        Msg::WebTokenHint => match lang {
-            En => {
-                "Leave blank to keep the current token; enter at least 32 characters to replace it."
-            }
-            It => {
-                "Lascia vuoto per mantenere il token attuale; inserisci almeno 32 caratteri per sostituirlo."
-            }
-            Es => {
-                "Déjalo vacío para conservar el token actual; introduce al menos 32 caracteres para reemplazarlo."
-            }
-            Fr => {
-                "Laissez vide pour conserver le jeton actuel ; saisissez au moins 32 caractères pour le remplacer."
-            }
-            De => {
-                "Leer lassen, um das aktuelle Token beizubehalten; zum Ersetzen mindestens 32 Zeichen eingeben."
-            }
-            Zh => "留空以保留当前令牌；输入至少 32 个字符可替换令牌。",
-        },
-        Msg::WebDismissSummary => match lang {
-            En => "Dismiss summary",
-            It => "Chiudi il riepilogo",
-            Es => "Descartar el resumen",
-            Fr => "Fermer le récapitulatif",
-            De => "Zusammenfassung schließen",
-            Zh => "关闭摘要",
-        },
-        Msg::WebDismiss => match lang {
-            En => "Dismiss",
-            It => "Chiudi",
-            Es => "Cerrar",
-            Fr => "Fermer",
-            De => "Schließen",
-            Zh => "关闭",
-        },
-        Msg::WebScanning => match lang {
-            En => "Scanning…",
-            It => "Scansione…",
-            Es => "Escaneando…",
-            Fr => "Analyse…",
-            De => "Wird durchsucht…",
-            Zh => "扫描中…",
-        },
-        Msg::WebSaveSettings => match lang {
-            En => "Save settings",
-            It => "Salva impostazioni",
-            Es => "Guardar ajustes",
-            Fr => "Enregistrer les paramètres",
-            De => "Einstellungen speichern",
-            Zh => "保存设置",
-        },
-        Msg::WebBackToQueue => match lang {
+        Msg::BackToQueue => match lang {
             En => "Back to queue",
             It => "Torna alla coda",
             Es => "Volver a la cola",
@@ -3840,59 +3160,13 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
             De => "Zurück zur Warteschlange",
             Zh => "返回队列",
         },
-        Msg::WebConfirmTracks => match lang {
+        Msg::ConfirmTracks => match lang {
             En => "Confirm tracks",
             It => "Conferma tracce",
             Es => "Confirmar pistas",
             Fr => "Confirmer les pistes",
             De => "Spuren bestätigen",
             Zh => "确认轨道",
-        },
-        Msg::WebSessionTotals => match lang {
-            En => "Session totals",
-            It => "Totali sessione",
-            Es => "Totales de la sesión",
-            Fr => "Totaux de la session",
-            De => "Sitzungssummen",
-            Zh => "会话总计",
-        },
-        Msg::WebSessionSummary => match lang {
-            En => {
-                "{headline} — {totals}: {converted} converted, {skipped} skipped, {errors} failed"
-            }
-            It => {
-                "{headline} — {totals}: {converted} convertiti, {skipped} saltati, {errors} falliti"
-            }
-            Es => {
-                "{headline} — {totals}: {converted} convertidos, {skipped} omitidos, {errors} fallidos"
-            }
-            Fr => {
-                "{headline} — {totals} : {converted} convertis, {skipped} ignorés, {errors} en échec"
-            }
-            De => {
-                "{headline} — {totals}: {converted} konvertiert, {skipped} übersprungen, {errors} fehlgeschlagen"
-            }
-            Zh => "{headline} — {totals}：已转换 {converted}，已跳过 {skipped}，失败 {errors}",
-        },
-        Msg::WebSessionSummaryCancelled => match lang {
-            En => {
-                "{headline} — {totals}: {converted} converted, {skipped} skipped, {cancelled} stopped, {errors} failed"
-            }
-            It => {
-                "{headline} — {totals}: {converted} convertiti, {skipped} saltati, {cancelled} interrotti, {errors} falliti"
-            }
-            Es => {
-                "{headline} — {totals}: {converted} convertidos, {skipped} omitidos, {cancelled} detenidos, {errors} fallidos"
-            }
-            Fr => {
-                "{headline} — {totals} : {converted} convertis, {skipped} ignorés, {cancelled} arrêtés, {errors} en échec"
-            }
-            De => {
-                "{headline} — {totals}: {converted} konvertiert, {skipped} übersprungen, {cancelled} gestoppt, {errors} fehlgeschlagen"
-            }
-            Zh => {
-                "{headline} — {totals}：已转换 {converted}，已跳过 {skipped}，已停止 {cancelled}，失败 {errors}"
-            }
         },
         Msg::ErrOutsideBrowseRoot => match lang {
             En => "That path is outside the configured browse root.",
@@ -3990,14 +3264,6 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
             }
             Zh => "自动启动只能在运行守护进程的计算机上更改。",
         },
-        Msg::ErrEnableDaemon => match lang {
-            En => "The daemon could not be enabled: {error}",
-            It => "Impossibile abilitare il daemon: {error}",
-            Es => "No se ha podido habilitar el daemon: {error}",
-            Fr => "Impossible d'activer le démon : {error}",
-            De => "Der Daemon konnte nicht aktiviert werden: {error}",
-            Zh => "无法启用守护进程：{error}",
-        },
         Msg::ErrIo => match lang {
             En => "I/O error during '{operation}' on '{path}': {message}",
             It => "Errore di I/O durante '{operation}' su '{path}': {message}",
@@ -4053,14 +3319,6 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
             Fr => "L'analyse a planté sur {path}",
             De => "Die Analyse ist bei {path} abgestürzt",
             Zh => "分析在 {path} 上崩溃",
-        },
-        Msg::ErrAnalysisThreadPanicked => match lang {
-            En => "The analysis thread crashed",
-            It => "Il thread di analisi si è interrotto",
-            Es => "El hilo de análisis ha fallado",
-            Fr => "Le thread d'analyse a planté",
-            De => "Der Analyse-Thread ist abgestürzt",
-            Zh => "分析线程已崩溃",
         },
         Msg::ErrNoVideoStream => match lang {
             En => "The file has no video stream",
@@ -4178,49 +3436,7 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
             De => "Die Kodierung ist bei {path} abgestürzt",
             Zh => "编码在 {path} 上崩溃",
         },
-        Msg::WebApplyRemainingHint => match lang {
-            En => "Matches tracks by order — best for files with the same track layout.",
-            It => "Abbina le tracce in ordine — ideale per file con lo stesso schema di tracce.",
-            Es => {
-                "Empareja las pistas por orden — ideal para archivos con la misma disposición de pistas."
-            }
-            Fr => "Associe les pistes dans l'ordre — idéal pour des fichiers de même structure.",
-            De => "Ordnet Spuren nach Reihenfolge zu — am besten bei gleichem Spurenaufbau.",
-            Zh => "按顺序匹配轨道——最适合轨道结构相同的文件。",
-        },
-        Msg::WebSaving => match lang {
-            En => "Saving…",
-            It => "Salvataggio…",
-            Es => "Guardando…",
-            Fr => "Enregistrement…",
-            De => "Wird gespeichert…",
-            Zh => "保存中…",
-        },
-        Msg::WebFinishedWithErrors => match lang {
-            En => "Finished with errors.",
-            It => "Terminato con errori.",
-            Es => "Finalizado con errores.",
-            Fr => "Terminé avec des erreurs.",
-            De => "Mit Fehlern beendet.",
-            Zh => "已完成，但出现错误。",
-        },
-        Msg::WebConversionStopped => match lang {
-            En => "Conversion stopped.",
-            It => "Conversione interrotta.",
-            Es => "Conversión detenida.",
-            Fr => "Conversion interrompue.",
-            De => "Konvertierung abgebrochen.",
-            Zh => "转换已停止。",
-        },
-        Msg::WebLoading => match lang {
-            En => "Loading…",
-            It => "Caricamento…",
-            Es => "Cargando…",
-            Fr => "Chargement…",
-            De => "Wird geladen…",
-            Zh => "加载中…",
-        },
-        Msg::WebBrowse => match lang {
+        Msg::Browse => match lang {
             En => "Browse…",
             It => "Sfoglia…",
             Es => "Examinar…",
@@ -4228,7 +3444,7 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
             De => "Durchsuchen…",
             Zh => "浏览…",
         },
-        Msg::WebDeleteSourceWarning => match lang {
+        Msg::DeleteSourceWarning => match lang {
             En => {
                 "Permanent: after video quality passes, the source is deleted. Audio, subtitles and metadata are not quality-checked."
             }
@@ -4246,7 +3462,7 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
             }
             Zh => "永久操作：视频质量检查通过后将删除源文件。音频、字幕和元数据不会进行质量检查。",
         },
-        Msg::WebRemoveRipPrompt => match lang {
+        Msg::RemoveRipPrompt => match lang {
             En => "Remove this job? Its ripped disc file will be deleted.",
             It => "Rimuovere questo lavoro? Il file estratto dal disco verrà eliminato.",
             Es => "¿Quitar este trabajo? Se eliminará el archivo extraído del disco.",
@@ -4254,7 +3470,7 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
             De => "Diesen Auftrag entfernen? Die von der Disc ausgelesene Datei wird gelöscht.",
             Zh => "移除此任务？从光盘翻录的文件将被删除。",
         },
-        Msg::WebClearFinishedRipPrompt => match lang {
+        Msg::ClearFinishedRipPrompt => match lang {
             En => "Clear finished jobs? Ripped disc files among them will be deleted.",
             It => {
                 "Rimuovere i lavori completati? I file estratti dal disco tra questi verranno eliminati."
@@ -4269,24 +3485,6 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
                 "Abgeschlossene Aufträge entfernen? Darunter befindliche, von der Disc ausgelesene Dateien werden gelöscht."
             }
             Zh => "清除已完成的任务？其中从光盘翻录的文件将被删除。",
-        },
-        Msg::WebDurationHoursMinutes => match lang {
-            En => "{h}h {m}m",
-            It | Es | Fr => "{h} h {m} min",
-            De => "{h} Std. {m} Min.",
-            Zh => "{h}小时{m}分钟",
-        },
-        Msg::WebDurationMinutesSeconds => match lang {
-            En => "{m}m {s}s",
-            It | Es | Fr => "{m} min {s} s",
-            De => "{m} Min. {s} Sek.",
-            Zh => "{m}分钟{s}秒",
-        },
-        Msg::WebDurationSeconds => match lang {
-            En => "{s}s",
-            It | Es | Fr => "{s} s",
-            De => "{s} Sek.",
-            Zh => "{s}秒",
         },
         Msg::DaemonVersionMismatch => match lang {
             En => {
@@ -4342,16 +3540,6 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
             }
             Zh => "守护进程拒绝了此 TUI 的访问令牌。请检查 config.toml 中的 `daemon.auth_token`。",
         },
-        Msg::DaemonStartedElsewhere => match lang {
-            En => "The daemon is running. Restart av1converter to attach to it.",
-            It => "Il daemon è in esecuzione. Riavvia av1converter per collegarti a esso.",
-            Es => "El daemon está en ejecución. Reinicia av1converter para conectarte a él.",
-            Fr => {
-                "Le daemon est en cours d'exécution. Redémarrez av1converter pour vous y connecter."
-            }
-            De => "Der Daemon läuft. Starte av1converter neu, um dich mit ihm zu verbinden.",
-            Zh => "守护进程正在运行。请重新启动 av1converter 以连接到它。",
-        },
         Msg::JobRemovedByDaemon => match lang {
             En => "This job is no longer in the daemon's queue.",
             It => "Questo lavoro non è più nella coda del daemon.",
@@ -4392,6 +3580,104 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
             }
             Zh => "主机设置为只读：守护进程将此 TUI 视为远程客户端。",
         },
+        Msg::DepsTitle => match lang {
+            En => "Dependencies",
+            It => "Dipendenze",
+            Es => "Dependencias",
+            Fr => "Dépendances",
+            De => "Abhängigkeiten",
+            Zh => "依赖项",
+        },
+        Msg::DepFfmpeg => match lang {
+            En => "FFmpeg & FFprobe (8.0+)",
+            It => "FFmpeg e FFprobe (8.0+)",
+            Es => "FFmpeg y FFprobe (8.0+)",
+            Fr => "FFmpeg et FFprobe (8.0+)",
+            De => "FFmpeg und FFprobe (8.0+)",
+            Zh => "FFmpeg 和 FFprobe（8.0+）",
+        },
+        Msg::DepSvtAv1 => match lang {
+            En => "SVT-AV1 encoder",
+            It => "Codificatore SVT-AV1",
+            Es => "Codificador SVT-AV1",
+            Fr => "Encodeur SVT-AV1",
+            De => "SVT-AV1-Encoder",
+            Zh => "SVT-AV1 编码器",
+        },
+        Msg::DepVmaf => match lang {
+            En => "VMAF verification",
+            It => "Verifica VMAF",
+            Es => "Verificación VMAF",
+            Fr => "Vérification VMAF",
+            De => "VMAF-Prüfung",
+            Zh => "VMAF 验证",
+        },
+        Msg::DepOpus => match lang {
+            En => "Opus audio transcoding",
+            It => "Trascondifica audio Opus",
+            Es => "Transcodificación de audio Opus",
+            Fr => "Transcodification audio Opus",
+            De => "Opus-Audio-Transkodierung",
+            Zh => "Opus 音频转码",
+        },
+        Msg::DepLibplacebo => match lang {
+            En => "libplacebo (DV profile 5 tone-mapping)",
+            It => "libplacebo (tone-mapping DV profilo 5)",
+            Es => "libplacebo (mapeo de tono DV perfil 5)",
+            Fr => "libplacebo (mappage des tons DV profil 5)",
+            De => "libplacebo (DV-Profil-5-Tonmapping)",
+            Zh => "libplacebo（DV 配置文件 5 色调映射）",
+        },
+        Msg::DepMakemkv => match lang {
+            En => "MakeMKV (disc ripping)",
+            It => "MakeMKV (rippaggio dischi)",
+            Es => "MakeMKV (extracción de discos)",
+            Fr => "MakeMKV (extraction de disques)",
+            De => "MakeMKV (Disc-Ripping)",
+            Zh => "MakeMKV（光盘抓取）",
+        },
+        Msg::DepInstalled => match lang {
+            En => "Installed",
+            It => "Installato",
+            Es => "Instalado",
+            Fr => "Installé",
+            De => "Installiert",
+            Zh => "已安装",
+        },
+        Msg::DepMissing => match lang {
+            En => "Missing",
+            It => "Mancante",
+            Es => "Ausente",
+            Fr => "Manquant",
+            De => "Fehlt",
+            Zh => "缺失",
+        },
+        Msg::DepCopyCommand => match lang {
+            En => "Copy command",
+            It => "Copia comando",
+            Es => "Copiar comando",
+            Fr => "Copier la commande",
+            De => "Befehl kopieren",
+            Zh => "复制命令",
+        },
+        Msg::DepCopied => match lang {
+            En => "Command copied to the clipboard",
+            It => "Comando copiato negli appunti",
+            Es => "Comando copiado al portapapeles",
+            Fr => "Commande copiée dans le presse-papiers",
+            De => "Befehl in die Zwischenablage kopiert",
+            Zh => "命令已复制到剪贴板",
+        },
+        Msg::DepNoCommand => match lang {
+            En => "No one-line install on this platform — see the documentation",
+            It => {
+                "Nessuna installazione a riga singola su questa piattaforma — vedi la documentazione"
+            }
+            Es => "No hay instalación de una línea en esta plataforma — consulta la documentación",
+            Fr => "Pas d'installation en une ligne sur cette plateforme — voir la documentation",
+            De => "Keine Einzeilen-Installation auf dieser Plattform — siehe Dokumentation",
+            Zh => "此平台没有一键安装命令 — 请参阅文档",
+        },
         Msg::TerminalTooSmall => match lang {
             En => "Terminal too small. Resize to at least {w} × {h}. Press q to quit.",
             It => {
@@ -4406,263 +3692,6 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
         },
     }
 }
-
-/// The web UI's string table: the JSON key each element and script uses, and
-/// the [`Msg`] it resolves to.
-///
-/// Only this subset is served to the browser, not the TUI's several hundred
-/// other keys. Keys reused from the TUI point at the existing [`Msg`] rather
-/// than a near-duplicate.
-pub const WEB_KEYS: &[(&str, Msg)] = &[
-    ("add_file", Msg::WebAddFile),
-    ("add_folder", Msg::WebAddFolder),
-    ("add_disc", Msg::WebAddDisc),
-    ("add_folder_recursive", Msg::WebAddFolderRecursive),
-    ("added_files", Msg::WebAddedFiles),
-    ("already_opus_copied", Msg::WebAlreadyOpusCopied),
-    ("already_queued", Msg::WebAlreadyQueued),
-    ("apply_remaining", Msg::WebApplyRemaining),
-    ("badge_analyzing", Msg::StatusAnalyzing),
-    ("badge_done", Msg::StatusDone),
-    ("badge_error", Msg::Error),
-    ("badge_low_vmaf", Msg::WebLowVmaf),
-    ("badge_pending", Msg::Waiting),
-    ("badge_ready", Msg::StatusReady),
-    ("badge_skipped", Msg::Skipped),
-    ("badge_verifying", Msg::StatusVerifying),
-    ("status_searching", Msg::StatusSearching),
-    ("badge_vmaf_failed", Msg::WebVmafFailed),
-    ("cancel", Msg::Cancel),
-    ("confirm", Msg::Confirm),
-    ("disc_busy", Msg::DiscOperationRunning),
-    ("disc_chapters", Msg::DiscChapterCount),
-    ("disc_drive_empty", Msg::DiscDriveEmpty),
-    ("disc_no_drive", Msg::DiscNoDrive),
-    ("disc_no_titles", Msg::DiscNoTitles),
-    ("disc_open_folder", Msg::DiscOpenFolder),
-    ("disc_scan_this_folder", Msg::DiscScanThisFolder),
-    ("disc_select_folder", Msg::DiscSelectFolder),
-    ("disc_rip", Msg::DiscRipAction),
-    ("disc_scanning", Msg::DiscScanning),
-    ("disc_select_drive", Msg::DiscSelectDrive),
-    ("disc_select_titles", Msg::DiscSelectTitles),
-    ("disc_title", Msg::HomeRipDisc),
-    ("selected", Msg::SelectedCount),
-    ("status_ripping", Msg::StatusRipping),
-    ("cancel_encoding", Msg::CancelEncodingTitle),
-    ("cancel_encoding_prompt", Msg::CancelEncodingPrompt),
-    ("cancel_disc", Msg::CancelDiscTitle),
-    ("cancel_disc_prompt", Msg::CancelDiscPrompt),
-    ("cancel_analysis", Msg::CancelAnalysisTitle),
-    ("cancel_analysis_prompt", Msg::CancelAnalysisPrompt),
-    ("abandon_tracks_prompt", Msg::AbandonTrackConfigPrompt),
-    ("back", Msg::Back),
-    ("cancelling", Msg::Cancelling),
-    ("cfg_audio_default", Msg::WebCfgAudioDefault),
-    ("cfg_audio_languages", Msg::CfgAudioLanguages),
-    ("cfg_audio_mode_copy", Msg::WebCfgAudioModeCopy),
-    ("cfg_audio_mode_opus", Msg::WebCfgAudioModeOpus),
-    ("cfg_delete_source", Msg::CfgDeleteSource),
-    ("cfg_crf_mode", Msg::CfgCrfMode),
-    ("crf_mode_fixed", Msg::CrfModeFixed),
-    ("crf_mode_auto", Msg::CrfModeAuto),
-    ("crf_mode_hint", Msg::CrfModeHint),
-    ("cfg_daemon_auth_token", Msg::CfgDaemonAuthToken),
-    (
-        "cfg_daemon_allow_insecure_lan",
-        Msg::CfgDaemonAllowInsecureLan,
-    ),
-    ("cfg_daemon_behind_proxy", Msg::CfgDaemonBehindProxy),
-    ("cfg_daemon_autostart", Msg::CfgDaemonAutostart),
-    ("cfg_daemon_bind_address", Msg::CfgDaemonBindAddress),
-    ("cfg_daemon_browse_root", Msg::CfgDaemonBrowseRoot),
-    ("cfg_daemon_enabled", Msg::CfgDaemonEnabled),
-    ("cfg_daemon_port", Msg::CfgDaemonPort),
-    ("cfg_encoder", Msg::EncoderLabel),
-    ("encoder_unavailable", Msg::EncoderUnavailable),
-    ("vmaf_disabled", Msg::VmafDisabled),
-    ("vmaf_enabled_open", Msg::VmafEnabledOpen),
-    ("deps_missing", Msg::DepsNotAvailable),
-    ("opus_unavailable", Msg::OpusUnavailable),
-    ("cfg_film_grain", Msg::CfgFilmGrain),
-    ("cfg_language", Msg::CfgLanguage),
-    ("cfg_makemkvcon_path", Msg::CfgMakemkvconPath),
-    ("cfg_nvenc_preset", Msg::CfgNvencPreset),
-    ("cfg_qsv_quality", Msg::CfgQsvQuality),
-    ("cfg_amf_quality", Msg::CfgAmfQuality),
-    ("encoder_svt_av1", Msg::EncoderSvtAv1),
-    ("vmaf_min_score", Msg::VmafMinScore),
-    ("nav_primary", Msg::WebPrimaryNav),
-    ("request_failed", Msg::WebRequestFailed),
-    ("cfg_opus_bitrate", Msg::OpusBitratePerChannel),
-    ("cfg_output_container", Msg::CfgOutputContainer),
-    ("cfg_output_directory", Msg::WebCfgOutputDirectory),
-    ("cfg_output_suffix", Msg::CfgOutputSuffix),
-    ("cfg_quality_preset", Msg::CfgQualityPreset),
-    ("cfg_same_directory", Msg::CfgSameDirectory),
-    ("cfg_select_all_fallback", Msg::WebCfgSelectAllFallback),
-    ("cfg_skip_already_opus", Msg::SkipAlreadyOpus),
-    ("cfg_staging_directory", Msg::CfgStagingDirectory),
-    ("cfg_crop", Msg::CfgCrop),
-    ("cfg_deinterlace", Msg::CfgDeinterlace),
-    ("cfg_inverse_telecine", Msg::CfgInverseTelecine),
-    ("cfg_disc_rips_only", Msg::CfgDiscRipsOnly),
-    ("cfg_delete_processed_source", Msg::CfgDeleteProcessedSource),
-    (
-        "delete_processed_source_warning",
-        Msg::DeleteProcessedSourceWarning,
-    ),
-    ("cfg_delete_hdr10plus_source", Msg::CfgDeleteHdr10PlusSource),
-    (
-        "delete_hdr10plus_source_warning",
-        Msg::DeleteHdr10PlusSourceWarning,
-    ),
-    ("hdr10plus_hint", Msg::Hdr10PlusDroppedHint),
-    ("inverse_telecine_hint", Msg::InverseTelecineHint),
-    ("cfg_subtitle_languages", Msg::CfgSubtitleLanguages),
-    ("cfg_svt_preset", Msg::CfgSvtPreset),
-    ("cfg_vmaf_enabled", Msg::CfgVmafEnabled),
-    ("cfg_vmaf_threshold", Msg::CfgVmafThreshold),
-    ("clear_all", Msg::WebClearAll),
-    ("clear_finished", Msg::WebClearFinished),
-    ("col_file", Msg::FileLabel),
-    ("col_saved", Msg::WebSaved),
-    ("col_size", Msg::WebSize),
-    ("col_source", Msg::SourceLabel),
-    ("col_status", Msg::Status),
-    ("current_file", Msg::WebCurrentFile),
-    ("daemon_note", Msg::WebDaemonNote),
-    ("local_only_note", Msg::WebLocalOnlyNote),
-    ("restart_required", Msg::WebRestartRequired),
-    ("token_hint", Msg::WebTokenHint),
-    ("delete_source_warning", Msg::WebDeleteSourceWarning),
-    ("discard_changes", Msg::DiscardConfigTitle),
-    ("dismiss", Msg::WebDismiss),
-    ("dolby_vision", Msg::WebDolbyVision),
-    ("dv_hdr10", Msg::DvOptionHdr10),
-    ("dv_hdr10_desc", Msg::DvOptionHdr10Desc),
-    ("dv_keep", Msg::DvOptionKeep),
-    ("dv_keep_desc", Msg::DvOptionKeepDesc),
-    ("dv_p5_warning", Msg::DvP5Warning),
-    ("dv_recommended", Msg::DvRecommended),
-    ("dv_profile", Msg::WebDvProfile),
-    ("dv_remux_hint", Msg::WebDvRemuxHint),
-    ("dv_requires_svt", Msg::DvRequiresSvt),
-    ("dv_source_hint", Msg::WebDvSourceHint),
-    ("dv_source_hint_plain", Msg::WebDvSourceHintPlain),
-    ("dv_hint", Msg::WebDvHint),
-    ("eta", Msg::Eta),
-    ("elapsed", Msg::Elapsed),
-    ("threshold_label", Msg::ThresholdLabel),
-    ("tag_source_kept", Msg::SourceKeptTag),
-    ("group_audio", Msg::WebGroupAudio),
-    ("group_daemon", Msg::WebGroupDaemon),
-    ("group_disc", Msg::WebGroupDisc),
-    ("group_video", Msg::WebGroupVideo),
-    ("picture_label", Msg::WebGroupVideo),
-    ("group_general", Msg::WebGroupGeneral),
-    ("group_output", Msg::WebGroupOutput),
-    ("group_performance", Msg::WebGroupPerformance),
-    ("group_quality", Msg::WebGroupQuality),
-    ("group_rate_factors", Msg::WebGroupRateFactors),
-    ("group_tracks", Msg::CfgGroupTracks),
-    ("heading_audio", Msg::AudioTracks),
-    ("heading_subtitles", Msg::SubtitleTracks),
-    ("hidden_files", Msg::WebHiddenFiles),
-    ("idle_nothing", Msg::WebIdleNothing),
-    ("kind_file", Msg::WebKindFile),
-    ("kind_folder", Msg::WebKindFolder),
-    ("kind_disc_image", Msg::WebKindDiscImage),
-    ("kind_not_selectable", Msg::WebKindNotSelectable),
-    ("kind_symlink", Msg::WebKindSymlink),
-    ("kind_video", Msg::WebKindVideoFile),
-    ("move_up", Msg::MoveUp),
-    ("no_audio_tracks", Msg::WebNoAudioTracks),
-    ("no_subtitle_tracks", Msg::WebNoSubtitleTracks),
-    ("nothing_added", Msg::WebNothingAdded),
-    ("skipped_files", Msg::WebSkippedFiles),
-    ("offline", Msg::WebOffline),
-    ("options", Msg::WebOptions),
-    ("overall_progress", Msg::WebOverallProgress),
-    ("parent_directory", Msg::WebParentDirectory),
-    ("qp_custom", Msg::QpCustom),
-    ("qp_high", Msg::QpHigh),
-    ("qp_low", Msg::QpLow),
-    ("qp_medium", Msg::QpMedium),
-    ("queue_empty", Msg::WebQueueEmpty),
-    ("queue_unreadable", Msg::QueueUnreadable),
-    ("reason_cancelled", Msg::Cancelled),
-    (
-        "reason_restart_interrupted",
-        Msg::WebReasonRestartInterrupted,
-    ),
-    ("remove_from_queue", Msg::WebRemoveFromQueue),
-    ("remove_rip_prompt", Msg::WebRemoveRipPrompt),
-    ("clear_finished_rip_prompt", Msg::WebClearFinishedRipPrompt),
-    ("duration_hm", Msg::WebDurationHoursMinutes),
-    ("duration_ms", Msg::WebDurationMinutesSeconds),
-    ("duration_s", Msg::WebDurationSeconds),
-    ("removed_finished", Msg::WebRemovedFinished),
-    ("remux_hint", Msg::WebRemuxHint),
-    ("remux_only", Msg::RemuxOnly),
-    ("rf_full_hd", Msg::CfgRfFullHd),
-    ("rf_full_hd_dv", Msg::CfgRfFullHdDv),
-    ("rf_full_hd_hdr", Msg::CfgRfFullHdHdr),
-    ("rf_hd", Msg::CfgRfHd),
-    ("rf_sd", Msg::CfgRfSd),
-    ("rf_uhd", Msg::CfgRfUhd),
-    ("rf_uhd_dv", Msg::CfgRfUhdDv),
-    ("rf_uhd_hdr", Msg::CfgRfUhdHdr),
-    ("scanning", Msg::WebScanning),
-    ("saved_exclaim", Msg::SavedExclaim),
-    ("select_all", Msg::WebSelectAll),
-    ("select_folder", Msg::SelectFolder),
-    ("select_folder_recursive", Msg::WebSelectFolderRecursive),
-    ("select_this_folder", Msg::SelectThisFolder),
-    ("select_video_file", Msg::SelectVideoFile),
-    ("settings_note", Msg::WebSettingsNote),
-    ("stat_in_queue", Msg::WebStatInQueue),
-    ("stat_space_saved", Msg::TotalSpaceSaved),
-    ("status_encoding", Msg::Encoding),
-    ("status_idle", Msg::WebIdle),
-    ("summary_complete", Msg::ConversionComplete),
-    ("summary_converted", Msg::Converted),
-    ("summary_cancelled", Msg::Cancelled),
-    ("summary_dismiss", Msg::WebDismissSummary),
-    ("summary_errors", Msg::Errors),
-    ("summary_time", Msg::TotalTime),
-    ("tab_queue", Msg::WebTabQueue),
-    ("tab_settings", Msg::Settings),
-    ("subtitle_not_included", Msg::SubtitleNotIncluded),
-    ("tag_remux", Msg::WebTagRemux),
-    ("tag_source_deleted", Msg::SourceDeletedTag),
-    ("all_opus", Msg::AllOpus),
-    ("track_copy", Msg::CopyTracks),
-    ("track_exclude", Msg::WebTrackExclude),
-    ("track_opus", Msg::ToOpus),
-    ("tracks_close", Msg::WebCloseTracks),
-    ("tracks_applied", Msg::WebTracksApplied),
-    ("tracks_hint", Msg::WebTracksHint),
-    ("tracks_locked", Msg::WebTracksLocked),
-    ("tracks_title", Msg::WebTracksTitle),
-    ("tracks_updated", Msg::WebTracksUpdated),
-    ("unauthorized", Msg::WebUnauthorized),
-    ("save_settings", Msg::WebSaveSettings),
-    ("back_to_queue", Msg::WebBackToQueue),
-    ("confirm_tracks", Msg::WebConfirmTracks),
-    ("session_totals", Msg::WebSessionTotals),
-    ("session_summary", Msg::WebSessionSummary),
-    ("session_summary_cancelled", Msg::WebSessionSummaryCancelled),
-    ("apply_remaining_hint", Msg::WebApplyRemainingHint),
-    ("autostart_hint", Msg::CfgDaemonAutostartHint),
-    ("autostart_unsupported", Msg::DaemonServiceUnsupported),
-    ("saving", Msg::WebSaving),
-    ("browse", Msg::WebBrowse),
-    ("loading", Msg::WebLoading),
-    ("summary_failed", Msg::WebFinishedWithErrors),
-    ("summary_stopped", Msg::WebConversionStopped),
-    ("verifying_vmaf", Msg::StatusVerifying),
-];
 
 /// Get quality description for VMAF score
 pub fn quality_description(lang: Language, score: f64) -> &'static str {
@@ -4684,50 +3713,434 @@ pub fn quality_description(lang: Language, score: f64) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{Language, WEB_KEYS, t};
-    use std::collections::HashSet;
+    use super::{Language, Msg, t};
 
-    /// Web keys are looked up by name, and each one is unique.
+    /// Every message the app can display. The coverage tests walk this list;
+    /// a new variant must be added here to be checked.
+    const ALL_MESSAGES: &[Msg] = &[
+        Msg::Navigate,
+        Msg::MoveUp,
+        Msg::Select,
+        Msg::Proceed,
+        Msg::Back,
+        Msg::Toggle,
+        Msg::Quit,
+        Msg::Continue,
+        Msg::Cancel,
+        Msg::Confirm,
+        Msg::NewConversion,
+        Msg::Adjust,
+        Msg::EditText,
+        Msg::Save,
+        Msg::SwitchPanel,
+        Msg::SwitchMode,
+        Msg::AllAudio,
+        Msg::AllSubs,
+        Msg::CopyTracks,
+        Msg::ToOpus,
+        Msg::AllOpus,
+        Msg::AddToQueue,
+        Msg::AlreadyOpus,
+        Msg::SubtitleNotIncluded,
+        Msg::OpusUnavailable,
+        Msg::AudioMode,
+        Msg::OpusBitratePerChannel,
+        Msg::SkipAlreadyOpus,
+        Msg::OpenFolderAction,
+        Msg::SelectThisFolder,
+        Msg::SelectCurrentFolder,
+        Msg::SwitchFile,
+        Msg::Cancelling,
+        Msg::MenuTitle,
+        Msg::AppTitle,
+        Msg::HomeOpenFile,
+        Msg::HomeOpenFolder,
+        Msg::HomeOpenFolderRecursive,
+        Msg::HomeRipDisc,
+        Msg::DiscSelectDrive,
+        Msg::DiscSelectTitles,
+        Msg::DiscNothingSelected,
+        Msg::DiscOpenFolder,
+        Msg::DiscSelectFolder,
+        Msg::DiscScanThisFolder,
+        Msg::DiscScanThisImage,
+        Msg::DiscScanning,
+        Msg::DiscDiscovering,
+        Msg::DiscNoTitles,
+        Msg::DiscRipAction,
+        Msg::DiscChapterCount,
+        Msg::StatusRipping,
+        Msg::DiscNotInstalled,
+        Msg::DiscNoDrive,
+        Msg::DiscDriveEmpty,
+        Msg::DiscPermissionDenied,
+        Msg::DiscKeyExpired,
+        Msg::DiscUnreadable,
+        Msg::DiscInsufficientSpace,
+        Msg::DiscChanged,
+        Msg::DiscNoDestination,
+        Msg::DiscNotADiscFolder,
+        Msg::DiscFailedPrefix,
+        Msg::Configuration,
+        Msg::EncoderLabel,
+        Msg::VmafDisabled,
+        Msg::VmafEnabledOpen,
+        Msg::DepsNotAvailable,
+        Msg::CurrentDirectory,
+        Msg::Notice,
+        Msg::SelectVideoFile,
+        Msg::SelectFolder,
+        Msg::SelectedCount,
+        Msg::NoVideoFiles,
+        Msg::ScanningFiles,
+        Msg::ConfirmSelection,
+        Msg::Files,
+        Msg::FilesSelectedCount,
+        Msg::FileLabel,
+        Msg::ResolutionLabel,
+        Msg::TypeLabel,
+        Msg::ModeLabel,
+        Msg::OutputFileLabel,
+        Msg::RemuxOnly,
+        Msg::EncodeVideo,
+        Msg::VideoInfo,
+        Msg::ScrollDetails,
+        Msg::DiscOperationRunning,
+        Msg::DetectingEncoder,
+        Msg::AudioTracks,
+        Msg::SubtitleTracks,
+        Msg::SpaceToToggle,
+        Msg::ForcedTag,
+        Msg::Unknown,
+        Msg::DvDialogTitle,
+        Msg::DvDialogPrompt,
+        Msg::DvOptionKeep,
+        Msg::DvOptionKeepDesc,
+        Msg::DvOptionHdr10,
+        Msg::DvOptionHdr10Desc,
+        Msg::DvP5Warning,
+        Msg::DvRecommended,
+        Msg::DvRequiresSvt,
+        Msg::DvModeHelp,
+        Msg::DvKeptTag,
+        Msg::DvConvertedTag,
+        Msg::UseRecommended,
+        Msg::AnalyzingFilesTitle,
+        Msg::Encoding,
+        Msg::ConversionQueue,
+        Msg::Status,
+        Msg::Waiting,
+        Msg::Complete,
+        Msg::StatusAnalyzing,
+        Msg::StatusConfiguring,
+        Msg::StatusReady,
+        Msg::StatusVerifying,
+        Msg::StatusSearching,
+        Msg::StatusDone,
+        Msg::Elapsed,
+        Msg::Eta,
+        Msg::Cancelled,
+        Msg::Error,
+        Msg::ConversionComplete,
+        Msg::Success,
+        Msg::QualityWarning,
+        Msg::SourceLabel,
+        Msg::OutputLabel,
+        Msg::ReductionLabel,
+        Msg::SizeIncrease,
+        Msg::SourceFileDeleted,
+        Msg::SourceKept,
+        Msg::KeepDvConverted,
+        Msg::KeepAudioTranscoded,
+        Msg::KeepSubtitleChanged,
+        Msg::KeepDvProfile7,
+        Msg::KeepChromaOrBitDepth,
+        Msg::KeepStreamsUnchecked,
+        Msg::KeepExtraStreams,
+        Msg::KeepAttachments,
+        Msg::KeepCancelled,
+        Msg::KeepOutputChanged,
+        Msg::KeepFlushFailed,
+        Msg::KeepSymlink,
+        Msg::KeepSourceChanged,
+        Msg::KeepDeleteFailed,
+        Msg::KeepLedgerUnwritable,
+        Msg::KeepPictureProcessed,
+        Msg::KeepHdr10PlusDropped,
+        Msg::TimeLabel,
+        Msg::ResultTitle,
+        Msg::Summary,
+        Msg::Results,
+        Msg::Converted,
+        Msg::Skipped,
+        Msg::Errors,
+        Msg::TotalSpaceSaved,
+        Msg::TotalSpaceIncreased,
+        Msg::TotalTime,
+        Msg::ThresholdLabel,
+        Msg::SourceDeletedTag,
+        Msg::SourceKeptTag,
+        Msg::QualExcellent,
+        Msg::QualVeryGood,
+        Msg::QualGood,
+        Msg::QualFair,
+        Msg::QualPoor,
+        Msg::QualBad,
+        Msg::CancelEncodingTitle,
+        Msg::CancelEncodingPrompt,
+        Msg::CancelDiscTitle,
+        Msg::CancelDiscPrompt,
+        Msg::ExitAppTitle,
+        Msg::ExitAppPrompt,
+        Msg::ExitAppUnsavedPrompt,
+        Msg::DiscardConfigTitle,
+        Msg::DiscardConfigPrompt,
+        Msg::CancelAnalysisTitle,
+        Msg::CancelAnalysisPrompt,
+        Msg::FinishResetPrompt,
+        Msg::Yes,
+        Msg::No,
+        Msg::Settings,
+        Msg::EnterToEdit,
+        Msg::SavedExclaim,
+        Msg::UnsavedChanges,
+        Msg::InvalidAddress,
+        Msg::InvalidPort,
+        Msg::InvalidContainer,
+        Msg::InvalidAuthToken,
+        Msg::OutputDirectoryMissing,
+        Msg::OutputDirectoryInvalid,
+        Msg::BrowseRootRequired,
+        Msg::QueueUnreadable,
+        Msg::BrowseRootInvalid,
+        Msg::StagingDirectoryInvalid,
+        Msg::MakemkvconInvalid,
+        Msg::TokenTooShort,
+        Msg::OutputDirectoryOutsideBrowseRoot,
+        Msg::SettingsRestoreFailed,
+        Msg::BrowseRootExcludesJobs,
+        Msg::QueuedRipsNeedOutputDirectory,
+        Msg::QueuedRipsPinStagingDirectory,
+        Msg::ThresholdTooLowToDelete,
+        Msg::CfgGroupTracks,
+        Msg::CfgGroupDisc,
+        Msg::CfgVmafThreshold,
+        Msg::CfgVmafEnabled,
+        Msg::CfgDeleteSource,
+        Msg::CfgCrfMode,
+        Msg::CrfModeFixed,
+        Msg::CrfModeAuto,
+        Msg::CrfModeHint,
+        Msg::CfgSvtPreset,
+        Msg::CfgNvencPreset,
+        Msg::CfgQualityPreset,
+        Msg::QpLow,
+        Msg::QpMedium,
+        Msg::QpHigh,
+        Msg::QpCustom,
+        Msg::CfgRfSd,
+        Msg::CfgRfHd,
+        Msg::CfgRfFullHd,
+        Msg::CfgRfFullHdHdr,
+        Msg::CfgRfFullHdDv,
+        Msg::CfgRfUhd,
+        Msg::CfgRfUhdHdr,
+        Msg::CfgRfUhdDv,
+        Msg::CfgFilmGrain,
+        Msg::CfgQsvQuality,
+        Msg::CfgAmfQuality,
+        Msg::EncoderSvtAv1,
+        Msg::VmafMinScore,
+        Msg::CfgOutputSuffix,
+        Msg::CfgOutputContainer,
+        Msg::CfgSameDirectory,
+        Msg::CfgAudioLanguages,
+        Msg::CfgSubtitleLanguages,
+        Msg::CfgLanguage,
+        Msg::CfgDaemonAutostart,
+        Msg::CfgDaemonAutostartHint,
+        Msg::CfgDaemonBindAddress,
+        Msg::CfgDaemonPort,
+        Msg::CfgDaemonBrowseRoot,
+        Msg::CfgMakemkvconPath,
+        Msg::CfgStagingDirectory,
+        Msg::CfgCrop,
+        Msg::CfgDeinterlace,
+        Msg::CfgInverseTelecine,
+        Msg::CfgDiscRipsOnly,
+        Msg::CfgDeleteProcessedSource,
+        Msg::DeleteProcessedSourceWarning,
+        Msg::CfgDeleteHdr10PlusSource,
+        Msg::DeleteHdr10PlusSourceWarning,
+        Msg::Hdr10PlusDroppedHint,
+        Msg::InverseTelecineHint,
+        Msg::CfgDaemonAuthToken,
+        Msg::CfgDaemonAllowInsecureLan,
+        Msg::CfgDaemonBehindProxy,
+        Msg::DaemonLegacyConsent,
+        Msg::DaemonManualLan,
+        Msg::DaemonListening,
+        Msg::DaemonPublicHttp,
+        Msg::DaemonPublicHttpRefused,
+        Msg::DaemonTokenGenerated,
+        Msg::EncoderUnavailable,
+        Msg::ConfigUnreadableRefused,
+        Msg::DaemonShuttingDown,
+        Msg::DaemonStarted,
+        Msg::DaemonStartFailed,
+        Msg::DaemonAlreadyRunning,
+        Msg::DaemonRefusedTuiEncoding,
+        Msg::DaemonRunning,
+        Msg::DaemonNotRunning,
+        Msg::DaemonStopped,
+        Msg::DaemonStopFailed,
+        Msg::DaemonStopHint,
+        Msg::DaemonServiceInstalled,
+        Msg::DaemonServiceStillStarting,
+        Msg::DaemonServiceUninstalled,
+        Msg::DaemonServiceFailed,
+        Msg::DaemonServiceUnsupported,
+        Msg::DaemonServiceLingerHint,
+        Msg::DaemonAutostartOn,
+        Msg::DaemonAutostartOff,
+        Msg::ClearFinished,
+        Msg::SelectFolderRecursive,
+        Msg::TracksTitle,
+        Msg::TracksLocked,
+        Msg::ApplyRemaining,
+        Msg::TracksApplied,
+        Msg::SelectAll,
+        Msg::ClearAll,
+        Msg::RemovedFinished,
+        Msg::NothingAdded,
+        Msg::RemoveFromQueue,
+        Msg::GroupGeneral,
+        Msg::GroupQuality,
+        Msg::GroupPerformance,
+        Msg::GroupOutput,
+        Msg::GroupAudio,
+        Msg::GroupDaemon,
+        Msg::GroupVideo,
+        Msg::PictureCropped,
+        Msg::PictureDeinterlaced,
+        Msg::PictureInverseTelecined,
+        Msg::GroupRateFactors,
+        Msg::CfgOutputDirectory,
+        Msg::CfgSelectAllFallback,
+        Msg::CfgAudioModeOpus,
+        Msg::RestartRequired,
+        Msg::DeleteSourceWarning,
+        Msg::BackToQueue,
+        Msg::ConfirmTracks,
+        Msg::ErrOutsideBrowseRoot,
+        Msg::ErrPathMissing,
+        Msg::ErrNotVideoFile,
+        Msg::ErrNotDirectory,
+        Msg::ErrReadDirectory,
+        Msg::ErrJobEncoding,
+        Msg::ErrJobNotEditable,
+        Msg::ErrJobRipping,
+        Msg::ErrScanRunning,
+        Msg::ErrScanDiscFirst,
+        Msg::ErrAutostartLocalOnly,
+        Msg::ErrIo,
+        Msg::ErrAnalysisFailed,
+        Msg::ErrConfigFailed,
+        Msg::ErrVmafFailed,
+        Msg::ErrParseFailed,
+        Msg::ErrCommandFailed,
+        Msg::ErrAnalysisPanicked,
+        Msg::ErrNoVideoStream,
+        Msg::ErrSourceChangedSinceAnalysis,
+        Msg::ErrSourceChangedWhilePreparing,
+        Msg::ErrSourceHoldFailed,
+        Msg::ErrOutputIsInput,
+        Msg::ErrOutputExists,
+        Msg::ErrOutputAppeared,
+        Msg::ErrEncodeShort,
+        Msg::ErrFfmpegFailed,
+        Msg::ErrPathNotUtf8,
+        Msg::ErrEncodePanicked,
+        Msg::Browse,
+        Msg::RemoveRipPrompt,
+        Msg::ClearFinishedRipPrompt,
+        Msg::TerminalTooSmall,
+        Msg::DaemonVersionMismatch,
+        Msg::DaemonUnreachable,
+        Msg::DaemonUnreachableRetrying,
+        Msg::DaemonTokenRejected,
+        Msg::JobRemovedByDaemon,
+        Msg::DaemonRestartedEditDiscarded,
+        Msg::DaemonRequestFailed,
+        Msg::HostSettingsReadOnly,
+        Msg::DepsTitle,
+        Msg::DepFfmpeg,
+        Msg::DepSvtAv1,
+        Msg::DepVmaf,
+        Msg::DepOpus,
+        Msg::DepLibplacebo,
+        Msg::DepMakemkv,
+        Msg::DepInstalled,
+        Msg::DepMissing,
+        Msg::DepCopyCommand,
+        Msg::DepCopied,
+        Msg::DepNoCommand,
+    ];
+
+    /// Every message resolves to a non-empty string in every language.
     #[test]
-    fn web_keys_are_unique() {
-        let mut seen: HashSet<&str> = HashSet::new();
-        for (key, _) in WEB_KEYS {
-            assert!(seen.insert(key), "duplicate web key: {key}");
+    fn every_message_is_translated() {
+        for msg in ALL_MESSAGES {
+            for &lang in &Language::ALL {
+                assert!(
+                    !t(lang, *msg).trim().is_empty(),
+                    "{msg:?} is empty in {lang:?}"
+                );
+            }
         }
     }
 
-    /// Every served key resolves to a non-empty string in every language, and
-    /// to something other than the English text in at least one of them.
+    /// No message points to a browser: the web UI is gone and no URL carries
+    /// the token.
     #[test]
-    fn every_web_key_is_translated() {
-        // The rate-factor tier labels ("RF 1080p HDR") are technical
-        // abbreviations, written the same way in every locale.
-        const INVARIANT: &[&str] = &[
-            "rf_full_hd",
-            "rf_full_hd_dv",
-            "rf_full_hd_hdr",
-            "rf_hd",
-            "rf_sd",
-            "rf_uhd",
-            "rf_uhd_dv",
-            "rf_uhd_hdr",
+    fn no_message_points_to_a_browser() {
+        const BROWSER_WORDS: &[&str] = &[
+            "browser",
+            "Browser",
+            "navigatore",
+            "navegador",
+            "navigateur",
+            "浏览器",
         ];
-
-        for (key, msg) in WEB_KEYS {
-            let resolved: Vec<&str> = Language::ALL.iter().map(|&l| t(l, *msg)).collect();
-            for (lang, text) in Language::ALL.iter().zip(&resolved) {
-                assert!(
-                    !text.trim().is_empty(),
-                    "web key {key} is empty in {lang:?}"
-                );
+        for msg in ALL_MESSAGES {
+            for &lang in &Language::ALL {
+                let text = t(lang, *msg);
+                for word in BROWSER_WORDS {
+                    assert!(
+                        !text.contains(word),
+                        "{msg:?} points to a browser in {lang:?}: {text}"
+                    );
+                }
             }
-            if !INVARIANT.contains(key) {
-                let distinct: HashSet<&&str> = resolved.iter().collect();
-                assert!(
-                    distinct.len() > 1,
-                    "web key {key} resolves to {:?} in all six languages; \
-                     either translate it or list it as invariant",
-                    resolved[0]
+        }
+    }
+
+    /// Every translation keeps the placeholders the caller substitutes.
+    #[test]
+    fn placeholders_survive_every_translation() {
+        for msg in ALL_MESSAGES {
+            let english = placeholders(t(Language::English, *msg));
+            if english.is_empty() {
+                continue;
+            }
+            for &lang in &Language::ALL {
+                let mut theirs = placeholders(t(lang, *msg));
+                let mut ours = english.clone();
+                theirs.sort_unstable();
+                ours.sort_unstable();
+                assert_eq!(
+                    ours, theirs,
+                    "{msg:?} has placeholders {theirs:?} in {lang:?}, expected {ours:?}"
                 );
             }
         }
@@ -4745,27 +4158,6 @@ mod tests {
             rest = &rest[open + close + 1..];
         }
         found
-    }
-
-    /// Every translation keeps the placeholders the browser substitutes.
-    #[test]
-    fn placeholders_survive_every_translation() {
-        for (key, msg) in WEB_KEYS {
-            let english = placeholders(t(Language::English, *msg));
-            if english.is_empty() {
-                continue;
-            }
-            for &lang in &Language::ALL {
-                let mut theirs = placeholders(t(lang, *msg));
-                let mut ours = english.clone();
-                theirs.sort_unstable();
-                ours.sort_unstable();
-                assert_eq!(
-                    ours, theirs,
-                    "web key {key} has placeholders {theirs:?} in {lang:?}, expected {ours:?}"
-                );
-            }
-        }
     }
 
     /// The placeholder scanner finds every group and ignores an unclosed one.

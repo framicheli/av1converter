@@ -43,7 +43,7 @@ pub struct AppConfig {
     /// Crop and deinterlace settings
     #[serde(default)]
     pub video: VideoConfig,
-    /// Daemon / web UI settings
+    /// Daemon settings
     #[serde(default)]
     pub daemon: DaemonConfig,
     /// Disc ripping settings
@@ -161,43 +161,45 @@ fn strip_path_separators(value: &mut String) {
 }
 
 impl AppConfig {
-    /// Load configuration from TOML file, or create default if not found.
-    /// Reports a parse failure on stderr, for the command-line entry points.
-    pub fn load() -> Self {
-        let (config, error) = Self::load_reporting();
-        if let Some(error) = error {
-            eprintln!(
-                "{} ({})",
-                crate::i18n::t(config.language, crate::i18n::Msg::ConfigLoadFailed),
-                error.lines().next().unwrap_or_default()
-            );
-        }
-        config
-    }
-
-    /// [`AppConfig::load`], plus the parse error when the file exists but
-    /// could not be read.
-    pub fn load_reporting() -> (Self, Option<String>) {
-        if let Some(loaded) = Self::read_existing() {
-            return loaded;
-        }
-
-        let config = Self {
-            encoder: encoder_detect::detect_encoder(),
-            ..Self::default()
-        };
-        if let Err(e) = config.save() {
-            warn!("Failed to save default config: {e:?}");
-        }
-        (config, None)
-    }
-
     /// Load the configuration file without creating it; defaults when there is
     /// none.
     pub fn load_existing() -> Self {
-        Self::read_existing()
-            .map(|(config, _)| config)
-            .unwrap_or_default()
+        Self::read_existing().map_or_default(|(config, _)| config)
+    }
+
+    /// Validate before sanitizing so an invalid listener never starts on a fallback address.
+    pub fn load_for_daemon() -> Result<(Self, Option<bool>), String> {
+        let path = Self::config_path();
+        if matches!(path.try_exists(), Ok(false)) {
+            return Ok((Self::default(), None));
+        }
+        let parse = || -> Result<_, AppError> {
+            let text = std::fs::read_to_string(path)?;
+            let mut table: toml::Table = toml::from_str(&text)?;
+            let enabled = table
+                .get_mut("daemon")
+                .and_then(toml::Value::as_table_mut)
+                .and_then(|daemon| daemon.remove("enabled"))
+                .map(toml::Value::try_into::<bool>)
+                .transpose()?;
+            Ok((table.try_into::<Self>()?, enabled))
+        };
+        let (mut config, legacy_enabled) = parse().map_err(|error| {
+            format!(
+                "{} ({})",
+                t(Self::default().language, Msg::ConfigUnreadableRefused),
+                error.to_string().lines().next().unwrap_or_default()
+            )
+        })?;
+        let token = config.daemon.auth_token.trim();
+        config.daemon.auth_token = if token.len() < 32 {
+            String::new()
+        } else {
+            token.to_owned()
+        };
+        config.validate_settings()?;
+        config.sanitize();
+        Ok((config, legacy_enabled))
     }
 
     /// `daemon.auth_token` of the configuration file at `path`, sanitized;
@@ -512,17 +514,25 @@ impl AppConfig {
         Ok(())
     }
 
+    /// Only an empty setting allows an unrestricted filesystem.
+    pub fn resolved_browse_root(&self) -> Result<Option<PathBuf>, String> {
+        if self.daemon.browse_root.is_empty() {
+            return Ok(None);
+        }
+        let root = Path::new(&self.daemon.browse_root)
+            .canonicalize()
+            .map_err(|_| t(self.language, Msg::BrowseRootInvalid).to_string())?;
+        if !root.is_dir() {
+            return Err(t(self.language, Msg::BrowseRootInvalid).to_string());
+        }
+        Ok(Some(root))
+    }
+
     /// Validate changed host paths and store their resolved forms.
     pub fn normalize_changed_host_paths(&mut self, previous: &Self) -> Result<(), String> {
         if self.daemon.browse_root != previous.daemon.browse_root
-            && !self.daemon.browse_root.is_empty()
+            && let Some(root) = self.resolved_browse_root()?
         {
-            let root = std::path::Path::new(&self.daemon.browse_root)
-                .canonicalize()
-                .map_err(|_| t(self.language, Msg::BrowseRootInvalid).to_string())?;
-            if !root.is_dir() {
-                return Err(t(self.language, Msg::BrowseRootInvalid).to_string());
-            }
             self.daemon.browse_root = root.to_string_lossy().into_owned();
         }
         if self.disc.staging_directory != previous.disc.staging_directory
@@ -818,6 +828,32 @@ mod tests {
         assert_eq!(CrfMode::Auto.prev(), CrfMode::Fixed);
     }
 
+    #[test]
+    fn migration_preserves_every_other_setting() {
+        let mut original = AppConfig::default();
+        original.daemon.port = 9938;
+        original.daemon.auth_token = "b".repeat(32);
+        original.output.suffix = "_custom".into();
+        original.quality.vmaf_threshold = 93.75;
+        original.sanitize();
+        original.save().unwrap();
+        let path = AppConfig::config_path();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        for enabled in [true, false] {
+            let legacy = saved.replace("[daemon]", &format!("[daemon]\nenabled = {enabled}"));
+            std::fs::write(&path, legacy).unwrap();
+            let (loaded, flag) = AppConfig::load_for_daemon().unwrap();
+            assert_eq!(flag, Some(enabled));
+            assert_eq!(loaded, original);
+            loaded.save().unwrap();
+            assert_eq!(
+                AppConfig::load_for_daemon().unwrap(),
+                (original.clone(), None)
+            );
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
+        }
+    }
+
     /// Reading without creating leaves no file behind.
     #[test]
     fn load_existing_does_not_create_a_config() {
@@ -830,20 +866,22 @@ mod tests {
     /// A section with only some keys keeps the rest at their defaults.
     #[test]
     fn a_partial_section_keeps_the_other_defaults() {
-        let loaded: AppConfig = toml::from_str("[daemon]\nenabled = true\n").unwrap();
-        assert!(loaded.daemon.enabled);
-        assert_eq!(loaded.daemon.port, DaemonConfig::default().port);
+        let loaded: AppConfig = toml::from_str("[daemon]\nport = 9234\n").unwrap();
+        assert_eq!(loaded.daemon.port, 9234);
+        assert_eq!(
+            loaded.daemon.bind_address,
+            DaemonConfig::default().bind_address
+        );
         assert_eq!(loaded.quality, QualityConfig::default());
     }
 
     /// A config file written before the `[daemon]` section existed must still
-    /// load, with the daemon disabled and default bind address/port.
+    /// load with the default bind address and port.
     #[test]
     fn daemon_defaults_on_legacy_config() {
         let full = toml::to_string_pretty(&AppConfig::default()).unwrap();
         let legacy = full.split("[daemon]").next().unwrap();
         let loaded: AppConfig = toml::from_str(legacy).unwrap();
-        assert!(!loaded.daemon.enabled);
         assert_eq!(loaded.daemon, DaemonConfig::default());
     }
 
@@ -1053,30 +1091,6 @@ mod tests {
         cfg.performance.nvenc_preset = "slowest".to_string();
         cfg.sanitize();
         assert_eq!(cfg.performance.nvenc_preset, "p4");
-    }
-
-    /// The printed URL is a link the user can open; a wildcard bind address
-    /// is shown as loopback.
-    #[test]
-    fn wildcard_binds_are_shown_as_loopback() {
-        let mut cfg = DaemonConfig::default();
-        assert_eq!(cfg.url(), "http://127.0.0.1:8399/");
-
-        cfg.bind_address = "0.0.0.0".to_string();
-        assert_eq!(cfg.url(), "http://127.0.0.1:8399/");
-        cfg.bind_address = "::".to_string();
-        assert_eq!(cfg.url(), "http://[::1]:8399/");
-
-        // A real address is kept, and IPv6 stays bracketed.
-        cfg.bind_address = "192.168.1.10".to_string();
-        assert_eq!(cfg.url(), "http://192.168.1.10:8399/");
-        cfg.bind_address = "::1".to_string();
-        assert_eq!(cfg.url(), "http://[::1]:8399/");
-
-        cfg.auth_token = "abc".to_string();
-        assert_eq!(cfg.url(), "http://[::1]:8399/#token=abc");
-        cfg.auth_token = "a&b #+%".to_string();
-        assert_eq!(cfg.url(), "http://[::1]:8399/#token=a%26b%20%23%2B%25");
     }
 
     /// Only a non-loopback bind address counts as reaching the network.

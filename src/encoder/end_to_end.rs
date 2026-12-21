@@ -986,38 +986,46 @@ fn unsaved_tui_settings_do_not_reach_the_encode() {
         return;
     };
 
-    let mut app = crate::app::App::new();
-    app.saved_config.encoder = Encoder::SvtAv1;
-    app.saved_config.quality.vmaf_enabled = true;
-    app.saved_config.quality.vmaf_threshold = 1.0;
-    app.saved_config.quality.delete_source_on_success = false;
-    app.saved_config.disc.staging_directory = Some(dir.to_string_lossy().into_owned());
-    app.config = app.saved_config.clone();
-    app.config.quality.delete_source_on_success = true;
+    let mut saved = crate::config::AppConfig {
+        encoder: Encoder::SvtAv1,
+        ..Default::default()
+    };
+    saved.quality.vmaf_enabled = true;
+    saved.quality.vmaf_threshold = 1.0;
+    saved.quality.delete_source_on_success = false;
+    saved.disc.staging_directory = Some(dir.to_string_lossy().into_owned());
+    let mut daemon = crate::daemon::state::DaemonState::new(saved.clone());
 
     let mut job = crate::queue::EncodingJob::new(input.clone());
     job.metadata = Some(metadata_for(&input));
     job.source_identity = Some(crate::queue::SourceIdentity::from_path(&input).unwrap());
     job.output_path = Some(dir.join("out.mkv"));
-    job.status = crate::queue::JobStatus::Ready;
-    app.queue.jobs.push(job);
-
-    app.start_encoding();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
-    while app.encoding_active && std::time::Instant::now() < deadline {
-        app.process_progress_messages();
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-
-    assert!(!app.encoding_active, "the encode did not finish");
+    job.status = crate::queue::JobStatus::AwaitingConfig;
+    let id = daemon.queue.push(job.clone());
+    let shared = std::sync::Arc::new(std::sync::Mutex::new(daemon));
+    let (mut app, sent, _events) = crate::app::tests::attached_app();
+    app.session.ids = vec![id];
+    app.queue.jobs = vec![job];
+    app.saved_config = saved.clone();
+    app.config = saved;
+    app.config.quality.delete_source_on_success = true;
+    app.confirm_track_config();
+    let crate::daemon::client::ClientRequest::SetTracks(body) = sent.try_recv().unwrap() else {
+        panic!("expected track confirmation");
+    };
+    assert!(sent.try_recv().is_err(), "draft settings must not be sent");
+    let (status, reply) = crate::daemon::api::job_tracks_set(&shared, &body);
+    assert_eq!(status, 200, "{reply}");
+    let finished = crate::daemon::tests::encode_fixture(&shared);
     assert!(
         matches!(
-            app.queue.jobs[0].status,
+            finished.status,
             crate::queue::JobStatus::DoneWithVmaf { .. }
         ),
         "{:?}",
-        app.queue.jobs[0].status
+        finished.status
     );
+    assert!(!finished.source_deleted);
     assert!(input.exists(), "an unsaved setting deleted the source");
     let _ = std::fs::remove_dir_all(&dir);
 }

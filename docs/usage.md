@@ -13,16 +13,16 @@
 
 ## Command line
 
-With no arguments `av1converter` starts the TUI. The options control the web-UI daemon and maintenance tasks:
+With no arguments `av1converter` starts or joins the persistent daemon and opens the TUI. Quitting the TUI leaves the daemon running. The options control the daemon and maintenance tasks:
 
 ```
 Usage: av1converter [OPTION]
 
   (no option)          start the interactive TUI
-  --start              start the web-UI daemon in the background (Unix; must be enabled in Settings)
+  --start              start the daemon in the background without opening the TUI
   --start-foreground   start the daemon in the foreground, logging to stdout
-  --restart            stop the daemon gracefully, then start it again (Unix)
-  --stop               stop the background daemon (Unix)
+  --restart            stop the daemon gracefully, then start it again
+  --stop               stop the background daemon
   --status             show whether the daemon is running
   --install-service    start the daemon at login (Linux/macOS)
   --uninstall-service  stop starting the daemon at login
@@ -80,7 +80,7 @@ DVDs are often interlaced or telecined, and many films carry black bars. The `[v
 - **Inverse telecine** (`inverse_telecine`, needs `deinterlace`) treats video with the repeated fields of 3:2 pulldown as telecined film. Instead of deinterlacing it, `fieldmatch` and `decimate` restore the original 23.976 fps frames.
 - **Crop/deinterlace disc rips only** (`disc_rips_only`) applies all of the above only to titles ripped from a disc.
 
-Detection runs when each encode starts. Its result, such as "cropped to 720×432, deinterlaced" or "inverse telecined", is shown on the job's queue row in the TUI and the web UI, and on the TUI Finish screen. Remuxes, encodes that keep Dolby Vision, and tone-mapped profile 5 encodes are never cropped or deinterlaced. If detection fails, the file is encoded unchanged and the log says why.
+Detection runs when each encode starts. Its result, such as "cropped to 720×432, deinterlaced" or "inverse telecined", is shown on the job's queue row and on the Finish screen. Remuxes, encodes that keep Dolby Vision, and tone-mapped profile 5 encodes are never cropped or deinterlaced. If detection fails, the file is encoded unchanged and the log says why.
 
 VMAF scores the output against the source cropped and deinterlaced in exactly the same way. After inverse telecine, frames are paired by position, since the dropped frames change the timestamps. A passing score shows that the encode matches the processed picture. It cannot show that the crop or deinterlace itself was right, so such a source is kept unless `delete_processed_source` is on (see [Source deletion](#source-deletion)).
 
@@ -97,7 +97,7 @@ When a Dolby Vision source is queued for encoding with SVT-AV1, a dialog asks ho
 
 HDR10+ dynamic metadata (SMPTE ST 2094-40) is not carried into the AV1 output: FFmpeg's AV1 encoders do not pass it through. Everything else about the HDR carries forward as usual: an HDR10+ source becomes HDR10, with its static mastering display and MaxCLL/MaxFALL metadata (on SVT-AV1) and PQ color tags. A Dolby Vision source that also carries HDR10+ follows its [Dolby Vision choice](#dolby-vision-handling): **Keep Dolby Vision** still writes AV1 with Dolby Vision, and only the HDR10+ layer is lost.
 
-AV1Converter reads the first frame of every HDR10 and Dolby Vision source to find HDR10+; a source whose first frame cannot be read fails analysis. Such a file is labelled **HDR10+** (or **Dolby Vision + HDR10+**) on its queue row in the web UI and in Track configuration in the TUI, and Track configuration in both UIs warns that the dynamic metadata will be dropped. A remux copies the video untouched and keeps HDR10+.
+AV1Converter reads the first frame of every HDR10 and Dolby Vision source to find HDR10+; a source whose first frame cannot be read fails analysis. Such a file is labelled **HDR10+** (or **Dolby Vision + HDR10+**) on its queue row and in Track configuration, which warns that the dynamic metadata will be dropped. A remux copies the video untouched and keeps HDR10+.
 
 The source of an HDR10+ encode is kept even after a passing VMAF score, unless `delete_hdr10plus_source` is on (see [Source deletion](#source-deletion)).
 
@@ -116,7 +116,7 @@ The channel count and order are preserved (uncommon layouts use independent Opus
 
 Set the allowance per channel with `opus_bitrate_per_channel` (16–256 kbps) to shift the whole table at once. Tracks that are already Opus are left alone rather than re-encoded, unless you turn `skip_already_opus` off.
 
-In the TUI, press `o` on a track in the track configuration screen (`O` applies it to every selected track); the row shows the resulting bitrate, e.g. `[~] 0: eng (DTS 5.1) → OPUS 384k`. In the web UI, a centered track configuration dialog opens automatically after analysis; the **Tracks** button reopens it for any queued job that has not started encoding yet. `audio.default_mode` sets what newly queued files start out as, which is what the daemon uses when nobody configures a job by hand.
+Press `o` on a track in the track configuration screen (`O` applies it to every selected track); the row shows the resulting bitrate, e.g. `[~] 0: eng (DTS 5.1) → OPUS 384k`. Track configuration opens automatically after analysis; the **Tracks** button reopens it for any queued job that has not started encoding yet. `audio.default_mode` sets what newly queued files start out as, which is what the daemon uses when nobody configures a job by hand.
 
 **Object-based audio does not survive.** Converting a TrueHD Atmos or DTS:X track to Opus keeps the channel bed and discards the object metadata. Copy those tracks if you want them intact.
 
@@ -135,7 +135,7 @@ VMAF compares video only, so the source is also kept whenever something besides 
 - crop or deinterlace the picture, unless `delete_processed_source` is on (see [Cropping and deinterlacing](#cropping-and-deinterlacing));
 - drop HDR10+ dynamic metadata, unless `delete_hdr10plus_source` is on (see [HDR10+ sources](#hdr10-sources)).
 
-A kept source says why: in the queue and Finish screens of the TUI, on the queue row in the web UI, and in the log.
+A kept source says why: in the queue and Finish screens, and in the log.
 
 **Every deletion decision is written down.** With `delete_source_on_success` on, each VMAF-verified job appends one JSON line to `$XDG_DATA_HOME/av1converter/deletions.jsonl` (default `~/.local/share/av1converter/deletions.jsonl`), holding the time (seconds since the Unix epoch), the source and output paths and sizes, the mean and minimum VMAF scores, the threshold, whether the source was `deleted` or `kept`, and the reason it was kept. The line is written and flushed before the source is removed: when the ledger cannot be written, the source is kept.
 
@@ -170,7 +170,7 @@ A kept source says why: in the queue and Finish screens of the TUI, on the queue
 | `1` / `2` | Dolby Vision dialog | Pick an option; `↑`/`↓` or `Tab` then `Enter` also work. `Esc` keeps the current choice, or applies the recommended one when there is none yet |
 | `y` / `n` | Confirmation dialogs | Answer yes / no |
 | `←` / `h`, `→` / `l`, `Enter` | Confirmation dialogs | Highlight Yes or No, then answer with the highlighted one (No unless changed) |
-| `q`, `Ctrl+C` | Everywhere | Quit (with confirmation, which mentions unsaved configuration changes; `q` is ignored while editing a text field) |
+| `q`, `Ctrl+C` | Everywhere | Close this client. Active work continues without a prompt unless you have unsaved settings. Idle clients ask for confirmation. `q` is ignored while editing text. |
 
 ## Encoding presets
 
@@ -204,7 +204,7 @@ The 4K VMAF models are used when the longer side is at least 3840 pixels (portra
 3. The search starts at the presets-table value and bisects up to 12 values either side of it, keeping the highest value that passes, which gives the smallest file that still meets the threshold. It takes about five rounds of sample encodes.
 4. The whole file is encoded at that value and verified as usual. If the full output still misses the threshold, it is removed and encoded once more, 4 lower, and that result is verified and used. When no value in the range passed on the samples, the file is encoded once at the lowest value tried and not redone.
 
-The queue shows **Finding CRF...** with its progress during the search, and the CRF each encode uses appears on the queue row, on the Finish screen and in the web UI. A search that cannot run (for example when the source duration is unknown) falls back to the presets-table value. Automatic mode needs VMAF; with VMAF off, and for remuxes and tone-mapped Dolby Vision profile 5 encodes, the presets table is used.
+The queue shows **Finding CRF...** with its progress during the search, and the CRF each encode uses appears on the queue row and on the Finish screen. A search that cannot run (for example when the source duration is unknown) falls back to the presets-table value. Automatic mode needs VMAF; with VMAF off, and for remuxes and tone-mapped Dolby Vision profile 5 encodes, the presets table is used.
 
 ## Encoder detection
 

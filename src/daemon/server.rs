@@ -9,11 +9,6 @@ use std::time::Duration;
 use tiny_http::{Header, Method, Request, Response, Server};
 use tracing::warn;
 
-const INDEX_HTML: &str = include_str!("web/index.html");
-const STYLE_CSS: &str = include_str!("web/style.css");
-const APP_JS: &str = include_str!("web/app.js");
-const FAVICON_PNG: &[u8] = include_bytes!("web/favicon.png");
-
 /// Maximum accepted request body size (settings JSON is well under this).
 const MAX_BODY: u64 = 1024 * 1024;
 
@@ -64,8 +59,8 @@ fn secret_eq(a: &str, b: &str) -> bool {
 
 /// Whether a request carries the configured shared secret.
 ///
-/// Accepted as `Authorization: Bearer <token>`. The launch URL carries the
-/// token in its fragment, which browsers never send to this HTTP server.
+/// Accepted as `Authorization: Bearer <token>`; no token rides along in a
+/// URL.
 fn authorized(request: &Request, token: &str) -> bool {
     // An empty token is never accepted; startup always regenerates one.
     if token.is_empty() {
@@ -75,8 +70,7 @@ fn authorized(request: &Request, token: &str) -> bool {
         .headers()
         .iter()
         .find(|h| h.field.equiv("Authorization"))
-        .map(|h| h.value.as_str().to_string())
-        .unwrap_or_default();
+        .map_or_default(|h| h.value.as_str().to_string());
     header
         .strip_prefix("Bearer ")
         .is_some_and(|value| secret_eq(value.trim(), token))
@@ -181,19 +175,6 @@ fn handle_request(
     }
 
     let (status, body) = match (request.method(), path) {
-        (Method::Get, "/") => {
-            return respond_asset(request, INDEX_HTML, "text/html; charset=utf-8");
-        }
-        (Method::Get, "/style.css") => {
-            return respond_asset(request, STYLE_CSS, "text/css; charset=utf-8");
-        }
-        (Method::Get, "/app.js") => {
-            return respond_asset(request, APP_JS, "application/javascript; charset=utf-8");
-        }
-        (Method::Get, "/favicon.png") => {
-            return respond_bytes(request, FAVICON_PNG, "image/png");
-        }
-        (Method::Get, "/api/status") => (200, api::status(shared)),
         (Method::Get, "/api/snapshot") => (
             200,
             api::snapshot_wait(
@@ -203,18 +184,13 @@ fn handle_request(
                 Duration::from_secs(1),
             ),
         ),
-        (Method::Get, "/api/queue") => (200, api::queue(shared)),
         (Method::Get, "/api/fs") => api::fs_browse(
             shared,
             &query_param(query, "path").unwrap_or_default(),
             query_param(query, "hidden").as_deref() == Some("1"),
         ),
         (Method::Get, "/api/settings") => (200, api::settings_get(shared)),
-        (Method::Get, "/api/settings/access") => (200, api::settings_access(shared, local_request)),
-        (Method::Get, "/api/strings") => (200, api::strings(shared)),
-        (Method::Get, "/api/job/tracks") => {
-            api::job_tracks(shared, &query_param(query, "id").unwrap_or_default())
-        }
+        (Method::Get, "/api/settings/access") => (200, api::settings_access(local_request)),
         (Method::Post, "/api/job/tracks") => match read_json_body(&mut request) {
             Ok(body) => api::job_tracks_set(shared, &body),
             Err(resp) => resp,
@@ -267,20 +243,6 @@ fn respond_json(request: Request, status: u16, body: &serde_json::Value) {
             .with_status_code(status)
             .with_header(content_type("application/json")),
     );
-    if let Err(e) = request.respond(response) {
-        warn!("Failed to send HTTP response: {e}");
-    }
-}
-
-fn respond_asset(request: Request, body: &'static str, mime: &str) {
-    let response = secure_response(Response::from_string(body).with_header(content_type(mime)));
-    if let Err(e) = request.respond(response) {
-        warn!("Failed to send HTTP response: {e}");
-    }
-}
-
-fn respond_bytes(request: Request, body: &'static [u8], mime: &str) {
-    let response = secure_response(Response::from_data(body).with_header(content_type(mime)));
     if let Err(e) = request.respond(response) {
         warn!("Failed to send HTTP response: {e}");
     }
@@ -570,6 +532,101 @@ mod tests {
     }
 
     #[test]
+    fn removed_get_routes_return_json_not_found() {
+        const TOKEN: &str = "a-token-long-enough-to-be-a-real-one";
+        let (port, _shared, shutdown, handles) = snapshot_harness(TOKEN);
+
+        let assert_not_found = |path: &str, token| {
+            let response = get(port, path, token);
+            assert!(response.starts_with("HTTP/1.1 404"), "{path}: {response}");
+            assert_eq!(
+                body_of(&response),
+                serde_json::json!({"error": "not found"}),
+                "{path}"
+            );
+        };
+
+        for path in ["/", "/style.css", "/app.js", "/favicon.png"] {
+            assert_not_found(path, None);
+        }
+        for path in [
+            "/api/strings",
+            "/api/status",
+            "/api/queue",
+            "/api/job/tracks",
+            "/api/settings/deps",
+        ] {
+            let anonymous = get(port, path, None);
+            assert!(anonymous.starts_with("HTTP/1.1 401"), "{path}: {anonymous}");
+            assert_not_found(path, Some(TOKEN));
+        }
+
+        shutdown.store(true, Ordering::SeqCst);
+        for handle in handles {
+            handle.join().expect("a server thread");
+        }
+    }
+
+    /// The track route stays behind the token: an editable job accepts the
+    /// selection, and a job in the running session refuses it.
+    #[test]
+    fn post_job_tracks_is_accepted_and_refuses_a_running_job() {
+        use std::io::Write;
+        use std::sync::Arc;
+
+        const TOKEN: &str = "a-token-long-enough-to-be-a-real-one";
+        let (port, shared, shutdown, handles) = snapshot_harness(TOKEN);
+
+        let editable_id = {
+            let mut state = lock(&shared);
+            let mut job =
+                crate::queue::EncodingJob::new(std::path::PathBuf::from("/nonexistent/a.mkv"));
+            job.status = crate::queue::JobStatus::Ready;
+            state.queue.push(job)
+        };
+        let running_id = {
+            let mut state = lock(&shared);
+            let mut job =
+                crate::queue::EncodingJob::new(std::path::PathBuf::from("/nonexistent/b.mkv"));
+            job.status = crate::queue::JobStatus::Ready;
+            let id = state.queue.push(job);
+            state.session = Some(crate::daemon::state::EncodeSession {
+                job_ids: vec![id],
+                cancel_flag: Arc::new(AtomicBool::new(false)),
+            });
+            state.encoding_active = true;
+            id
+        };
+
+        let post_tracks = |body: serde_json::Value| {
+            let text = body.to_string();
+            let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).expect("connect");
+            write!(
+                stream,
+                "POST /api/job/tracks HTTP/1.1\r\nHost: 127.0.0.1\r\n\
+                 Authorization: Bearer {TOKEN}\r\n\
+                 Content-Type: application/json\r\nContent-Length: {}\r\n\
+                 Connection: close\r\n\r\n{text}",
+                text.len()
+            )
+            .expect("write");
+            let mut response = String::new();
+            std::io::Read::read_to_string(&mut stream, &mut response).expect("read");
+            response
+        };
+
+        let accepted = post_tracks(serde_json::json!({"id": editable_id}));
+        assert!(accepted.starts_with("HTTP/1.1 200"), "{accepted}");
+        let refused = post_tracks(serde_json::json!({"id": running_id}));
+        assert!(refused.starts_with("HTTP/1.1 409"), "{refused}");
+
+        shutdown.store(true, Ordering::SeqCst);
+        for handle in handles {
+            handle.join().expect("a server thread");
+        }
+    }
+
+    #[test]
     fn snapshot_route_is_token_guarded() {
         const TOKEN: &str = "a-token-long-enough-to-be-a-real-one";
         let (port, _shared, shutdown, handles) = snapshot_harness(TOKEN);
@@ -611,7 +668,7 @@ mod tests {
             assert!(spins < 60_000, "the long polls never started waiting");
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
-        let status = get(port, "/api/status", Some(TOKEN));
+        let status = get(port, "/api/settings", Some(TOKEN));
         assert!(status.starts_with("HTTP/1.1 200"), "{status}");
         lock(&shared)
             .queue
@@ -661,7 +718,7 @@ mod tests {
             let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
             write!(
                 stream,
-                "GET /api/status HTTP/1.1\r\nHost: {host}\r\n{auth}\
+                "GET /api/snapshot HTTP/1.1\r\nHost: {host}\r\n{auth}\
                  Connection: close\r\n\r\n"
             )
             .expect("write");
@@ -689,7 +746,7 @@ mod tests {
     }
 
     #[test]
-    fn every_response_gets_browser_security_headers() {
+    fn every_response_gets_security_headers() {
         let response = secure_response(Response::from_string("ok"));
         for expected in [
             "Cache-Control",

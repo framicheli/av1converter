@@ -79,7 +79,7 @@ pub fn render_explorer(f: &mut Frame, app: &mut App) {
 
     let title = match app.selection_mode {
         SelectionMode::File => t(lang, Msg::SelectVideoFile),
-        SelectionMode::FolderRecursive => t(lang, Msg::WebSelectFolderRecursive),
+        SelectionMode::FolderRecursive => t(lang, Msg::SelectFolderRecursive),
         SelectionMode::Folder | SelectionMode::SettingFolder => t(lang, Msg::SelectFolder),
         SelectionMode::DiscFolder => t(lang, Msg::DiscSelectFolder),
     };
@@ -239,8 +239,7 @@ fn create_entry_item(
     let metadata_str = entry
         .size
         .filter(|_| is_video)
-        .map(|size| format!("  [{}]", format_file_size(size)))
-        .unwrap_or_default();
+        .map_or_default(|size| format!("  [{}]", format_file_size(size)));
 
     let (icon, color) = if is_parent {
         ("↑ ", Color::Yellow)

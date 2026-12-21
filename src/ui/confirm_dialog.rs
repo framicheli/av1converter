@@ -29,20 +29,12 @@ pub fn render_confirm_dialog(f: &mut Frame, app: &App) {
             format!(" {} ", t(lang, Msg::ExitAppTitle)),
             t(
                 lang,
-                if !app.is_attached() && app.work_active() {
-                    Msg::ExitAppActivePrompt
-                } else if !app.is_attached() && app.queue.jobs.iter().any(|job| job.temporary) {
-                    Msg::ExitAppRipsPrompt
-                } else if app.current_screen == Screen::Configuration && app.config_is_dirty() {
+                if app.current_screen == Screen::Configuration && app.config_is_dirty() {
                     Msg::ExitAppUnsavedPrompt
                 } else {
                     Msg::ExitAppPrompt
                 },
             ),
-        ),
-        ConfirmAction::AbandonTrackConfig => (
-            format!(" {} ", t(lang, Msg::AbandonTrackConfigTitle)),
-            t(lang, Msg::AbandonTrackConfigPrompt),
         ),
         ConfirmAction::DiscardConfigChanges => (
             format!(" {} ", t(lang, Msg::DiscardConfigTitle)),
@@ -57,12 +49,12 @@ pub fn render_confirm_dialog(f: &mut Frame, app: &App) {
             t(lang, Msg::FinishResetPrompt),
         ),
         ConfirmAction::ClearFinishedRips => (
-            format!(" {} ", t(lang, Msg::WebClearFinished)),
-            t(lang, Msg::WebClearFinishedRipPrompt),
+            format!(" {} ", t(lang, Msg::ClearFinished)),
+            t(lang, Msg::ClearFinishedRipPrompt),
         ),
         ConfirmAction::RemoveRip(_) => (
-            format!(" {} ", t(lang, Msg::WebRemoveFromQueue)),
-            t(lang, Msg::WebRemoveRipPrompt),
+            format!(" {} ", t(lang, Msg::RemoveFromQueue)),
+            t(lang, Msg::RemoveRipPrompt),
         ),
     };
 
@@ -158,12 +150,12 @@ pub fn render_confirm_dialog(f: &mut Frame, app: &App) {
 #[cfg(test)]
 mod tests {
     use super::render_confirm_dialog;
-    use crate::app::{App, ConfirmAction};
+    use crate::app::ConfirmAction;
     use ratatui::{Terminal, backend::TestBackend};
 
     #[test]
     fn quitting_with_unsaved_settings_says_so() {
-        let mut app = App::new();
+        let mut app = crate::app::tests::empty_app();
         app.config.language = crate::i18n::Language::English;
         app.navigate_to_configuration();
         app.config.quality.vmaf_enabled = !app.config.quality.vmaf_enabled;

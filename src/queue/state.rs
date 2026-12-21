@@ -150,13 +150,6 @@ impl QueueState {
         Some(previous)
     }
 
-    /// Reset the queue for a new session
-    pub fn reset(&mut self) {
-        self.jobs.clear();
-        self.reset_session();
-        self.cleared_saved_bytes = 0;
-    }
-
     /// Count `jobs` skipped with the "Cancelled" reason.
     pub fn count_cancelled(&mut self, jobs: usize) {
         self.skipped_count += jobs;

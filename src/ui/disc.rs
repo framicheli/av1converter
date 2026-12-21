@@ -215,8 +215,7 @@ pub fn render_disc_titles(f: &mut Frame, app: &mut App) {
         app.disc_titles
             .get(app.disc_cursor)
             .filter(|_| app.disc_state == DiscState::Ready)
-            .map(|title| title.tracks.join("\n"))
-            .unwrap_or_default()
+            .map_or_default(|title| title.tracks.join("\n"))
     });
     f.render_widget(
         Paragraph::new(detail)
@@ -237,9 +236,9 @@ pub fn render_disc_titles(f: &mut Frame, app: &mut App) {
                 t(
                     lang,
                     if app.disc_selected.len() == app.disc_titles.len() {
-                        Msg::WebClearAll
+                        Msg::ClearAll
                     } else {
-                        Msg::WebSelectAll
+                        Msg::SelectAll
                     },
                 ),
             ),

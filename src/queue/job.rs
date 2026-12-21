@@ -629,10 +629,7 @@ pub fn auto_select_tracks(job: &mut EncodingJob, config: &TrackPresetConfig, aud
     } else if config.select_all_fallback || config.preferred_audio_languages.is_empty() {
         job.audio_tracks.iter().map(|t| t.index).collect()
     } else {
-        job.audio_tracks
-            .first()
-            .map(|t| vec![t.index])
-            .unwrap_or_default()
+        job.audio_tracks.first().map_or_default(|t| vec![t.index])
     };
 
     // Subtitle tracks
@@ -761,27 +758,6 @@ pub(crate) fn apply_track_config(
     }
     job.generate_output_path(output);
     job.status = JobStatus::Ready;
-}
-
-/// Each audio track's choice by position (`None` left out, `Some(true)` Opus)
-/// and whether each subtitle is included, as [`apply_to_remaining`] maps them.
-pub fn track_choices(job: &EncodingJob) -> (Vec<Option<bool>>, Vec<bool>) {
-    let selection = &job.track_selection;
-    (
-        job.audio_tracks
-            .iter()
-            .map(|track| {
-                selection
-                    .audio_indices
-                    .contains(&track.index)
-                    .then(|| selection.audio_to_opus.contains(&track.index))
-            })
-            .collect(),
-        job.subtitle_tracks
-            .iter()
-            .map(|track| selection.subtitle_indices.contains(&track.index))
-            .collect(),
-    )
 }
 
 /// Apply track choices by position to every job still awaiting its tracks.

@@ -226,7 +226,8 @@ fn sanitize_label(label: Option<&str>) -> String {
 /// |---|---|
 /// | `Done`, `DoneWithVmaf` | deleted with its directory |
 /// | `DoneVmafFailed`, `QualityWarning`, `Error`, `Skipped` | kept, its path still on the job |
-pub fn cleanup_finished(root: &Path, jobs: &mut [EncodingJob]) {
+#[cfg(test)]
+fn cleanup_finished(root: &Path, jobs: &mut [EncodingJob]) {
     for path in release_finished(jobs) {
         discard_staged(root, &path);
     }

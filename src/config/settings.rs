@@ -1,9 +1,10 @@
-//! Settings metadata shared by configuration interfaces and coverage tests.
+//! Settings metadata shared by the configuration coverage tests.
 
 /// Every serialized leaf in [`super::AppConfig`].
 ///
 /// Optional values remain leaves when they serialize as `null`. Every preset
 /// value has an independently editable leaf path.
+#[cfg(test)]
 pub const SERIALIZED_SETTING_PATHS: &[&str] = &[
     "language",
     "encoder",
@@ -70,7 +71,6 @@ pub const SERIALIZED_SETTING_PATHS: &[&str] = &[
     "video.disc_rips_only",
     "video.delete_processed_source",
     "video.delete_hdr10plus_source",
-    "daemon.enabled",
     "daemon.bind_address",
     "daemon.port",
     "daemon.browse_root",

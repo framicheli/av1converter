@@ -129,7 +129,7 @@ pub fn render_track_config(f: &mut Frame, app: &mut App) {
             .clone()
             .map(|msg| (msg, message_color(app.message_kind)))
     } else {
-        Some((t(lang, Msg::WebTracksLocked).to_string(), Color::Yellow))
+        Some((t(lang, Msg::TracksLocked).to_string(), Color::Yellow))
     };
     let notice_rows = notice.as_ref().map_or(0, |(msg, _)| {
         crate::ui::common::wrapped_rows(msg, f.area().width.saturating_sub(4))
@@ -405,7 +405,7 @@ pub fn render_track_config(f: &mut Frame, app: &mut App) {
         help_spans.push(Span::styled("A", Style::default().fg(Color::Yellow)));
         help_spans.push(Span::raw(format!(
             "\u{a0}{}  ",
-            t(lang, Msg::WebApplyRemaining)
+            t(lang, Msg::ApplyRemaining)
         )));
     }
     help_spans.push(Span::styled(" [", Style::default().fg(Color::DarkGray)));

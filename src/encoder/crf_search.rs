@@ -245,8 +245,7 @@ fn encode_sample(
         Ok(Some(status)) if status.success() => Ok(()),
         Ok(Some(_)) => Err(SearchError::Failed(
             crate::encoder::ffmpeg::read_file_tail(stderr_path)
-                .map(|tail| tail.lines().last().unwrap_or_default().to_string())
-                .unwrap_or_default(),
+                .map_or_default(|tail| tail.lines().last().unwrap_or_default().to_string()),
         )),
         Ok(None) => Err(SearchError::Cancelled),
         Err(e) => Err(SearchError::Failed(e.to_string())),

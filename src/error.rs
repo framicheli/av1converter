@@ -31,9 +31,6 @@ pub enum AppError {
     /// Analysis of one file panicked.
     AnalysisPanicked(String),
 
-    /// An analysis worker thread panicked.
-    AnalysisThreadPanicked,
-
     /// The file carries no video stream.
     NoVideoStream,
 }
@@ -65,7 +62,6 @@ impl AppError {
             AppError::AnalysisPanicked(path) => {
                 t(lang, Msg::ErrAnalysisPanicked).replace("{path}", path)
             }
-            AppError::AnalysisThreadPanicked => t(lang, Msg::ErrAnalysisThreadPanicked).to_string(),
             AppError::NoVideoStream => t(lang, Msg::ErrNoVideoStream).to_string(),
         }
     }
@@ -96,7 +92,6 @@ impl std::fmt::Display for AppError {
             }
             AppError::CommandExecution(msg) => write!(f, "Command execution failed: {msg}"),
             AppError::AnalysisPanicked(path) => write!(f, "Analysis crashed on {path}"),
-            AppError::AnalysisThreadPanicked => write!(f, "The analysis thread crashed"),
             AppError::NoVideoStream => write!(f, "The file has no video stream"),
         }
     }

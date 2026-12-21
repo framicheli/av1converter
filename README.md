@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="src/daemon/web/favicon.png" alt="AV1Converter logo" width="96">
+<img src="docs/logo.png" alt="AV1Converter logo" width="96">
 
 # AV1Converter
 
@@ -15,7 +15,7 @@
 [Quick start](#quick-start) •
 [Installation](#installation) •
 [Usage](docs/usage.md) •
-[Web UI](docs/daemon.md) •
+[Daemon](docs/daemon.md) •
 [Disc ripping](docs/disc-ripping.md) •
 [Configuration](docs/configuration.md) •
 [Changelog](CHANGELOG.md)
@@ -24,7 +24,7 @@
 
 ---
 
-AV1Converter is a single Rust binary that drives FFmpeg to re-encode whole folders to AV1. It picks the fastest encoder your machine has, chooses quality settings from each file's resolution and HDR format, scores every result with VMAF, and runs from a **terminal UI** or as a **background daemon with a web UI**.
+AV1Converter is a single Rust binary that drives FFmpeg to re-encode whole folders to AV1. It picks the fastest encoder your machine has, chooses quality settings from each file's resolution and HDR format, scores every result with VMAF, and runs from a **terminal UI** that attaches to a **background daemon**.
 
 ## Highlights
 
@@ -40,9 +40,9 @@ AV1Converter is a single Rust binary that drives FFmpeg to re-encode whole folde
 | 📦 **Remux mode**         | Repackage and strip tracks without re-encoding the video                                                                                        |
 | 💿 **Disc ripping**       | Imports DVD and Blu-ray titles through MakeMKV, ripping the next title while the previous one encodes ([details](docs/disc-ripping.md))         |
 | ✂️ **Crop & deinterlace** | Optional black-bar cropping, deinterlacing and inverse telecine, verified by VMAF ([details](docs/usage.md#cropping-and-deinterlacing))         |
-| 🌐 **Headless daemon**    | A persistent queue and a token-protected web UI with the same features as the TUI ([details](docs/daemon.md))                                   |
+| 🌐 **Headless daemon**    | A persistent queue and conversions that keep running when the terminal closes ([details](docs/daemon.md))                                   |
 | 🗂️ **Batch anything**     | A single file, a folder, or a whole directory tree recursively                                                                                  |
-| 🌍 **Six languages**      | English, Italian, Spanish, French, German and Chinese, in both UIs                                                                              |
+| 🌍 **Six languages**      | English, Italian, Spanish, French, German and Chinese                                                                              |
 
 ## Quick start
 
@@ -51,11 +51,14 @@ cargo install av1converter     # or brew, nix, AUR, .deb/.rpm: see Installation
 av1converter                   # open the terminal UI
 ```
 
-Prefer a browser? Enable the daemon in Settings, then:
+Opening the TUI starts or joins one persistent daemon. The daemon owns the queue, file analysis, disc rips and conversions. Closing the last TUI leaves that work running. Login autostart is optional. To manage the daemon without opening the TUI:
 
 ```bash
-av1converter --start           # prints the web UI link with its access token
+av1converter --start           # start in the background on Linux, macOS or Windows
+av1converter --stop            # stop gracefully and keep the queue
 ```
+
+Run `av1converter --start` explicitly for network listeners or, once after upgrading, to resume saved work if the old configuration disabled the daemon. If the port is busy or the configured media directory is unavailable, startup stops before restoring the queue. To [attach over SSH](docs/daemon.md#attaching-the-tui), run `av1converter` on the daemon host as the same user.
 
 > [!IMPORTANT]
 > You need `ffmpeg` and `ffprobe` **8.0 or newer** on your `PATH`. See [Prerequisites](#prerequisites) for which FFmpeg features each option needs.
@@ -63,6 +66,8 @@ av1converter --start           # prints the web UI link with its access token
 ## Prerequisites
 
 `ffmpeg` and `ffprobe` **8.0 or newer** must be on your `PATH` (8.0 added Dolby Vision profile 10 in AV1; the tool is tested against 8.1). The version is not checked at startup. Ripping discs additionally needs [MakeMKV](docs/disc-ripping.md#makemkv).
+
+The Settings screen shows you exactly what is installed: the **Dependencies** view (press `d`) lists every prerequisite below with ✓/✗ and the install command for your platform, copyable with `y`. It installs nothing itself.
 
 Not every FFmpeg build includes every feature. What you need depends on what you use:
 
@@ -108,14 +113,14 @@ vulkaninfo --summary                             # Vulkan driver (DV profile 5 o
 | Fedora                         | `sudo dnf install ./av1converter-VERSION-1.x86_64.rpm` (needs RPM Fusion)                                                        |
 | Binary or source               | Download from the [release page](https://github.com/framicheli/av1converter/releases), or `cargo build --release`                |
 
-See [docs/installation.md](docs/installation.md) for details and for uninstalling (`av1converter --purge` removes configuration and daemon state).
+See [docs/installation.md](docs/installation.md) for details and for uninstalling (`av1converter --purge` removes configuration and daemon state). Building from source requires Rust 1.100 or later.
 
 ## Usage
 
 Run `av1converter` to open the TUI: pick a file, a folder or a disc, confirm the tracks for each file, and watch the queue encode and verify. Run `av1converter --help` for the daemon and maintenance options.
 
 - [Usage guide](docs/usage.md) — workflow, encode and remux modes, Dolby Vision, audio, key bindings, presets
-- [Daemon and web UI](docs/daemon.md) — background service, login autostart, attaching the TUI, security
+- [Daemon](docs/daemon.md) — background service, login autostart, attaching the TUI, security
 - [Disc ripping](docs/disc-ripping.md) — MakeMKV setup, staging, known limitations
 - [Configuration](docs/configuration.md) — `config.toml` reference, logs and debugging
 
@@ -127,7 +132,7 @@ Never by default. With `delete_source_on_success` on, a source is deleted only w
 - both the mean and the minimum sampled-frame VMAF score meet `vmaf_threshold`, and
 - nothing besides the video changed: no audio transcoded, no subtitle, attachment, Dolby Vision layer or other stream lost or converted, no chroma or bit depth reduced, the picture not cropped or deinterlaced (unless `delete_processed_source` is on), and no HDR10+ dynamic metadata dropped (unless `delete_hdr10plus_source` is on).
 
-Otherwise the source is kept and both UIs say why. Every decision is recorded in `deletions.jsonl` before anything is removed. The full list of rules is in [Source deletion](docs/usage.md#source-deletion).
+Otherwise the source is kept and the TUI says why. Every decision is recorded in `deletions.jsonl` before anything is removed. The full list of rules is in [Source deletion](docs/usage.md#source-deletion).
 
 ---
 

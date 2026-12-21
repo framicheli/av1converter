@@ -23,7 +23,7 @@ use ratatui::{Terminal, backend::CrosstermBackend, widgets::Clear};
 use std::io::{self, IsTerminal, Write};
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::i18n::{Msg, t};
 
@@ -31,10 +31,10 @@ const USAGE: &str = "\
 Usage: av1converter [OPTION]
 
   (no option)          start the interactive TUI
-  --start              start the web-UI daemon in the background (Unix; must be enabled in Settings)
+  --start              start the daemon in the background without opening the TUI
   --start-foreground   start the daemon in the foreground, logging to stdout
-  --restart            stop the daemon gracefully, then start it again (Unix)
-  --stop               stop the background daemon (Unix)
+  --restart            stop the daemon gracefully, then start it again
+  --stop               stop the background daemon
   --status             show whether the daemon is running
   --install-service    start the daemon at login (Linux/macOS)
   --uninstall-service  stop starting the daemon at login
@@ -153,90 +153,84 @@ fn edit_distance(a: &str, b: &str) -> usize {
     prev[b.len()]
 }
 
-/// Headless daemon entry: refuses to start unless enabled in the config or if
-/// an instance is already running. In background mode the process re-execs
-/// itself detached and the parent only reports the outcome.
-fn run_daemon_entry(foreground: bool) -> io::Result<()> {
-    let mut config = config::AppConfig::load();
-    let lang = config.language;
-    if !config.daemon.enabled {
-        eprintln!("{}", t(lang, Msg::DaemonDisabledError));
-        std::process::exit(1);
+/// Opening the TUI is not consent to expose a listener or resume disabled work.
+fn check_implicit_start(
+    config: &config::AppConfig,
+    legacy_enabled: Option<bool>,
+    queue: &std::path::Path,
+) -> Result<(), String> {
+    if config.daemon.binds_publicly() {
+        return Err(t(config.language, Msg::DaemonManualLan).to_owned());
     }
-    if let Some(pid) = daemon::lifecycle::running_pid() {
-        eprintln!("{} (PID {pid})", t(lang, Msg::DaemonAlreadyRunning));
-        std::process::exit(1);
+    if legacy_enabled == Some(false)
+        && [queue, &queue.with_extension("json.bak")]
+            .iter()
+            .any(|path| !matches!(path.try_exists(), Ok(false)))
+    {
+        return Err(t(config.language, Msg::DaemonLegacyConsent).to_owned());
+    }
+    Ok(())
+}
+
+/// The launcher and the owner both check permission before any writes.
+fn daemon_config(implicit: bool) -> Result<(config::AppConfig, bool), String> {
+    let (config, legacy) = config::AppConfig::load_for_daemon()?;
+    let lang = config.language;
+    if implicit {
+        check_implicit_start(&config, legacy, &daemon::lifecycle::queue_file())?;
     }
     if let Some(pid) = daemon::lifecycle::tui_encoding_pid() {
-        eprintln!(
-            "{}",
-            t(lang, Msg::DaemonRefusedTuiEncoding).replace("{pid}", &pid.to_string())
-        );
-        std::process::exit(1);
+        return Err(t(lang, Msg::DaemonRefusedTuiEncoding).replace("{pid}", &pid.to_string()));
     }
-
     if config.daemon.refuses_public_bind() {
-        eprintln!("{}", t(lang, Msg::DaemonPublicHttpRefused));
-        std::process::exit(1);
+        return Err(t(lang, Msg::DaemonPublicHttpRefused).to_owned());
     }
-    if config.daemon.binds_publicly() && config.daemon.browse_root.trim().is_empty() {
-        eprintln!("{}", t(lang, Msg::BrowseRootRequired));
+    config.resolved_browse_root()?;
+    Ok((config, legacy.is_some()))
+}
+
+/// The launcher only reads config. The owner checks it again under the PID lock.
+fn run_daemon_entry(foreground: bool) -> io::Result<()> {
+    if foreground {
+        let _pid_guard = daemon::lifecycle::write_pid_file()?;
+        let implicit = std::env::var(daemon::lifecycle::IMPLICIT_START).as_deref() == Ok("1");
+        let (mut config, migrate) = daemon_config(implicit).map_err(io::Error::other)?;
+        let _log_guard = utils::init_daemon_logging();
+        if !config::AppConfig::config_path().try_exists()? {
+            config.encoder = config::encoder_detect::detect_encoder();
+        }
+        return daemon::run_daemon(config, migrate).map_err(io::Error::other);
+    }
+    let (config, _) = daemon_config(false).map_err(io::Error::other)?;
+    let lang = config.language;
+    if let Some(pid) = daemon::lifecycle::running_pid() {
+        daemon::lifecycle::wait_for_owner()?;
+        eprintln!("{} (PID {pid})", t(lang, Msg::DaemonAlreadyRunning));
         std::process::exit(1);
     }
     if config.daemon.binds_publicly() {
         eprintln!("{}", t(lang, Msg::DaemonPublicHttp));
     }
-
-    if !foreground {
-        match daemon::lifecycle::spawn_background() {
-            Ok(pid) => {
-                // The child mints a token under the PID lock; pick it up for the URL.
-                let config = config::AppConfig::load();
-                println!("{} (PID {pid})", t(lang, Msg::DaemonStarted));
-                println!("{} {}", t(lang, Msg::DaemonListening), config.daemon.url());
-                println!("{}", t(lang, Msg::DaemonStopHint));
-                return Ok(());
-            }
-            Err(e) => {
-                eprintln!(
-                    "{} {} ({e})",
-                    t(lang, Msg::DaemonStartFailed),
-                    daemon::lifecycle::log_file().display()
-                );
-                std::process::exit(1);
-            }
+    match daemon::lifecycle::spawn_background(false) {
+        Ok((pid, _)) => {
+            println!("{} (PID {pid})", t(lang, Msg::DaemonStarted));
+            println!(
+                "{} {}",
+                t(lang, Msg::DaemonListening),
+                daemon::listen_url(&config)
+            );
+            println!("{}", t(lang, Msg::DaemonStopHint));
+            Ok(())
+        }
+        Err(e) => {
+            eprintln!(
+                "{} {} ({e})",
+                t(lang, Msg::DaemonStartFailed),
+                daemon::lifecycle::log_file().display()
+            );
+            std::process::exit(1);
         }
     }
-
-    let _log_guard = utils::init_daemon_logging();
-    let _pid_guard = daemon::lifecycle::write_pid_file()?;
-    // The API can browse the filesystem, queue encodes and rewrite the
-    // configuration, and a token is minted on first start. The printed URL
-    // carries it, and following it authorises the browser. Minted under the
-    // PID lock, which serialises two concurrent --start processes.
-    if config.daemon.auth_token.len() < 32 {
-        let mut fresh = match load_config_for_save() {
-            Ok(fresh) => fresh,
-            Err(e) => {
-                eprintln!("{e}");
-                std::process::exit(1);
-            }
-        };
-        if fresh.daemon.auth_token.len() < 32 {
-            fresh.daemon.auth_token =
-                config::DaemonConfig::generate_token().map_err(io::Error::other)?;
-            if let Err(e) = fresh.save() {
-                eprintln!("{} ({e})", t(lang, Msg::SaveFailed));
-                std::process::exit(1);
-            }
-            println!("{}", t(lang, Msg::DaemonTokenGeneratedSeeStatus));
-        }
-        config
-            .daemon
-            .auth_token
-            .clone_from(&fresh.daemon.auth_token);
-    }
-    daemon::run_daemon(config).map_err(io::Error::other)
 }
 
 /// `--stop`: signal the background daemon and wait for it to exit.
@@ -260,21 +254,8 @@ fn stop_daemon_entry() {
 /// `--restart`: stop a running daemon cleanly and start a fresh background
 /// process. Like `--start`, this starts an inactive daemon too.
 fn restart_daemon_entry() -> io::Result<()> {
-    let config = config::AppConfig::load();
+    let (config, _) = daemon_config(false).map_err(io::Error::other)?;
     let lang = config.language;
-
-    if !config.daemon.enabled {
-        eprintln!("{}", t(lang, Msg::DaemonDisabledError));
-        std::process::exit(1);
-    }
-
-    if let Some(pid) = daemon::lifecycle::tui_encoding_pid() {
-        eprintln!(
-            "{}",
-            t(lang, Msg::DaemonRefusedTuiEncoding).replace("{pid}", &pid.to_string())
-        );
-        std::process::exit(1);
-    }
 
     if let Some(pid) = daemon::lifecycle::running_pid() {
         match daemon::lifecycle::stop(pid) {
@@ -291,18 +272,16 @@ fn restart_daemon_entry() -> io::Result<()> {
 
 /// `--status`: report whether the background daemon is running.
 fn daemon_status_entry() {
-    let mut config = config::AppConfig::load_existing();
+    let config = config::AppConfig::load_existing();
     let lang = config.language;
     match daemon::lifecycle::running_pid() {
         Some(pid) => {
-            // The URL names the address the daemon bound, not the one the
-            // config file holds now.
             if let Some(bound) = daemon::lifecycle::running_listen() {
-                config.daemon.bind_address = bound.ip().to_string();
-                config.daemon.port = bound.port();
+                println!("{} (PID {pid})", t(lang, Msg::DaemonRunning));
+                println!("{} http://{bound}", t(lang, Msg::DaemonListening));
+            } else {
+                println!("{} (PID {pid})", t(lang, Msg::DaemonServiceStillStarting));
             }
-            println!("{} (PID {pid})", t(lang, Msg::DaemonRunning));
-            println!("{} {}", t(lang, Msg::DaemonListening), config.daemon.url());
         }
         None => println!("{}", t(lang, Msg::DaemonNotRunning)),
     }
@@ -321,47 +300,6 @@ fn daemon_status_entry() {
     }
 }
 
-/// Mint a token if needed, set `daemon.enabled`, validate, and save. Shared by
-/// `--install-service` and the Settings row. `config` is left untouched when
-/// validation or the save fails.
-fn enable_daemon_config(
-    config: &mut config::AppConfig,
-    previous: &config::AppConfig,
-) -> Result<bool, String> {
-    let mut candidate = config.clone();
-    let mut generated = false;
-    candidate.daemon.enabled = true;
-    if candidate.daemon.auth_token.len() < 32 {
-        candidate.daemon.auth_token = config::DaemonConfig::generate_token()?;
-        generated = true;
-    }
-    validate_and_save_config(&mut candidate, previous)?;
-    *config = candidate;
-    Ok(generated)
-}
-
-/// Load `config.toml` for a command that saves it: an error naming the parse
-/// failure when the file exists but cannot be read.
-fn load_config_for_save() -> Result<config::AppConfig, String> {
-    match config::AppConfig::load_reporting() {
-        (config, None) => Ok(config),
-        (config, Some(error)) => Err(format!(
-            "{} ({})",
-            t(config.language, Msg::ConfigUnreadableRefused),
-            error.lines().next().unwrap_or_default()
-        )),
-    }
-}
-
-/// Load `config.toml`, enable the daemon in it and save it. Returns the saved
-/// configuration and whether a token was generated.
-fn enable_daemon_on_disk() -> Result<(config::AppConfig, bool), String> {
-    let mut config = load_config_for_save()?;
-    let previous = config.clone();
-    let generated = enable_daemon_config(&mut config, &previous)?;
-    Ok((config, generated))
-}
-
 /// `--install-service`: write a user unit/plist and start the daemon now.
 fn install_service_entry() {
     if !daemon::service::supported() {
@@ -369,21 +307,22 @@ fn install_service_entry() {
         eprintln!("{}", t(lang, Msg::DaemonServiceUnsupported));
         std::process::exit(1);
     }
-    let (config, generated) = match enable_daemon_on_disk() {
-        Ok(enabled) => enabled,
+    let (config, _) = match daemon_config(false) {
+        Ok(loaded) => loaded,
         Err(e) => {
             eprintln!("{e}");
             std::process::exit(1);
         }
     };
     let lang = config.language;
-    if generated {
-        println!("{}", t(lang, Msg::DaemonTokenGenerated));
-    }
     match daemon::service::install() {
         Ok(outcome) => {
             println!("{}", t(lang, Msg::DaemonServiceInstalled));
-            println!("{} {}", t(lang, Msg::DaemonListening), config.daemon.url());
+            println!(
+                "{} {}",
+                t(lang, Msg::DaemonListening),
+                daemon::listen_url(&config)
+            );
             if outcome.still_starting {
                 println!("{}", t(lang, Msg::DaemonServiceStillStarting));
             }
@@ -560,80 +499,71 @@ fn uninstall_service_or_exit() {
     }
 }
 
-/// What `main` does for the TUI.
-enum TuiMode {
-    /// No daemon runs: queue and encode in this process.
-    Local,
-    /// Attach to the daemon at this address, starting from its snapshot.
-    Attach(SocketAddr, Box<daemon::client::RemoteSnapshot>),
-    /// Print the message and exit with code 1.
-    Refuse(String),
-}
-
-/// Chooses the TUI mode for a daemon listening on `listen`, probing its
-/// snapshot on the connect address. A rejected token refusal ends with
-/// `load_error`, the config file's load error.
-fn tui_mode(
-    listen: Option<SocketAddr>,
-    probe: impl Fn(SocketAddr) -> Result<daemon::client::RemoteSnapshot, daemon::client::ClientError>,
+/// Authenticate and check the package version before entering raw mode.
+fn first_snapshot(
+    listen: SocketAddr,
+    probe: impl FnOnce(
+        SocketAddr,
+    ) -> Result<daemon::client::RemoteSnapshot, daemon::client::ClientError>,
     lang: i18n::Language,
-    load_error: Option<&str>,
-) -> TuiMode {
+) -> Result<(SocketAddr, Box<daemon::client::RemoteSnapshot>), String> {
     use daemon::client::ClientError;
-
-    let Some(listen) = listen else {
-        return TuiMode::Local;
-    };
     let addr = daemon::client::attach_addr(listen);
     let mismatch = |version: &str| {
-        TuiMode::Refuse(
-            t(lang, Msg::DaemonVersionMismatch)
-                .replace("{daemon}", version)
-                .replace("{tui}", env!("CARGO_PKG_VERSION")),
-        )
+        Err(t(lang, Msg::DaemonVersionMismatch)
+            .replace("{daemon}", version)
+            .replace("{tui}", env!("CARGO_PKG_VERSION")))
     };
     match probe(addr) {
         Ok(snapshot) if snapshot.version == env!("CARGO_PKG_VERSION") => {
-            TuiMode::Attach(addr, Box::new(snapshot))
+            Ok((addr, Box::new(snapshot)))
         }
         Ok(snapshot) => mismatch(&snapshot.version),
         Err(ClientError::Http { status: 404, .. } | ClientError::BadResponse(_)) => mismatch("?"),
         Err(ClientError::Http { status: 401, .. }) => {
-            let rejected = t(lang, Msg::DaemonTokenRejected);
-            TuiMode::Refuse(match load_error {
-                Some(error) => format!("{rejected}\n{} ({error})", t(lang, Msg::ConfigLoadFailed)),
-                None => rejected.to_string(),
-            })
+            Err(t(lang, Msg::DaemonTokenRejected).to_owned())
         }
-        Err(_) => {
-            TuiMode::Refuse(t(lang, Msg::DaemonUnreachable).replace("{addr}", &addr.to_string()))
-        }
+        Err(_) => Err(t(lang, Msg::DaemonUnreachable).replace("{addr}", &addr.to_string())),
     }
 }
 
-/// The running daemon's address and snapshot when the TUI attaches to it;
-/// prints the refusal and exits with code 1 when it refuses.
-fn attach_or_exit(
-    config: &config::AppConfig,
-    load_error: Option<&str>,
-) -> Option<(SocketAddr, Box<daemon::client::RemoteSnapshot>)> {
-    match tui_mode(
-        daemon::lifecycle::running_listen(),
+/// Only a new TUI launch can start a missing daemon.
+fn connect_or_start() -> Result<
+    (
+        config::AppConfig,
+        SocketAddr,
+        Box<daemon::client::RemoteSnapshot>,
+    ),
+    String,
+> {
+    use daemon::lifecycle;
+    let (pid, listen) = if let Some(pid) = lifecycle::running_pid() {
+        (pid, lifecycle::wait_for_owner().map_err(|e| e.to_string())?)
+    } else {
+        let (config, _) = daemon_config(true)?;
+        if !config::AppConfig::config_path().exists() {
+            println!("{}", t(config.language, Msg::DetectingEncoder));
+        }
+        lifecycle::spawn_background(true).map_err(|e| {
+            format!(
+                "{} {} ({e})",
+                t(config.language, Msg::DaemonStartFailed),
+                lifecycle::log_file().display()
+            )
+        })?
+    };
+    let (config, _) = config::AppConfig::load_for_daemon()?;
+    let (addr, first) = first_snapshot(
+        listen,
         |addr| {
             daemon::client::DaemonClient::new(addr, config.daemon.auth_token.clone())
                 .get("/api/snapshot")
                 .and_then(daemon::client::parse_snapshot)
         },
         config.language,
-        load_error,
-    ) {
-        TuiMode::Local => None,
-        TuiMode::Attach(addr, first) => Some((addr, first)),
-        TuiMode::Refuse(message) => {
-            eprintln!("{message}");
-            std::process::exit(1);
-        }
-    }
+    )?;
+    tracing::info!("Attached to daemon PID {pid}, instance {}", first.instance);
+    Ok((config, addr, first))
 }
 
 fn main() -> io::Result<()> {
@@ -699,18 +629,10 @@ fn main() -> io::Result<()> {
         }
     }));
 
-    // First run detects the encoder by test-encoding a frame per candidate,
-    // which takes seconds. It runs before the alternate screen opens.
-    if !config::AppConfig::config_path().exists() {
-        println!(
-            "{}",
-            t(config::AppConfig::default().language, Msg::DetectingEncoder)
-        );
-        let _ = config::AppConfig::load();
-    }
-
-    let (config, load_error) = config::AppConfig::load_reporting();
-    let attach = attach_or_exit(&config, load_error.as_deref());
+    let (config, addr, first) = connect_or_start().unwrap_or_else(|message| {
+        eprintln!("{message}");
+        std::process::exit(1);
+    });
 
     // Setup terminal
     enable_raw_mode()?;
@@ -729,14 +651,11 @@ fn main() -> io::Result<()> {
     };
 
     // Create app and run
-    let mut app = create_app(config, attach);
+    let mut app = create_app(config, addr, &first);
     if io::stdout().is_terminal() {
-        spawn_terminal_watch(app.is_attached());
+        spawn_terminal_watch();
     }
     let res = run_app(&mut terminal, &mut app);
-    if res.is_err() {
-        shutdown_after_error(&app);
-    }
     utils::remove_scratch_dir_if_empty();
 
     // Restore terminal
@@ -753,15 +672,10 @@ const TERMINAL_CHECK_INTERVAL: Duration = Duration::from_millis(250);
 const TERMINAL_LOST_EXIT_STATUS: i32 = 129;
 
 /// Starts a thread that ends the process once stdout stops being a terminal.
-/// A local app's tracked ffmpeg/makemkvcon children are killed first; an
-/// attached app leaves the daemon's work running.
-fn spawn_terminal_watch(attached: bool) {
+fn spawn_terminal_watch() {
     std::thread::spawn(move || {
         wait_for_terminal_loss(|| io::stdout().is_terminal(), TERMINAL_CHECK_INTERVAL);
         tracing::info!("Terminal closed, exiting");
-        if !attached {
-            utils::child::kill_all();
-        }
         std::process::exit(TERMINAL_LOST_EXIT_STATUS);
     });
 }
@@ -773,92 +687,15 @@ fn wait_for_terminal_loss(is_terminal: impl Fn() -> bool, interval: Duration) {
     }
 }
 
-/// The app attached to the daemon at `attach`, or a local one.
 fn create_app(
     config: config::AppConfig,
-    attach: Option<(SocketAddr, Box<daemon::client::RemoteSnapshot>)>,
+    addr: SocketAddr,
+    first: &daemon::client::RemoteSnapshot,
 ) -> App {
-    if let Some((addr, first)) = attach {
-        let token = config.daemon.auth_token.clone();
-        let (events_tx, events) = std::sync::mpsc::channel();
-        let requests =
-            daemon::client::spawn(daemon::client::attached_client(addr, token), events_tx);
-        return App::attached(config, app::RemoteSession::new(requests, events), &first);
-    }
-    let mut app = App::new();
-    // Staged rips named by a stopped daemon's queue stay for its next start.
-    let (daemon_queue, unreadable_queue) = queue::state::load(&daemon::lifecycle::queue_file());
-    if let Some(kept) = unreadable_queue {
-        app.set_message(
-            &t(app.config.language, Msg::QueueUnreadable)
-                .replace("{path}", &kept.display().to_string()),
-        );
-    }
-    disc::staging::sweep_orphans(
-        &app.config,
-        &daemon_queue.state.jobs,
-        disc::staging::ACTIVE_RIP_WINDOW,
-    );
-    app
-}
-
-/// Cleanup for an event-loop error, which returns before the quit path runs:
-/// kills tracked children and removes the staging copies of queued rips.
-/// An attached app leaves the daemon's work alone.
-fn shutdown_after_error(app: &App) {
-    run_exit_cleanup(app, error_cleanup(app));
-}
-
-/// Cleanup owed by an exiting app.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ExitCleanup {
-    /// Kill tracked ffmpeg/makemkvcon children.
-    kill_children: bool,
-    /// Remove the staging copies of queued rips.
-    discard_rips: bool,
-}
-
-/// Cleanup after an event-loop error: all of it for a local app, none for an
-/// attached one.
-fn error_cleanup(app: &App) -> ExitCleanup {
-    let local = !app.is_attached();
-    ExitCleanup {
-        kill_children: local,
-        discard_rips: local,
-    }
-}
-
-/// Cleanup for a quitting app, or `None` while a local app still waits for
-/// its work. A local app discards rips and, once `deadline_reached` with work
-/// still running, kills children; an attached app exits with no cleanup.
-fn quit_cleanup(app: &App, deadline_reached: bool) -> Option<ExitCleanup> {
-    if app.is_attached() {
-        return Some(ExitCleanup {
-            kill_children: false,
-            discard_rips: false,
-        });
-    }
-    let idle = !app.encoding_active
-        && app.analysis_receiver.is_none()
-        && app.folder_scan_receiver.is_none()
-        && app.disc_drive_receiver.is_none()
-        && app.disc_receiver.is_none();
-    if !idle && !deadline_reached {
-        return None;
-    }
-    Some(ExitCleanup {
-        kill_children: !idle,
-        discard_rips: true,
-    })
-}
-
-fn run_exit_cleanup(app: &App, cleanup: ExitCleanup) {
-    if cleanup.kill_children {
-        crate::utils::child::kill_all();
-    }
-    if cleanup.discard_rips {
-        app.discard_staged_jobs();
-    }
+    let token = config.daemon.auth_token.clone();
+    let (events_tx, events) = std::sync::mpsc::channel();
+    let requests = daemon::client::spawn(daemon::client::attached_client(addr, token), events_tx);
+    App::attached(config, app::RemoteSession::new(requests, events), first)
 }
 
 /// Best-effort terminal restoration used by setup errors, runtime errors and
@@ -871,21 +708,13 @@ fn restore_terminal() -> io::Result<()> {
 }
 
 fn run_app(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, app: &mut App) -> io::Result<()> {
-    let mut quit_deadline: Option<Instant> = None;
     loop {
-        app.process_progress_messages();
-        app.process_analysis_messages();
-        app.process_folder_scan();
-        app.process_disc_drive_events();
-        app.process_disc_events();
         app.process_client_events();
         app.tick_message();
 
         terminal.draw(|f| {
             f.render_widget(Clear, f.area());
-            if app.should_quit {
-                ui::render_shutting_down(f, app.config.language);
-            } else if ui::terminal_too_small(app.current_screen, f.area()) {
+            if ui::terminal_too_small(app.current_screen, f.area()) {
                 ui::render_too_small(f, app.config.language, app.current_screen);
             } else {
                 match app.current_screen {
@@ -898,6 +727,7 @@ fn run_app(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, app: &mut App)
                     Screen::Queue => ui::render_queue(f, app),
                     Screen::Finish => ui::render_finish(f, app),
                     Screen::Configuration => ui::render_config_screen(f, app),
+                    Screen::Dependencies => ui::render_deps_screen(f, app),
                 }
                 if app.dv_dialog.is_some() && app.current_screen == Screen::TrackConfig {
                     ui::render_dv_dialog(f, app);
@@ -925,9 +755,7 @@ fn run_app(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, app: &mut App)
                 let quit_request = control_c
                     || (compact && key.code == KeyCode::Char('q') && app.confirm_dialog.is_none());
                 if quit_request {
-                    if !app.should_quit {
-                        app.request_exit();
-                    }
+                    app.request_exit();
                 } else if !(app.config_edit_buffer.is_some() && is_shortcut_char(key)) {
                     handle_key(app, key.code);
                 }
@@ -935,21 +763,9 @@ fn run_app(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, app: &mut App)
         }
 
         if app.should_quit {
-            let deadline = *quit_deadline.get_or_insert(Instant::now() + Duration::from_secs(10));
-            if try_finish_quit(app, Instant::now() >= deadline) {
-                return Ok(());
-            }
+            return Ok(());
         }
     }
-}
-
-/// Whether a quitting app may exit now; runs its [`quit_cleanup`] when it may.
-fn try_finish_quit(app: &App, deadline_reached: bool) -> bool {
-    let Some(cleanup) = quit_cleanup(app, deadline_reached) else {
-        return false;
-    };
-    run_exit_cleanup(app, cleanup);
-    true
 }
 
 /// A character typed with either Control or Alt held. `AltGr`, which some
@@ -993,6 +809,37 @@ fn handle_key(app: &mut App, key: KeyCode) {
         Screen::Queue => handle_queue_key(app, key),
         Screen::Finish => handle_finish_key(app, key),
         Screen::Configuration => handle_config_key(app, key),
+        Screen::Dependencies => handle_deps_key(app, key),
+    }
+}
+
+fn handle_deps_key(app: &mut App, key: KeyCode) {
+    let count = app.deps_report.len();
+    match key {
+        KeyCode::Up | KeyCode::Char('k') if app.deps_selected > 0 => app.deps_selected -= 1,
+        KeyCode::Down | KeyCode::Char('j') if app.deps_selected + 1 < count => {
+            app.deps_selected += 1;
+        }
+        KeyCode::Esc => app.current_screen = Screen::Configuration,
+        KeyCode::Char('y') => copy_dep_command(app),
+        _ => {}
+    }
+}
+
+/// Copy the selected dependency's install command. When no clipboard utility
+/// is available, the command itself becomes the message so it stays visible.
+fn copy_dep_command(app: &mut App) {
+    let lang = app.config.language;
+    match app
+        .deps_report
+        .get(app.deps_selected)
+        .and_then(|dep| dep.command)
+    {
+        Some(cmd) if crate::utils::copy_to_clipboard(cmd) => {
+            app.set_timed_success(t(lang, Msg::DepCopied), 4);
+        }
+        Some(cmd) => app.set_message(cmd),
+        None => {}
     }
 }
 
@@ -1003,9 +850,7 @@ fn allowed_while_unreachable(app: &App, key: KeyCode) -> bool {
     let local_confirm = matches!(
         app.confirm_dialog,
         Some((
-            ConfirmAction::ExitApp
-                | ConfirmAction::AbandonTrackConfig
-                | ConfirmAction::DiscardConfigChanges,
+            ConfirmAction::ExitApp | ConfirmAction::DiscardConfigChanges,
             _
         ))
     );
@@ -1086,7 +931,7 @@ fn execute_confirm_action(app: &mut App, action: ConfirmAction) {
     let still_active = match action {
         ConfirmAction::CancelEncoding => app.encoding_active,
         ConfirmAction::CancelAnalysis => app.analysis_active(),
-        ConfirmAction::CancelDisc => app.disc_run_active(),
+        ConfirmAction::CancelDisc => app.disc_operation_active(),
         _ => true,
     };
     if !still_active {
@@ -1097,21 +942,7 @@ fn execute_confirm_action(app: &mut App, action: ConfirmAction) {
             app.cancel_encoding();
         }
         ConfirmAction::CancelDisc => app.cancel_disc_operation(),
-        ConfirmAction::ExitApp => {
-            app.cancel_flag
-                .store(true, std::sync::atomic::Ordering::Release);
-            app.analysis_cancel_flag
-                .store(true, std::sync::atomic::Ordering::Release);
-            // Disc worker cancellation.
-            app.disc_cancel_flag
-                .store(true, std::sync::atomic::Ordering::Release);
-            app.folder_scan_cancel_flag
-                .store(true, std::sync::atomic::Ordering::Release);
-            app.should_quit = true;
-        }
-        ConfirmAction::AbandonTrackConfig => {
-            app.cancel_track_config();
-        }
+        ConfirmAction::ExitApp => app.should_quit = true,
         ConfirmAction::DiscardConfigChanges => {
             app.config = app.saved_config.clone();
             app.navigate_to_home();
@@ -1272,13 +1103,7 @@ fn handle_track_config_key(app: &mut App, key: KeyCode) {
 
     match key {
         KeyCode::Char('A') => app.apply_track_config_to_remaining(),
-        KeyCode::Esc => {
-            if app.encoding_active || app.disc_operation_active() || app.is_attached() {
-                app.navigate_to_queue();
-            } else {
-                app.confirm_dialog = Some((ConfirmAction::AbandonTrackConfig, false));
-            }
-        }
+        KeyCode::Esc => app.cancel_track_config(),
         KeyCode::Left | KeyCode::Char('h') => app.step_track_config_job(false),
         KeyCode::Right | KeyCode::Char('l') => app.step_track_config_job(true),
         KeyCode::Tab => {
@@ -1522,6 +1347,7 @@ fn handle_config_key(app: &mut App, key: KeyCode) {
                 start_config_edit(app);
             }
         }
+        KeyCode::Char('d') => app.navigate_to_dependencies(),
         KeyCode::Char('s') => save_config(app),
         KeyCode::Char('b') => browse_config_folder(app),
         _ => {}
@@ -1555,84 +1381,15 @@ fn browse_config_folder(app: &mut App) {
     app.browse_for_setting(start.as_deref());
 }
 
-/// Normalize, validate, sanitize, and persist `config`. `previous` is the
-/// last saved state, used to detect changed host paths.
-fn validate_and_save_config(
-    config: &mut config::AppConfig,
-    previous: &config::AppConfig,
-) -> Result<(), String> {
-    let lang = config.language;
-    config.normalize_changed_host_paths(previous)?;
-    config.validate_settings()?;
-    config.sanitize();
-    // An output directory unchanged since the screen opened does not block the
-    // save; `save_config` warns when it no longer exists.
-    let output_changed = config.output.same_directory != previous.output.same_directory
-        || config.output.output_directory != previous.output.output_directory;
-    if !config.output.same_directory
-        && output_changed
-        && !config
-            .output
-            .output_directory
-            .as_deref()
-            .is_some_and(|path| std::path::Path::new(path).is_dir())
-    {
-        return Err(t(lang, Msg::OutputDirectoryInvalid).to_string());
-    }
-    config.save().map_err(|error| {
-        tracing::warn!("Failed to save config: {error:?}");
-        error.to_string()
-    })
-}
-
-/// Validate and persist the configuration screen values. While attached, the
-/// daemon validates and saves them; a blank auth token is left out.
+/// The daemon validates and saves the draft. A blank token keeps the current one.
 fn save_config(app: &mut App) {
-    if app.is_attached() {
-        let mut body = serde_json::to_value(&app.config).unwrap_or_default();
-        if app.config.daemon.auth_token.trim().is_empty()
-            && let Some(daemon) = body.get_mut("daemon").and_then(|d| d.as_object_mut())
-        {
-            daemon.remove("auth_token");
-        }
-        app.send_to_daemon(daemon::client::ClientRequest::SettingsSet(body));
-        return;
-    }
-    let lang = app.config.language;
-    let previous = app.saved_config.clone();
-    let queued: Vec<(std::path::PathBuf, Option<std::path::PathBuf>, bool)> = app
-        .queue
-        .jobs
-        .iter()
-        .filter(|job| !job.status.is_terminal())
-        .map(|job| (job.path.clone(), job.output_path.clone(), job.temporary))
-        .collect();
-    if let Some(error) =
-        config::queue_conflict(&previous, &app.config, &queued, daemon::api::within_root)
+    let mut body = serde_json::to_value(&app.config).unwrap_or_default();
+    if app.config.daemon.auth_token.trim().is_empty()
+        && let Some(daemon) = body.get_mut("daemon").and_then(|d| d.as_object_mut())
     {
-        app.set_timed_error(&format!("{}: {error}", t(lang, Msg::SaveFailed)), 6);
-        return;
+        daemon.remove("auth_token");
     }
-    if let Err(error) = validate_and_save_config(&mut app.config, &previous) {
-        app.set_timed_error(&format!("{}: {error}", t(lang, Msg::SaveFailed)), 3);
-    } else {
-        app.saved_config = app.config.clone();
-        app.encoder_deps =
-            utils::DependencyStatus::encoder_available(app.config.encoder.ffmpeg_name());
-        let output_directory_missing = app
-            .config
-            .output
-            .output_directory
-            .as_deref()
-            .is_some_and(|dir| !dir.is_empty() && !std::path::Path::new(dir).is_dir());
-        if output_directory_missing {
-            app.set_timed_error(t(lang, Msg::OutputDirectoryMissing), 6);
-        } else if !app.encoder_deps {
-            app.set_timed_message(t(lang, Msg::EncoderUnavailable), 6);
-        } else {
-            app.set_timed_success(t(lang, Msg::SavedExclaim), 3);
-        }
-    }
+    app.send_to_daemon(daemon::client::ClientRequest::SettingsSet(body));
 }
 
 /// Begin editing the currently selected text-editable config field.
@@ -1782,54 +1539,12 @@ fn parse_lang_list(s: &str) -> Vec<String> {
         .collect()
 }
 
-/// Flip login autostart. Enabling saves the live config first, including a
-/// port just typed in Settings, and sets `daemon.enabled`. While attached,
-/// the daemon does both, and nothing is sent while it is unreachable.
+/// Login autostart is independent of opening the TUI.
 fn apply_autostart(app: &mut App, enable: bool) {
-    if app.is_attached() {
-        if !app.daemon_blocked() {
-            app.send_to_daemon(daemon::client::ClientRequest::ServiceSet(
-                serde_json::json!({"enabled": enable}),
-            ));
-        }
-        return;
-    }
-    let lang = app.config.language;
-    if !daemon::service::supported() {
-        app.set_timed_message(t(lang, Msg::DaemonServiceUnsupported), 5);
-        return;
-    }
-    if enable {
-        let previous = app.saved_config.clone();
-        if let Err(e) = enable_daemon_config(&mut app.config, &previous) {
-            app.set_timed_error(&format!("{}: {e}", t(lang, Msg::SaveFailed)), 5);
-            return;
-        }
-        app.saved_config = app.config.clone();
-        match daemon::service::install() {
-            Ok(outcome) => {
-                let mut msg = t(lang, Msg::DaemonServiceInstalled).to_string();
-                if outcome.still_starting {
-                    msg.push(' ');
-                    msg.push_str(t(lang, Msg::DaemonServiceStillStarting));
-                }
-                if outcome.linger_hint {
-                    msg.push(' ');
-                    msg.push_str(t(lang, Msg::DaemonServiceLingerHint));
-                }
-                app.set_timed_success(&msg, 8);
-            }
-            Err(e) => {
-                app.set_timed_error(&format!("{} {e}", t(lang, Msg::DaemonServiceFailed)), 5);
-            }
-        }
-    } else {
-        match daemon::service::uninstall_keep_running() {
-            Ok(()) => app.set_timed_success(t(lang, Msg::DaemonServiceUninstalled), 3),
-            Err(e) => {
-                app.set_timed_error(&format!("{} {e}", t(lang, Msg::DaemonServiceFailed)), 5);
-            }
-        }
+    if !app.daemon_blocked() && !app.host_settings_read_only() {
+        app.send_to_daemon(daemon::client::ClientRequest::ServiceSet(
+            serde_json::json!({"enabled": enable}),
+        ));
     }
 }
 
@@ -1927,9 +1642,6 @@ fn adjust_config_value(app: &mut App, index: usize, increase: bool) {
         }
         ConfigField::SameDirectory => {
             app.config.output.same_directory = !app.config.output.same_directory;
-        }
-        ConfigField::DaemonEnabled => {
-            app.config.daemon.enabled = !app.config.daemon.enabled;
         }
         ConfigField::DaemonAllowInsecureLan => {
             app.config.daemon.allow_insecure_lan = !app.config.daemon.allow_insecure_lan;
@@ -2094,9 +1806,7 @@ mod tests {
         events.send(daemon::client::ClientEvent::Reachable).unwrap();
         app.process_client_events();
 
-        let app::Backend::Remote(remote) = &app.backend else {
-            panic!("not attached");
-        };
+        let remote = &app.session;
         assert!(remote.reachable);
     }
 
@@ -2211,9 +1921,7 @@ mod tests {
             job.status = crate::queue::JobStatus::Ready;
         }
         app.queue_cursor = 1;
-        let app::Backend::Remote(remote) = &app.backend else {
-            panic!("not attached");
-        };
+        let remote = &app.session;
         let id = remote.ids[1];
         events
             .send(daemon::client::ClientEvent::Unreachable("refused".into()))
@@ -2261,12 +1969,10 @@ mod tests {
         use ui::config_screen::ConfigField;
         let (mut app, sent, _events) = read_only_attached_app();
         let port = app.config.daemon.port;
-        let enabled = app.config.daemon.enabled;
 
         select_config_row(&mut app, ConfigField::DaemonPort);
         handle_key(&mut app, KeyCode::Enter);
         assert!(app.config_edit_buffer.is_none());
-        select_config_row(&mut app, ConfigField::DaemonEnabled);
         handle_key(&mut app, KeyCode::Right);
         select_config_row(&mut app, ConfigField::DiscStagingDirectory);
         handle_key(&mut app, KeyCode::Char('b'));
@@ -2275,7 +1981,6 @@ mod tests {
         assert_eq!(app.current_screen, Screen::Configuration);
         assert!(app.config_edit_buffer.is_none());
         assert_eq!(app.config.daemon.port, port);
-        assert_eq!(app.config.daemon.enabled, enabled);
         assert!(sent.try_recv().is_err());
 
         let language = app.config.language;
@@ -2291,12 +1996,12 @@ mod tests {
     fn host_rows_stay_editable_for_a_local_attach() {
         let (mut app, _sent, _events) = app::tests::attached_app();
         app.current_screen = Screen::Configuration;
-        let enabled = app.config.daemon.enabled;
-
-        select_config_row(&mut app, ui::config_screen::ConfigField::DaemonEnabled);
-        handle_key(&mut app, KeyCode::Right);
-
-        assert_eq!(app.config.daemon.enabled, !enabled);
+        select_config_row(&mut app, ui::config_screen::ConfigField::DaemonPort);
+        handle_key(&mut app, KeyCode::Enter);
+        assert!(app.config_edit_buffer.is_some());
+        app.config_edit_buffer = Some("9234".to_owned());
+        handle_key(&mut app, KeyCode::Enter);
+        assert_eq!(app.config.daemon.port, 9234);
     }
 
     #[test]
@@ -2418,7 +2123,7 @@ mod tests {
 
     #[test]
     fn quitting_while_attached_does_not_ask_or_kill() {
-        let (mut app, _sent, _events) = app::tests::attached_app();
+        let (mut app, sent, _events) = app::tests::attached_app();
         app.encoding_active = true;
         app.navigate_to_queue();
 
@@ -2426,13 +2131,7 @@ mod tests {
 
         assert!(app.confirm_dialog.is_none());
         assert!(app.should_quit);
-        let none = ExitCleanup {
-            kill_children: false,
-            discard_rips: false,
-        };
-        assert_eq!(quit_cleanup(&app, false), Some(none));
-        assert_eq!(quit_cleanup(&app, true), Some(none));
-        assert_eq!(error_cleanup(&app), none);
+        assert!(sent.try_recv().is_err());
     }
 
     #[test]
@@ -2462,28 +2161,6 @@ mod tests {
             Some((ConfirmAction::ExitApp, false))
         ));
         assert!(!app.should_quit);
-    }
-
-    #[test]
-    fn a_local_quit_cleans_up_after_its_work() {
-        let mut app = App::new();
-        let all = ExitCleanup {
-            kill_children: true,
-            discard_rips: true,
-        };
-        assert_eq!(
-            quit_cleanup(&app, false),
-            Some(ExitCleanup {
-                kill_children: false,
-                discard_rips: true,
-            })
-        );
-        assert_eq!(error_cleanup(&app), all);
-
-        app.encoding_active = true;
-
-        assert_eq!(quit_cleanup(&app, false), None);
-        assert_eq!(quit_cleanup(&app, true), Some(all));
     }
 
     #[test]
@@ -2524,19 +2201,6 @@ mod tests {
     }
 
     #[test]
-    fn quitting_locally_still_asks() {
-        let mut app = App::new();
-
-        handle_key(&mut app, KeyCode::Char('q'));
-
-        assert!(matches!(
-            app.confirm_dialog,
-            Some((ConfirmAction::ExitApp, false))
-        ));
-        assert!(!app.should_quit);
-    }
-
-    #[test]
     fn quitting_while_attached_keeps_the_daemon_rips() {
         let root = std::env::temp_dir().join(format!("av1c-attached-quit-{}", std::process::id()));
         let file = disc::staging::staged_rip(&root, u32::MAX);
@@ -2544,10 +2208,10 @@ mod tests {
         app.config.disc.staging_directory = Some(root.to_string_lossy().into_owned());
         app.queue.jobs[0].path.clone_from(&file);
         app.queue.jobs[0].temporary = true;
-        app.should_quit = true;
-
-        assert!(try_finish_quit(&app, true));
-        shutdown_after_error(&app);
+        app.encoding_active = true;
+        app.request_exit();
+        assert!(app.should_quit);
+        drop(app);
 
         assert!(file.exists());
         let _ = std::fs::remove_dir_all(root);
@@ -2555,7 +2219,7 @@ mod tests {
 
     #[test]
     fn the_home_cursor_stops_on_the_last_menu_entry() {
-        let mut app = App::new();
+        let mut app = app::tests::empty_app();
         for _ in 0..ui::home::MENU_ITEMS + 2 {
             handle_home_key(&mut app, KeyCode::Down);
         }
@@ -2642,30 +2306,14 @@ mod tests {
         assert!(!err.contains("Did you mean"), "{err}");
     }
 
-    /// A missing output directory blocks a save only when the save changes it.
     #[test]
-    fn an_unchanged_missing_output_directory_does_not_block_saving() {
-        let mut config = config::AppConfig::default();
-        config.output.same_directory = false;
-        config.output.output_directory = Some(
-            std::env::temp_dir()
-                .join(format!("av1c_missing_output_{}", std::process::id()))
-                .to_string_lossy()
-                .into_owned(),
-        );
-        let previous = config.clone();
-        assert!(validate_and_save_config(&mut config.clone(), &previous).is_ok());
-        assert!(validate_and_save_config(&mut config, &config::AppConfig::default()).is_err());
-    }
-
-    #[test]
-    fn enabling_the_daemon_refuses_an_unreadable_config_and_leaves_it_alone() {
+    fn starting_the_daemon_refuses_an_unreadable_config_and_leaves_it_alone() {
         let path = config::AppConfig::config_path();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let corrupt = b"[daemon\nenabled = tru\n";
         std::fs::write(&path, corrupt).unwrap();
 
-        let error = enable_daemon_on_disk().unwrap_err();
+        let error = config::AppConfig::load_for_daemon().unwrap_err();
 
         assert!(
             error.starts_with(t(
@@ -2677,42 +2325,39 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), corrupt);
         assert!(!path.with_extension("toml.bak").exists());
 
-        // A readable file is enabled and saved.
         std::fs::remove_file(&path).unwrap();
-        let (saved, generated) = enable_daemon_on_disk().unwrap();
-        assert!(saved.daemon.enabled);
-        assert!(generated);
-        assert!(config::AppConfig::load_existing().daemon.enabled);
+        assert_eq!(
+            config::AppConfig::load_for_daemon().unwrap(),
+            (config::AppConfig::default(), None)
+        );
+        assert!(!path.exists());
     }
 
     #[test]
-    fn enabling_the_daemon_with_an_invalid_browse_root_saves_nothing() {
-        let on_disk = || std::fs::read(config::AppConfig::config_path()).ok();
-        let mut config = config::AppConfig::load();
-        config.daemon.enabled = false;
-        let previous = config.clone();
-        let before = on_disk();
-        assert!(before.is_some());
+    fn starting_the_daemon_with_an_invalid_browse_root_saves_nothing() {
+        let on_disk = || std::fs::read(config::AppConfig::config_path()).unwrap();
+        let mut config = config::AppConfig::default();
         let missing = std::env::temp_dir()
             .join(format!("av1c_no_such_root_{}", std::process::id()))
             .to_string_lossy()
             .into_owned();
         config.daemon.browse_root.clone_from(&missing);
 
-        let result = enable_daemon_config(&mut config, &previous);
+        config.save().unwrap();
+        let before = on_disk();
+        let result = config.resolved_browse_root();
 
         assert_eq!(
             result,
             Err(t(config.language, Msg::BrowseRootInvalid).to_string())
         );
         assert_eq!(on_disk(), before);
-        assert!(!config.daemon.enabled);
         assert_eq!(config.daemon.browse_root, missing);
     }
 
     #[test]
     fn config_editor_changes_unicode_at_character_boundaries() {
-        let mut app = App::new();
+        let mut app = app::tests::empty_app();
         app.config_edit_buffer = Some("åb".to_string());
         app.config_edit_cursor = 1;
 
@@ -2728,7 +2373,7 @@ mod tests {
     fn invalid_daemon_port_stays_in_the_editor() {
         use crate::ui::config_screen::{ConfigField, visible_config_items};
 
-        let mut app = App::new();
+        let mut app = app::tests::empty_app();
         let original = app.config.daemon.port;
         app.config_selected = visible_config_items(&app.config)
             .iter()
@@ -2750,7 +2395,7 @@ mod tests {
     fn output_container_cycles_through_supported_containers() {
         use crate::ui::config_screen::{ConfigField, visible_config_items};
 
-        let mut app = App::new();
+        let mut app = app::tests::empty_app();
         app.config.output.container = "mkv".to_string();
         let index = visible_config_items(&app.config)
             .iter()
@@ -2789,7 +2434,7 @@ mod tests {
 
     #[test]
     fn confirm_arrows_select_the_button_in_their_direction() {
-        let mut app = App::new();
+        let mut app = app::tests::empty_app();
         app.confirm_dialog = Some((ConfirmAction::ExitApp, false));
 
         handle_confirm_dialog_key(&mut app, KeyCode::Left);
@@ -2799,40 +2444,38 @@ mod tests {
     }
 
     #[test]
-    fn confirming_cancel_encoding_sets_the_cancel_flag() {
-        let mut app = App::new();
+    fn confirming_cancel_encoding_sends_a_cancel_request() {
+        let (mut app, sent, _) = app::tests::attached_app();
         app.encoding_active = true;
-        app.cancel_flag
-            .store(false, std::sync::atomic::Ordering::Release);
-        // Dialog was already taken (as handle_confirm_dialog_key does).
         execute_confirm_action(&mut app, ConfirmAction::CancelEncoding);
-        assert!(app.cancel_flag.load(std::sync::atomic::Ordering::Acquire));
+        assert_eq!(
+            sent.try_iter().collect::<Vec<_>>(),
+            vec![daemon::client::ClientRequest::Cancel]
+        );
     }
 
     #[test]
     fn confirming_cancel_encoding_is_a_noop_when_idle() {
-        let mut app = App::new();
-        app.encoding_active = false;
-        app.cancel_flag
-            .store(false, std::sync::atomic::Ordering::Release);
+        let (mut app, sent, _) = app::tests::attached_app();
         execute_confirm_action(&mut app, ConfirmAction::CancelEncoding);
-        assert!(!app.cancel_flag.load(std::sync::atomic::Ordering::Acquire));
+        assert!(sent.try_recv().is_err());
     }
 
     #[test]
     fn confirm_yes_cancels_encoding_after_dialog_take() {
-        let mut app = App::new();
+        let (mut app, sent, _) = app::tests::attached_app();
         app.encoding_active = true;
-        app.cancel_flag
-            .store(false, std::sync::atomic::Ordering::Release);
         app.confirm_dialog = Some((ConfirmAction::CancelEncoding, true));
         handle_confirm_dialog_key(&mut app, KeyCode::Char('y'));
         assert!(app.confirm_dialog.is_none());
-        assert!(app.cancel_flag.load(std::sync::atomic::Ordering::Acquire));
+        assert_eq!(
+            sent.try_iter().collect::<Vec<_>>(),
+            vec![daemon::client::ClientRequest::Cancel]
+        );
     }
 
     fn app_on_track_config_of_an_encoding_dv_job() -> App {
-        let mut app = App::new();
+        let mut app = app::tests::empty_app();
         app.saved_config.encoder = crate::config::Encoder::SvtAv1;
         let mut job = crate::queue::EncodingJob::new(PathBuf::from("dv.mkv"));
         job.metadata = Some(crate::analyzer::VideoMetadata {
@@ -2858,21 +2501,37 @@ mod tests {
         app
     }
 
-    /// The TUI refuses a settings save that would strand queued rips, the
-    /// same way the daemon does.
     #[test]
     fn saving_settings_is_refused_while_a_rip_needs_them() {
-        let mut app = App::new();
+        let (mut app, sent, events) = app::tests::attached_app();
         app.config.disc.staging_directory = Some("/scratch".to_string());
         app.saved_config = app.config.clone();
         let mut rip = crate::queue::EncodingJob::new(PathBuf::from("/scratch/rip-a1/DISC_t00.mkv"));
         rip.status = crate::queue::JobStatus::Ready;
         rip.temporary = true;
         app.queue.jobs.push(rip);
-        app.config.disc.staging_directory = Some("/elsewhere".to_string());
+        app.config.disc.staging_directory =
+            Some(std::env::temp_dir().to_string_lossy().into_owned());
 
         save_config(&mut app);
-
+        let daemon::client::ClientRequest::SettingsSet(body) = sent.try_recv().unwrap() else {
+            panic!("expected a settings request");
+        };
+        let mut state = daemon::state::DaemonState::new(app.saved_config.clone());
+        state.queue.push(app.queue.jobs.last().unwrap().clone());
+        let shared = std::sync::Arc::new(std::sync::Mutex::new(state));
+        let (status, response) = daemon::api::settings_post(&shared, &body, true);
+        assert_eq!(status, 409, "{response}");
+        events
+            .send(daemon::client::ClientEvent::Reply {
+                request: daemon::client::RequestKind::SettingsSet,
+                result: Err(ClientError::Http {
+                    status,
+                    error: response["error"].as_str().unwrap().to_string(),
+                }),
+            })
+            .unwrap();
+        app.process_client_events();
         assert_eq!(
             app.saved_config.disc.staging_directory,
             Some("/scratch".to_string())
@@ -2888,7 +2547,7 @@ mod tests {
     /// unsaved edits on the Settings screen do.
     #[test]
     fn the_remux_key_names_the_output_from_the_saved_settings() {
-        let mut app = App::new();
+        let mut app = app::tests::empty_app();
         app.saved_config.output.same_directory = false;
         app.saved_config.output.output_directory = Some("/saved".to_string());
         app.saved_config.output.container = "mkv".to_string();
@@ -2943,12 +2602,9 @@ mod tests {
 
     #[test]
     fn each_kind_of_running_work_has_its_own_cancel_key_on_the_queue() {
-        let mut app = App::new();
+        let (mut app, _, _) = app::tests::attached_app();
         app.current_screen = Screen::Queue;
-        let (_disc_tx, disc_rx) = std::sync::mpsc::channel();
-        app.disc_receiver = Some(disc_rx);
-        let (_analysis_tx, analysis_rx) = std::sync::mpsc::channel();
-        app.analysis_receiver = Some(analysis_rx);
+        app.session.disc_active = true;
         app.encoding_active = true;
 
         handle_queue_key(&mut app, KeyCode::Esc);
@@ -2970,18 +2626,17 @@ mod tests {
 
     #[test]
     fn cancelling_the_encode_leaves_a_running_rip_alone() {
-        let mut app = App::new();
-        let (_disc_tx, disc_rx) = std::sync::mpsc::channel();
-        app.disc_receiver = Some(disc_rx);
+        let (mut app, sent, _) = app::tests::attached_app();
+        app.session.disc_active = true;
         app.encoding_active = true;
 
         execute_confirm_action(&mut app, ConfirmAction::CancelEncoding);
 
-        assert!(app.cancel_flag.load(std::sync::atomic::Ordering::Acquire));
-        assert!(
-            !app.disc_cancel_flag
-                .load(std::sync::atomic::Ordering::Acquire)
+        assert_eq!(
+            sent.try_iter().collect::<Vec<_>>(),
+            vec![daemon::client::ClientRequest::Cancel]
         );
+        assert!(app.disc_operation_active());
     }
 
     #[test]
@@ -2990,7 +2645,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("av1c-browse-setting-{}", std::process::id()));
         let picked = root.join("picked");
         std::fs::create_dir_all(&picked).unwrap();
-        let mut app = App::new();
+        let (mut app, _, events) = app::tests::attached_app();
         app.current_screen = Screen::Configuration;
         app.config.output.same_directory = false;
         app.config.output.output_directory = Some(root.to_string_lossy().into_owned());
@@ -3009,6 +2664,13 @@ mod tests {
         assert_eq!(app.config_edit_buffer, None);
 
         handle_config_key(&mut app, KeyCode::Char('b'));
+        events
+            .send(daemon::client::ClientEvent::Reply {
+                request: daemon::client::RequestKind::Browse,
+                result: Ok(serde_json::json!({"path": root, "dirs": [{"name": "picked"}]})),
+            })
+            .unwrap();
+        app.process_client_events();
         app.explorer_index = app
             .dir_entries
             .iter()
@@ -3033,33 +2695,20 @@ mod tests {
         snapshot
     }
 
-    fn never_probed(_: SocketAddr) -> Result<daemon::client::RemoteSnapshot, ClientError> {
-        panic!("probed without a running daemon")
-    }
-
-    fn refusal(mode: TuiMode) -> String {
+    fn refusal(mode: Result<(SocketAddr, Box<daemon::client::RemoteSnapshot>), String>) -> String {
         match mode {
-            TuiMode::Refuse(message) => message,
-            TuiMode::Local => panic!("ran locally"),
-            TuiMode::Attach(addr, _) => panic!("attached to {addr}"),
+            Err(message) => message,
+            Ok((addr, _)) => panic!("attached to {addr}"),
         }
     }
 
     const LISTEN: &str = "0.0.0.0:7777";
 
     #[test]
-    fn no_daemon_runs_locally() {
-        assert!(matches!(
-            tui_mode(None, never_probed, i18n::Language::English, None),
-            TuiMode::Local
-        ));
-    }
-
-    #[test]
     fn a_matching_daemon_attaches() {
         let probed = std::cell::Cell::new(None);
-        let mode = tui_mode(
-            Some(LISTEN.parse().unwrap()),
+        let mode = first_snapshot(
+            LISTEN.parse().unwrap(),
             |addr| {
                 probed.set(Some(addr));
                 let mut snapshot = snapshot_with_version(env!("CARGO_PKG_VERSION"));
@@ -3067,11 +2716,10 @@ mod tests {
                 Ok(snapshot)
             },
             i18n::Language::English,
-            None,
         );
         let loopback: SocketAddr = "127.0.0.1:7777".parse().unwrap();
         assert_eq!(probed.get(), Some(loopback));
-        let TuiMode::Attach(addr, first) = mode else {
+        let Ok((addr, first)) = mode else {
             panic!("did not attach");
         };
         assert_eq!(addr, loopback);
@@ -3080,11 +2728,10 @@ mod tests {
 
     #[test]
     fn a_different_version_refuses_naming_both() {
-        let message = refusal(tui_mode(
-            Some(LISTEN.parse().unwrap()),
+        let message = refusal(first_snapshot(
+            LISTEN.parse().unwrap(),
             |_| Ok(snapshot_with_version("0.0.1-old")),
             i18n::Language::English,
-            None,
         ));
         assert_eq!(
             message,
@@ -3096,13 +2743,24 @@ mod tests {
     }
 
     #[test]
+    fn a_3_3_daemon_is_refused() {
+        let message = refusal(first_snapshot(
+            LISTEN.parse().unwrap(),
+            |_| Ok(snapshot_with_version("3.3.0")),
+            i18n::Language::English,
+        ));
+        assert!(message.contains("3.3.0"), "{message}");
+        assert!(message.contains("4.0.0"), "{message}");
+        assert!(message.contains("--restart"), "{message}");
+    }
+
+    #[test]
     fn every_language_names_both_versions_and_the_address() {
         for lang in i18n::Language::ALL {
-            let mismatch = refusal(tui_mode(
-                Some(LISTEN.parse().unwrap()),
+            let mismatch = refusal(first_snapshot(
+                LISTEN.parse().unwrap(),
                 |_| Ok(snapshot_with_version("0.0.1-old")),
                 lang,
-                None,
             ));
             assert!(mismatch.contains("0.0.1-old"), "{lang:?}: {mismatch}");
             assert!(
@@ -3111,11 +2769,10 @@ mod tests {
             );
             assert!(mismatch.contains("--restart"), "{lang:?}: {mismatch}");
             assert!(!mismatch.contains('{'), "{lang:?}: {mismatch}");
-            let unreachable = refusal(tui_mode(
-                Some(LISTEN.parse().unwrap()),
+            let unreachable = refusal(first_snapshot(
+                LISTEN.parse().unwrap(),
                 |_| Err(ClientError::Unreachable("refused".to_string())),
                 lang,
-                None,
             ));
             assert!(
                 unreachable.contains("127.0.0.1:7777"),
@@ -3127,8 +2784,8 @@ mod tests {
 
     #[test]
     fn a_daemon_without_snapshot_refuses() {
-        let message = refusal(tui_mode(
-            Some(LISTEN.parse().unwrap()),
+        let message = refusal(first_snapshot(
+            LISTEN.parse().unwrap(),
             |_| {
                 Err(ClientError::Http {
                     status: 404,
@@ -3136,7 +2793,6 @@ mod tests {
                 })
             },
             i18n::Language::English,
-            None,
         ));
         assert_eq!(
             message,
@@ -3149,11 +2805,10 @@ mod tests {
 
     #[test]
     fn an_unparseable_snapshot_refuses_as_a_version_mismatch() {
-        let message = refusal(tui_mode(
-            Some(LISTEN.parse().unwrap()),
+        let message = refusal(first_snapshot(
+            LISTEN.parse().unwrap(),
             |_| Err(ClientError::BadResponse("missing field `tag`".to_string())),
             i18n::Language::English,
-            None,
         ));
         assert!(
             message.starts_with("The running daemon is version ?,"),
@@ -3163,13 +2818,12 @@ mod tests {
 
     #[test]
     fn an_unanswering_daemon_refuses_instead_of_running_locally() {
-        let mode = tui_mode(
-            Some(LISTEN.parse().unwrap()),
+        let mode = first_snapshot(
+            LISTEN.parse().unwrap(),
             |_| Err(ClientError::Unreachable("connection refused".to_string())),
             i18n::Language::English,
-            None,
         );
-        assert!(matches!(&mode, TuiMode::Refuse(_)));
+        assert!(mode.is_err());
         assert_eq!(
             refusal(mode),
             "The daemon is running but not answering on 127.0.0.1:7777."
@@ -3184,29 +2838,14 @@ mod tests {
                 error: "unauthorized".to_string(),
             })
         };
-        let message = refusal(tui_mode(
-            Some(LISTEN.parse().unwrap()),
+        let message = refusal(first_snapshot(
+            LISTEN.parse().unwrap(),
             |_| rejected(),
             i18n::Language::English,
-            None,
         ));
         assert_eq!(
             message,
             "The daemon rejected this TUI's access token. Check `daemon.auth_token` in config.toml."
-        );
-
-        let message = refusal(tui_mode(
-            Some(LISTEN.parse().unwrap()),
-            |_| rejected(),
-            i18n::Language::English,
-            Some("expected `=` at line 3"),
-        ));
-        assert_eq!(
-            message,
-            format!(
-                "The daemon rejected this TUI's access token. Check `daemon.auth_token` in config.toml.\n{} (expected `=` at line 3)",
-                t(i18n::Language::English, Msg::ConfigLoadFailed)
-            )
         );
     }
 }

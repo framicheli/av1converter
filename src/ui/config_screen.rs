@@ -52,7 +52,6 @@ pub enum ConfigField {
     VideoDiscRipsOnly,
     VideoDeleteProcessedSource,
     VideoDeleteHdr10PlusSource,
-    DaemonEnabled,
     DaemonAutostart,
     DaemonBindAddress,
     DaemonPort,
@@ -357,7 +356,7 @@ pub const CONFIG_ITEMS: &[ConfigItem] = &[
         field: ConfigField::SameDirectory,
     },
     ConfigItem {
-        label: Msg::WebCfgOutputDirectory,
+        label: Msg::CfgOutputDirectory,
         kind: ConfigItemKind::Text,
         field: ConfigField::OutputDirectory,
     },
@@ -372,7 +371,7 @@ pub const CONFIG_ITEMS: &[ConfigItem] = &[
         field: ConfigField::SubtitleLanguages,
     },
     ConfigItem {
-        label: Msg::WebCfgSelectAllFallback,
+        label: Msg::CfgSelectAllFallback,
         kind: ConfigItemKind::Toggle,
         field: ConfigField::SelectAllFallback,
     },
@@ -422,19 +421,14 @@ pub const CONFIG_ITEMS: &[ConfigItem] = &[
         field: ConfigField::VideoDeleteHdr10PlusSource,
     },
     ConfigItem {
-        label: Msg::CfgDaemonEnabled,
-        kind: ConfigItemKind::Toggle,
-        field: ConfigField::DaemonEnabled,
+        label: Msg::CfgDaemonBindAddress,
+        kind: ConfigItemKind::Text,
+        field: ConfigField::DaemonBindAddress,
     },
     ConfigItem {
         label: Msg::CfgDaemonAutostart,
         kind: ConfigItemKind::Toggle,
         field: ConfigField::DaemonAutostart,
-    },
-    ConfigItem {
-        label: Msg::CfgDaemonBindAddress,
-        kind: ConfigItemKind::Text,
-        field: ConfigField::DaemonBindAddress,
     },
     ConfigItem {
         label: Msg::CfgDaemonPort,
@@ -506,7 +500,6 @@ fn config_field_path(field: ConfigField) -> Option<String> {
         ConfigField::VideoDiscRipsOnly => "video.disc_rips_only",
         ConfigField::VideoDeleteProcessedSource => "video.delete_processed_source",
         ConfigField::VideoDeleteHdr10PlusSource => "video.delete_hdr10plus_source",
-        ConfigField::DaemonEnabled => "daemon.enabled",
         ConfigField::DaemonBindAddress => "daemon.bind_address",
         ConfigField::DaemonPort => "daemon.port",
         ConfigField::DaemonBrowseRoot => "daemon.browse_root",
@@ -623,7 +616,7 @@ fn crf_mode_name(lang: crate::i18n::Language, mode: CrfMode) -> &'static str {
 fn audio_mode_name(lang: crate::i18n::Language, mode: AudioMode) -> String {
     match mode {
         AudioMode::Copy => t(lang, Msg::CopyTracks).to_string(),
-        AudioMode::Opus => t(lang, Msg::WebCfgAudioModeOpus).to_string(),
+        AudioMode::Opus => t(lang, Msg::CfgAudioModeOpus).to_string(),
     }
 }
 
@@ -684,7 +677,6 @@ pub fn get_config_value(config: &AppConfig, index: usize) -> String {
         ConfigField::VideoDeleteHdr10PlusSource => {
             bool_display(config.language, config.video.delete_hdr10plus_source)
         }
-        ConfigField::DaemonEnabled => bool_display(config.language, config.daemon.enabled),
         ConfigField::DaemonAutostart => {
             bool_display(config.language, crate::daemon::service::installed())
         }
@@ -757,6 +749,120 @@ fn bool_display(lang: crate::i18n::Language, v: bool) -> String {
 
 // ── Rendering ────────────────────────────────────────────────────────────────
 
+/// Localized label for a dependency report key.
+fn dep_label(key: &str) -> Msg {
+    match key {
+        "ffmpeg" => Msg::DepFfmpeg,
+        "libsvtav1" => Msg::DepSvtAv1,
+        "libvmaf" => Msg::DepVmaf,
+        "libopus" => Msg::DepOpus,
+        "libplacebo" => Msg::DepLibplacebo,
+        _ => Msg::DepMakemkv,
+    }
+}
+
+/// Render the read-only Dependencies screen: one row per prerequisite with
+/// its status and the install command for this machine.
+pub fn render_deps_screen(f: &mut Frame, app: &App) {
+    let lang = app.config.language;
+
+    let help_text = Line::from(vec![
+        Span::styled("y", Style::default().fg(Color::Yellow)),
+        Span::raw(format!("\u{a0}{}  ", t(lang, Msg::DepCopyCommand))),
+        Span::styled("Esc", Style::default().fg(Color::Yellow)),
+        Span::raw(format!("\u{a0}{}", t(lang, Msg::Back))),
+    ]);
+
+    let notice = app.message.as_ref().map(|msg| {
+        Line::from(Span::styled(
+            msg.clone(),
+            Style::default()
+                .fg(message_color(app.message_kind))
+                .add_modifier(Modifier::BOLD),
+        ))
+    });
+
+    let footer_width = f.area().width.saturating_sub(2);
+    let notice_rows = notice.as_ref().map_or(0, |line| {
+        wrapped_rows(&line.to_string(), footer_width).min(4)
+    });
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(3),
+            Constraint::Min(5),
+            Constraint::Length(notice_rows),
+            Constraint::Length(wrapped_rows(&help_text.to_string(), footer_width)),
+        ])
+        .margin(1)
+        .split(f.area());
+
+    let title = Paragraph::new(t(lang, Msg::DepsTitle))
+        .style(
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        )
+        .alignment(Alignment::Center)
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(Color::DarkGray)),
+        );
+    f.render_widget(title, chunks[0]);
+
+    let items: Vec<ListItem> = app
+        .deps_report
+        .iter()
+        .enumerate()
+        .map(|(i, dep)| {
+            let prefix = if i == app.deps_selected { "> " } else { "  " };
+            let (mark, mark_color, status, status_color) = if dep.installed {
+                ("✓", Color::Green, Msg::DepInstalled, Color::Green)
+            } else {
+                ("✗", Color::Red, Msg::DepMissing, Color::Red)
+            };
+            let first = Line::from(vec![
+                Span::styled(format!("{prefix}{mark} "), Style::default().fg(mark_color)),
+                Span::raw(format!("{:<34}", t(lang, dep_label(dep.key)))),
+                Span::styled(t(lang, status), Style::default().fg(status_color)),
+            ]);
+            let mut lines = vec![first];
+            if !dep.installed {
+                let hint = match dep.command {
+                    Some(cmd) => {
+                        Span::styled(format!("   → {cmd}"), Style::default().fg(Color::DarkGray))
+                    }
+                    None => Span::styled(
+                        format!("   → {}", t(lang, Msg::DepNoCommand)),
+                        Style::default().fg(Color::Yellow),
+                    ),
+                };
+                lines.push(Line::from(hint));
+            }
+            ListItem::new(lines)
+        })
+        .collect();
+
+    let mut list_state = ListState::default();
+    list_state.select(Some(app.deps_selected));
+    let list = List::new(items).block(
+        Block::default()
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(Color::DarkGray))
+            .title(format!(" {} ", t(lang, Msg::DepsTitle))),
+    );
+    f.render_stateful_widget(list, chunks[1], &mut list_state);
+
+    if let Some(notice) = notice {
+        f.render_widget(Paragraph::new(notice).wrap(Wrap { trim: true }), chunks[2]);
+    }
+    f.render_widget(
+        Paragraph::new(help_text).wrap(Wrap { trim: true }),
+        chunks[3],
+    );
+}
+
 #[allow(clippy::too_many_lines)]
 pub fn render_config_screen(f: &mut Frame, app: &App) {
     let lang = app.config.language;
@@ -794,9 +900,11 @@ pub fn render_config_screen(f: &mut Frame, app: &App) {
             )
         }) {
             spans.push(Span::styled("b", Style::default().fg(Color::Yellow)));
-            spans.push(Span::raw(format!("\u{a0}{}  ", t(lang, Msg::WebBrowse))));
+            spans.push(Span::raw(format!("\u{a0}{}  ", t(lang, Msg::Browse))));
         }
         spans.extend([
+            Span::styled("d", Style::default().fg(Color::Yellow)),
+            Span::raw(format!("\u{a0}{}  ", t(lang, Msg::DepsTitle))),
             Span::styled("s", Style::default().fg(Color::Yellow)),
             Span::raw(format!("\u{a0}{}  ", t(lang, Msg::Save))),
             Span::styled("Esc", Style::default().fg(Color::Yellow)),
@@ -913,18 +1021,17 @@ fn selected_config_hint(app: &App) -> Option<Msg> {
         return Some(Msg::HostSettingsReadOnly);
     }
     match field {
-        Some(ConfigField::DeleteSource) => Some(Msg::WebDeleteSourceWarning),
+        Some(ConfigField::DeleteSource) => Some(Msg::DeleteSourceWarning),
         Some(ConfigField::VideoDeleteProcessedSource) => Some(Msg::DeleteProcessedSourceWarning),
         Some(ConfigField::VideoDeleteHdr10PlusSource) => Some(Msg::DeleteHdr10PlusSourceWarning),
         Some(ConfigField::VideoInverseTelecine) => Some(Msg::InverseTelecineHint),
         Some(ConfigField::CrfMode) => Some(Msg::CrfModeHint),
         Some(ConfigField::DaemonAutostart) => Some(Msg::CfgDaemonAutostartHint),
         Some(
-            ConfigField::DaemonEnabled
-            | ConfigField::DaemonBindAddress
+            ConfigField::DaemonBindAddress
             | ConfigField::DaemonPort
             | ConfigField::DaemonAllowInsecureLan,
-        ) => Some(Msg::WebRestartRequired),
+        ) => Some(Msg::RestartRequired),
         _ => None,
     }
 }
@@ -1072,14 +1179,14 @@ fn edit_display(field: ConfigField, value: &str, cursor: usize, max_width: usize
 
 fn config_group(field: ConfigField) -> Option<Msg> {
     match field {
-        ConfigField::Language => Some(Msg::WebGroupGeneral),
-        ConfigField::SvtPreset => Some(Msg::WebGroupPerformance),
-        ConfigField::QualityPreset => Some(Msg::WebGroupQuality),
-        ConfigField::Preset(PresetTier::Sd, PresetMetric::Crf) => Some(Msg::WebGroupRateFactors),
-        ConfigField::OutputSuffix => Some(Msg::WebGroupOutput),
+        ConfigField::Language => Some(Msg::GroupGeneral),
+        ConfigField::SvtPreset => Some(Msg::GroupPerformance),
+        ConfigField::QualityPreset => Some(Msg::GroupQuality),
+        ConfigField::Preset(PresetTier::Sd, PresetMetric::Crf) => Some(Msg::GroupRateFactors),
+        ConfigField::OutputSuffix => Some(Msg::GroupOutput),
         ConfigField::AudioLanguages => Some(Msg::CfgGroupTracks),
-        ConfigField::AudioDefaultMode => Some(Msg::WebGroupAudio),
-        ConfigField::DaemonEnabled => Some(Msg::WebGroupDaemon),
+        ConfigField::AudioDefaultMode => Some(Msg::GroupAudio),
+        ConfigField::DaemonBindAddress => Some(Msg::GroupDaemon),
         ConfigField::DiscMakemkvconPath => Some(Msg::CfgGroupDisc),
         _ => None,
     }
@@ -1169,7 +1276,7 @@ mod tests {
     /// is hidden with VMAF off.
     #[test]
     fn the_crf_mode_row_follows_vmaf_and_names_its_mode() {
-        let mut app = App::new();
+        let mut app = crate::app::tests::empty_app();
         app.config = AppConfig::default();
         let index = visible_config_items(&app.config)
             .iter()
@@ -1239,14 +1346,11 @@ mod tests {
 
     #[test]
     fn configuration_rows_have_section_boundaries() {
-        assert_eq!(
-            config_group(ConfigField::Language),
-            Some(Msg::WebGroupGeneral)
-        );
+        assert_eq!(config_group(ConfigField::Language), Some(Msg::GroupGeneral));
         assert_eq!(config_group(ConfigField::NvencPreset), None);
         assert_eq!(
-            config_group(ConfigField::DaemonEnabled),
-            Some(Msg::WebGroupDaemon)
+            config_group(ConfigField::DaemonBindAddress),
+            Some(Msg::GroupDaemon)
         );
         assert_eq!(
             config_group(ConfigField::AudioLanguages),
@@ -1254,7 +1358,7 @@ mod tests {
         );
         assert_eq!(
             config_group(ConfigField::AudioDefaultMode),
-            Some(Msg::WebGroupAudio)
+            Some(Msg::GroupAudio)
         );
         assert_eq!(
             config_group(ConfigField::DiscMakemkvconPath),
