@@ -16,6 +16,7 @@
 ### Fixed
 
 - The Nix package and development shell now use Rust 1.100 from the pinned `nixpkgs` instead of its older default compiler.
+- `x` and `Delete` remove finished and cancelled jobs from the queue while another file is encoding.
 - Selecting a folder with no videos no longer leaves the file explorer waiting for results.
 - Concurrent launches now wait for one daemon to initialize. `--status` reports when it is still starting. A busy port, invalid configuration or unavailable `browse_root` no longer triggers queue recovery or staging cleanup.
 - On Windows, `--stop` and `--restart` check that the stop event still belongs to the selected daemon before signalling it.

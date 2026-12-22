@@ -1669,7 +1669,7 @@ impl App {
     }
 
     /// Whether the job at `index` can leave the queue: waiting or finished,
-    /// with no analysis or disc run in flight, and after the job being encoded.
+    /// with no analysis or disc run in flight, and not the job being encoded.
     pub fn can_remove_job(&self, index: usize) -> bool {
         let Some(job) = self.queue.jobs.get(index) else {
             return false;
@@ -1679,7 +1679,7 @@ impl App {
         waiting_or_done
             && !self.analysis_active()
             && !self.disc_operation_active()
-            && (!self.encoding_active || index > self.queue.current_job_index)
+            && (!self.encoding_active || index != self.queue.current_job_index)
     }
 
     /// Remove the job at `index`, deleting a ripped title's staging files.
@@ -2260,6 +2260,35 @@ pub(crate) mod tests {
 
         assert_eq!(app.queue_cursor, 0);
         assert_eq!(sent_requests(&sent), vec![ClientRequest::Remove(9)]);
+    }
+
+    #[test]
+    fn finished_and_cancelled_jobs_above_the_encode_can_be_removed() {
+        let mut app = empty_app();
+        app.queue.jobs = [
+            JobStatus::Done,
+            JobStatus::Skipped {
+                reason: "cancelled".into(),
+            },
+            JobStatus::Encoding { progress: 10.0 },
+            JobStatus::Ready,
+        ]
+        .into_iter()
+        .map(|status| {
+            let mut job = EncodingJob::new(PathBuf::from("a.mkv"));
+            job.status = status;
+            job
+        })
+        .collect();
+        app.encoding_active = true;
+        app.queue.current_job_index = 2;
+
+        let removable: Vec<bool> = (0..4).map(|index| app.can_remove_job(index)).collect();
+        assert_eq!(removable, [true, true, false, true]);
+
+        // The daemon still holds a job that has just finished.
+        app.queue.jobs[2].status = JobStatus::Done;
+        assert!(!app.can_remove_job(2));
     }
 
     #[test]

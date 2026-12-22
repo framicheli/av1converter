@@ -154,7 +154,7 @@ A kept source says why: in the queue and Finish screens, and in the log.
 | `K` | Queue | Move the highlighted waiting job up |
 | `a` | Queue | Add files, folders or a disc (opens Home; `Esc` on Home returns to the queue) |
 | `t` | Queue | Edit tracks for the highlighted job if it is awaiting confirmation or ready to encode |
-| `x` / `Delete` | Queue | Remove the highlighted waiting or finished job (a ripped title asks first) |
+| `x` / `Delete` | Queue | Remove the highlighted waiting, finished or cancelled job, also while another file is encoding (a ripped title asks first) |
 | `C` | Queue | Clear finished jobs while nothing runs |
 | `A` / `E` | Queue | Cancel the analysis / the encode while other work also runs (asks first) |
 | `Tab` / `Shift+Tab` | Track config | Cycle focus forward / backward: audio → subtitles → Continue |
