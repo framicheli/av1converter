@@ -12,12 +12,16 @@ cargo install av1converter
 
 ## Nix
 
-The flake builds the binary only; `ffmpeg` and `ffprobe` still have to be on your `PATH`.
+The flake builds the binary only; `ffmpeg` and `ffprobe` still have to be on your `PATH`. The package and development shell use the default Rust compiler in the pinned `nixpkgs` if it meets the minimum in `Cargo.toml`. Otherwise they use the matching versioned compiler from the same pin.
 
 ```bash
 nix run github:framicheli/av1converter             # run without installing
 nix profile install github:framicheli/av1converter # install into your Nix profile
 ```
+
+For maintainers: pull requests to `main` build the pinned package without updating `flake.lock`. To refresh `nixpkgs`, choose **Actions → Nix → Run workflow** on `main`. If the pin changes, the workflow builds the package and checks its version before opening or updating a single pull request for `flake.lock`. Review and merge it manually. There are no scheduled updates.
+
+The repository must allow GitHub Actions to create pull requests under **Settings → Actions → General → Workflow permissions**. Only the job that proposes the update gets write access.
 
 ## Homebrew
 

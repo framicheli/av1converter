@@ -21,7 +21,7 @@ Check for wrong tags, missing credentials, repeat publication, unsupported Rust 
 
 ### Task 1: Release a fixed AUR recipe
 
-**Files:** `packaging/aur/PKGBUILD`, `.github/workflows/release.yml`, `docs/installation.md`.
+**Files:** `packaging/aur/PKGBUILD.in`, `.github/workflows/release.yml`, `docs/installation.md`.
 
 - [x] Reproduce the stale `pkgver=3.0.0` against `Cargo.toml`. Replace the stale pin with a template and render from the release's `vX.Y.Z` tag, checking it against the tagged manifest. Set `pkgrel=1` for new versions.
 - [ ] Run `makepkg --printsrcinfo` unprivileged on Arch, assert both versions and the exact source tag. Reject malformed or mismatched tags. Test a second sample version without editing the template.
@@ -34,7 +34,9 @@ Local verification: Arch's `makepkg` generated metadata on macOS for 4.0.0 and 5
 
 **Files:** `flake.nix`, `flake.lock`, `.github/workflows/nix.yml`, `docs/installation.md`.
 
-- [ ] Verify the old pin falls below `package.rust-version`. Refresh only `nixpkgs`. Select the default Rust package set if compatible, otherwise the matching versioned package set, for both the package and development shell.
+- [x] Verify the old pin falls below `package.rust-version`. Refresh only `nixpkgs`. Select the default Rust package set if compatible, otherwise the matching versioned package set, for both the package and development shell.
 - [ ] Build with `nix build --no-write-lock-file` on pull requests. Compare the built binary's `--version` with `Cargo.toml`. Verify an unavailable compiler produces an actionable error.
-- [ ] Allow `nix flake update nixpkgs` only on manual dispatch (`workflow_dispatch`) from `main`. Verify that pull requests run the build check without updating the lock and that the workflow has no timer. Skip unchanged locks. Build the candidate before opening or updating one review PR containing only `flake.lock`. Give write permissions only to the PR job.
-- [ ] Document required GitHub permissions, validate workflows and diffs, and commit locally. Report any unavailable checks explicitly.
+- [x] Allow `nix flake update nixpkgs` only on manual dispatch (`workflow_dispatch`) from `main`. Verify that pull requests run the build check without updating the lock and that the workflow has no timer. Skip unchanged locks. Build the candidate before opening or updating one review PR containing only `flake.lock`. Give write permissions only to the PR job.
+- [x] Document required GitHub permissions, validate workflows and diffs, and commit locally. Report any unavailable checks explicitly.
+
+Local verification: checked the pinned source hash and evaluated the package and shell with Rust 1.100.0 on `x86_64-linux` and `aarch64-darwin`. Tested a compatible default and an unavailable minimum. The Linux build was a dry run. The full build, packaged binary check and pull request creation remain unverified.
