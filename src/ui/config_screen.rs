@@ -596,7 +596,10 @@ fn picture_item_visible(config: &AppConfig, field: ConfigField) -> bool {
 }
 
 /// Localized display name for a quality preset.
-fn quality_preset_name(lang: crate::i18n::Language, preset: QualityPreset) -> &'static str {
+pub(super) fn quality_preset_name(
+    lang: crate::i18n::Language,
+    preset: QualityPreset,
+) -> &'static str {
     t(
         lang,
         match preset {

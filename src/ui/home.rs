@@ -1,208 +1,237 @@
-use super::common::{create_menu_item, wrapped_rows};
+use super::{common::create_menu_item, dashboard};
 use crate::app::App;
 use crate::i18n::{Msg, t};
+use crate::queue::JobStatus;
 use ratatui::{
     Frame,
-    layout::{Alignment, Constraint, Direction, Layout, Rect},
-    style::{Modifier, Style},
+    layout::{Constraint, Layout, Margin, Rect},
+    style::Style,
     text::{Line, Span},
-    widgets::{List, ListItem, ListState, Paragraph, Wrap},
+    widgets::{Gauge, List, ListState, Padding, Paragraph},
 };
 
-/// Entries in the home menu.
+/// Entries in the home menu, in keyboard navigation order.
 pub const MENU_ITEMS: usize = 6;
 
-#[allow(clippy::too_many_lines)]
 pub fn render_home(f: &mut Frame, app: &App) {
-    let palette = app.palette;
-    // Notice text width: the frame minus the 2-cell margins and the borders.
-    let notice_rows = app.message.as_deref().map_or(0, |msg| {
-        wrapped_rows(msg, f.area().width.saturating_sub(6)).min(4) + 2
-    });
-    // Title, status, VMAF and help rows are three tall when the menu still
-    // fits below the notice, one tall otherwise.
-    let line_rows = if f.area().height.saturating_sub(4) >= notice_rows + MENU_ROWS + 12 {
-        3
-    } else {
-        1
-    };
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(line_rows),
-            Constraint::Length(notice_rows),
-            Constraint::Min(5),
-            Constraint::Length(line_rows),
-            Constraint::Length(line_rows),
-            Constraint::Length(line_rows),
-        ])
-        .margin(2)
-        .split(f.area());
-
     let lang = app.config.language;
-
-    // Title
-    let title = Paragraph::new(t(lang, Msg::AppTitle))
-        .style(palette.heading())
-        .alignment(Alignment::Center);
-    f.render_widget(title, chunks[0]);
-
-    // Notice area, shown only while a message is set
-    if let Some(ref msg) = app.message {
-        let message = Paragraph::new(msg.as_str())
-            .style(Style::default().fg(palette.message(app.message_kind)))
-            .alignment(Alignment::Center)
-            .wrap(Wrap { trim: true })
-            .block(
-                palette
-                    .block(false)
-                    .border_style(Style::default().fg(palette.message(app.message_kind)))
-                    .title(format!(" {} ", t(lang, Msg::Notice))),
-            );
-        f.render_widget(message, chunks[1]);
-    }
-
-    // Menu
-    let labels: [&str; MENU_ITEMS] = [
-        t(lang, Msg::HomeOpenFile),
-        t(lang, Msg::HomeOpenFolder),
-        t(lang, Msg::HomeOpenFolderRecursive),
-        t(lang, Msg::HomeRipDisc),
-        t(lang, Msg::Configuration),
-        t(lang, Msg::Quit),
-    ];
-    // Widest label plus the "> " prefix and both borders.
+    let labels = [
+        Msg::HomeOpenFile,
+        Msg::HomeOpenFolder,
+        Msg::HomeOpenFolderRecursive,
+        Msg::HomeRipDisc,
+        Msg::Configuration,
+        Msg::Quit,
+    ]
+    .map(|key| t(lang, key));
     let menu_width = labels
         .iter()
-        .map(|label| Line::raw(*label).width() + 4)
+        .map(|label| Span::raw(*label).width())
         .max()
-        .map_or(0, |width| u16::try_from(width).unwrap_or(u16::MAX));
-    let menu_area = centered_menu_area(chunks[2], menu_width);
-    let menu_items: Vec<ListItem> = labels
-        .iter()
-        .enumerate()
-        .map(|(index, label)| create_menu_item(palette, label, index, app.home_index))
-        .collect();
-
-    let menu = List::new(menu_items)
-        .block(
-            palette
-                .block(true)
-                .title(format!(" {} ", t(lang, Msg::MenuTitle))),
-        )
-        .highlight_style(Style::default().add_modifier(Modifier::BOLD));
-
-    let mut menu_state = ListState::default().with_selected(Some(app.home_index));
-    f.render_stateful_widget(menu, menu_area, &mut menu_state);
-
-    // Encoder & dependency status
-    let status_info = render_status_info(app);
-    let status_widget = Paragraph::new(status_info).alignment(Alignment::Center);
-    f.render_widget(status_widget, chunks[3]);
-
-    // VMAF Info line
-    let vmaf_info = render_vmaf_info(app);
-    let vmaf_widget = Paragraph::new(vmaf_info).alignment(Alignment::Center);
-    f.render_widget(vmaf_widget, chunks[4]);
-
-    // Help
-    let help_text = Line::from(vec![
-        Span::styled("↑↓", palette.key_hint()),
-        Span::raw(format!("\u{a0}{}  ", t(lang, Msg::Navigate))),
-        Span::styled("Enter", palette.key_hint()),
-        Span::raw(format!("\u{a0}{}  ", t(lang, Msg::Select))),
-    ]);
-    let mut help_text = help_text;
+        .unwrap_or(0)
+        + 8;
+    let menu_width = u16::try_from(menu_width).unwrap_or(u16::MAX).max(32);
+    let area = f
+        .area()
+        .inner(Margin::new(1, 0))
+        .centered_horizontally(Constraint::Max(108));
+    let wide = area.width >= menu_width + 44;
+    let mut keys = vec![("↑↓", Msg::Navigate)];
+    if !app.daemon_blocked() {
+        keys.push(("Enter", Msg::Select));
+    }
     if app.can_return_to_queue() {
-        help_text.push_span(Span::styled("Esc", palette.key_hint()));
-        help_text.push_span(Span::raw(format!("\u{a0}{}  ", t(lang, Msg::BackToQueue))));
+        keys.push(("Esc", Msg::BackToQueue));
     }
-    help_text.push_span(Span::styled("q", palette.key_hint()));
-    help_text.push_span(Span::raw(format!("\u{a0}{}", t(lang, Msg::Quit))));
-
-    let help = Paragraph::new(help_text)
-        .alignment(Alignment::Center)
-        .wrap(Wrap { trim: true });
-    f.render_widget(help, chunks[5]);
-}
-
-fn render_status_info(app: &App) -> Line<'static> {
-    let palette = app.palette;
-    let lang = app.config.language;
-    if !app.encoder_deps {
-        return Line::from(vec![
-            Span::styled("⚠ ", Style::new().fg(palette.warning)),
-            Span::styled(
-                format!("{}: {}", t(lang, Msg::EncoderLabel), app.config.encoder),
-                Style::default().fg(palette.warning),
-            ),
-        ]);
-    }
-    let encoder_span = Span::styled(
-        format!("{}: {}", t(lang, Msg::EncoderLabel), app.config.encoder),
-        Style::default().fg(palette.accent),
-    );
-
-    Line::from(vec![encoder_span])
-}
-
-fn render_vmaf_info(app: &App) -> Line<'static> {
-    let palette = app.palette;
-    let lang = app.config.language;
-    if !app.config.quality.vmaf_enabled {
-        return Line::from(vec![Span::styled(
-            t(lang, Msg::VmafDisabled),
-            Style::default().fg(palette.muted),
-        )]);
-    }
-
-    // Only libvmaf decides whether the configured verification can run
-    if app.deps && app.vmaf_deps {
-        Line::from(vec![
-            Span::styled("✓ ", Style::default().fg(palette.success)),
-            Span::raw(t(lang, Msg::VmafEnabledOpen)),
-            Span::styled(
-                format!("{:.0}", app.config.quality.vmaf_threshold),
-                Style::default()
-                    .fg(palette.success)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::raw(")"),
-        ])
+    keys.push(("q", Msg::Quit));
+    let help = dashboard::shortcuts(app, area.width, &keys);
+    let footer = u16::try_from(help.len()).unwrap_or_default();
+    let notices = dashboard::notice_rows(app, area.width);
+    let gap = u16::from(area.height >= 22 + notices);
+    let outer = area.centered_vertically(Constraint::Max(24 + notices));
+    let [header, notice, body, system, shortcuts] = Layout::vertical([
+        Constraint::Length(1 + gap),
+        Constraint::Length(notices),
+        Constraint::Min(6),
+        Constraint::Length(2 + gap),
+        Constraint::Length(footer),
+    ])
+    .areas(outer);
+    f.render_widget(dashboard::heading(app, Msg::AppTitle, header.width), header);
+    dashboard::notice(f, app, notice);
+    let (menu, summary) = if wide {
+        let [left, right] =
+            Layout::horizontal([Constraint::Length(menu_width), Constraint::Fill(1)])
+                .spacing(2)
+                .areas(body.centered_vertically(Constraint::Max(15)));
+        (left, right)
     } else {
-        Line::from(vec![
-            Span::styled("⚠ ", Style::new().fg(palette.warning)),
-            Span::styled(
-                t(lang, Msg::DepsNotAvailable),
-                Style::default().fg(palette.warning),
-            ),
-        ])
-    }
+        let [top, bottom] =
+            Layout::vertical([Constraint::Length(8), Constraint::Fill(1)]).areas(body);
+        (top, bottom)
+    };
+    render_menu(f, app, menu, labels);
+    render_summary(f, app, summary);
+    render_system(f, app, system);
+    f.render_widget(Paragraph::new(help), shortcuts);
 }
 
-/// Rows of the menu box: six entries and the borders.
-const MENU_ROWS: u16 = 8;
+fn render_menu(f: &mut Frame, app: &App, area: Rect, labels: [&str; MENU_ITEMS]) {
+    let p = app.palette;
+    let spaced = area.height >= 13;
+    let pad = area.height.saturating_sub(if spaced { 13 } else { 8 }) / 2;
+    let block = p
+        .block(true)
+        .padding(Padding::new(1, 1, pad, pad))
+        .title(format!(" {} ", t(app.config.language, Msg::MenuTitle)));
+    let mut items = Vec::new();
+    for (index, label) in labels.into_iter().enumerate() {
+        if spaced && index != 0 {
+            items.push(ratatui::widgets::ListItem::new(""));
+        }
+        items.push(create_menu_item(p, label, index, app.home_index));
+    }
+    let index = if spaced {
+        app.home_index * 2
+    } else {
+        app.home_index
+    };
+    let mut state = ListState::default().with_selected(Some(index));
+    f.render_stateful_widget(List::new(items).block(block), area, &mut state);
+}
 
-/// Half the width of `area`, widened to `min_width` where it fits.
-fn centered_menu_area(area: Rect, min_width: u16) -> Rect {
-    let vertical = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Percentage(20),
-            Constraint::Length(MENU_ROWS + 1),
-            Constraint::Percentage(20),
-        ])
-        .split(area);
+fn render_summary(f: &mut Frame, app: &App, area: Rect) {
+    if area.is_empty() {
+        return;
+    }
+    let lang = app.config.language;
+    let p = app.palette;
+    let jobs = &app.queue.jobs;
+    let mut inner = area;
+    if area.height >= 5 {
+        let pad = u16::from(area.height >= 10);
+        let block = p
+            .block(false)
+            .padding(Padding::new(1, 1, pad, pad))
+            .title(format!(" {} ", t(lang, Msg::ConversionQueue)));
+        inner = block.inner(area);
+        f.render_widget(block, area);
+    }
+    let mut lines = dashboard::activity(app, inner.width);
+    if jobs.is_empty() && lines.is_empty() {
+        let mut idle = vec![Line::styled(
+            t(lang, Msg::QueueEmpty),
+            Style::new().fg(p.muted),
+        )];
+        if inner.height >= 6 {
+            let quality =
+                super::config_screen::quality_preset_name(lang, app.config.quality_preset);
+            let container = app.config.output.container.to_uppercase();
+            idle.push(Line::default());
+            for (key, value) in [
+                (Msg::CfgQualityPreset, quality),
+                (Msg::CfgOutputContainer, &container),
+            ] {
+                idle.push(Line::from(vec![
+                    Span::raw(format!("{}  ", t(lang, key))),
+                    Span::styled(value.to_owned(), p.heading()),
+                ]));
+            }
+        }
+        let height = u16::try_from(idle.len()).unwrap_or_default();
+        f.render_widget(
+            Paragraph::new(idle).centered(),
+            inner.centered_vertically(Constraint::Length(height)),
+        );
+        return;
+    }
+    if lines.len() < usize::from(inner.height) {
+        let done = jobs
+            .iter()
+            .filter(|j| matches!(j.status, JobStatus::Done | JobStatus::DoneWithVmaf { .. }))
+            .count();
+        let summary = format!(
+            "{}  {}   ·   {}  {done}",
+            t(lang, Msg::Files),
+            jobs.len(),
+            t(lang, Msg::StatusDone)
+        );
+        lines.insert(0, Line::styled(summary, p.heading()));
+    }
+    if inner.height >= 6
+        && let Some(percent) = dashboard::encoding_progress(app)
+    {
+        let [top, gauge] =
+            Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(inner);
+        f.render_widget(
+            Gauge::default()
+                .gauge_style(p.progress())
+                .ratio(percent / 100.0)
+                .label(format!("{}  {percent:.0}%", t(lang, Msg::Session))),
+            gauge,
+        );
+        inner = top;
+    }
+    if inner.height >= 7 {
+        lines.push(Line::default());
+    }
+    for job in jobs.iter().filter(|j| {
+        !matches!(
+            j.status,
+            JobStatus::Encoding { .. }
+                | JobStatus::Ripping { .. }
+                | JobStatus::Searching { .. }
+                | JobStatus::Verifying
+        )
+    }) {
+        if lines.len() >= usize::from(inner.height) {
+            break;
+        }
+        lines.push(dashboard::job_line(app, job, inner.width));
+    }
+    f.render_widget(Paragraph::new(lines), inner);
+}
 
-    let width = (area.width / 2).max(min_width).min(area.width);
-    Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Fill(1),
-            Constraint::Length(width),
-            Constraint::Fill(1),
-        ])
-        .split(vertical[1])[1]
+fn render_system(f: &mut Frame, app: &App, area: Rect) {
+    let p = app.palette;
+    let lang = app.config.language;
+    let encoder = format!(
+        "{}{}: {}",
+        if app.encoder_deps { "" } else { "⚠ " },
+        t(lang, Msg::EncoderLabel),
+        app.config.encoder
+    );
+    let (validation, color) = if !app.config.quality.vmaf_enabled {
+        (t(lang, Msg::VmafDisabled).to_owned(), p.muted)
+    } else if app.deps && app.vmaf_deps {
+        let threshold = app.config.quality.vmaf_threshold;
+        let full = format!("✓ {}{threshold})", t(lang, Msg::VmafEnabledOpen));
+        let label = if Span::raw(&full).width() + Span::raw(&encoder).width() + 5
+            <= usize::from(area.width)
+        {
+            full
+        } else {
+            format!("✓ VMAF · {}: {threshold}", t(lang, Msg::ThresholdLabel))
+        };
+        (label, p.success)
+    } else {
+        (format!("⚠ {}", t(lang, Msg::DepsNotAvailable)), p.warning)
+    };
+    let encoder = Span::styled(
+        encoder,
+        Style::new().fg(if app.encoder_deps { p.info } else { p.warning }),
+    );
+    let validation = Span::styled(validation, Style::new().fg(color));
+    let lines = if encoder.width() + validation.width() + 5 <= usize::from(area.width) {
+        vec![Line::from(vec![
+            encoder,
+            Span::styled("  │  ", Style::new().fg(p.border)),
+            validation,
+        ])]
+    } else {
+        vec![Line::from(encoder), Line::from(validation)]
+    };
+    f.render_widget(Paragraph::new(lines).centered(), area);
 }
 
 #[cfg(test)]
@@ -210,49 +239,6 @@ mod tests {
     use super::render_home;
     use crate::app::App;
     use ratatui::{Terminal, backend::TestBackend};
-
-    fn rendered(app: &App) -> String {
-        let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
-        terminal.draw(|f| render_home(f, app)).unwrap();
-        terminal
-            .backend()
-            .buffer()
-            .content()
-            .iter()
-            .map(ratatui::buffer::Cell::symbol)
-            .collect()
-    }
-
-    /// The home screen renders `app.message` above the menu.
-    #[test]
-    fn a_message_reaches_the_home_screen() {
-        let mut app = crate::app::tests::empty_app();
-        assert!(!rendered(&app).contains("MakeMKV was not found"));
-
-        app.set_message("MakeMKV was not found");
-        let screen = rendered(&app);
-        assert!(screen.contains("MakeMKV was not found"));
-        // The menu still renders below it.
-        assert!(screen.contains("AV1 Video Converter"));
-    }
-
-    #[test]
-    fn a_wrapped_notice_shows_every_line() {
-        let mut app = crate::app::tests::empty_app();
-        app.set_message(&format!("{}LASTWORD", "word ".repeat(20)));
-
-        let mut terminal = Terminal::new(TestBackend::new(50, 30)).unwrap();
-        terminal.draw(|f| render_home(f, &app)).unwrap();
-        let screen: String = terminal
-            .backend()
-            .buffer()
-            .content()
-            .iter()
-            .map(ratatui::buffer::Cell::symbol)
-            .collect();
-
-        assert!(screen.contains("LASTWORD"));
-    }
 
     fn rendered_at(app: &App, width: u16, height: u16) -> String {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
@@ -264,6 +250,23 @@ mod tests {
             .iter()
             .map(ratatui::buffer::Cell::symbol)
             .collect()
+    }
+
+    #[test]
+    fn a_message_reaches_the_home_screen() {
+        let mut app = crate::app::tests::empty_app();
+        assert!(!rendered_at(&app, 100, 30).contains("MakeMKV was not found"));
+        app.set_message("MakeMKV was not found");
+        let screen = rendered_at(&app, 100, 30);
+        assert!(screen.contains("MakeMKV was not found"));
+        assert!(screen.contains("AV1 Video Converter"));
+    }
+
+    #[test]
+    fn a_wrapped_notice_shows_every_line() {
+        let mut app = crate::app::tests::empty_app();
+        app.set_message(&format!("{}LASTWORD", "word ".repeat(20)));
+        assert!(rendered_at(&app, 50, 30).contains("LASTWORD"));
     }
 
     #[test]
@@ -285,9 +288,7 @@ mod tests {
     fn a_small_terminal_shows_the_whole_notice_and_the_selected_entry() {
         let mut app = crate::app::tests::empty_app();
         app.home_index = 3;
-        app.set_message(
-            "MakeMKV was not found. Install it from makemkv.com, or set makemkvcon_path under [disc] in config.toml.",
-        );
+        app.set_message("MakeMKV was not found. Install it from makemkv.com, or set makemkvcon_path under [disc] in config.toml.");
         let screen = rendered_at(&app, 50, 20);
         assert!(screen.contains("config.toml."));
         assert!(screen.contains("> Rip DVD / Blu-ray"));

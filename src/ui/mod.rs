@@ -1,6 +1,7 @@
 pub mod common;
 pub mod config_screen;
 mod confirm_dialog;
+mod dashboard;
 mod disc;
 mod dv_dialog;
 mod explorer;

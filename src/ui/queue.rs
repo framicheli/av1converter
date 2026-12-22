@@ -1,509 +1,421 @@
-use super::common::translate_reason;
+use super::common::{translate_reason, wrapped_rows};
+use super::dashboard::{self, filename, progress, stage};
 use crate::app::{App, DiscState};
 use crate::i18n::{Language, Msg, t};
-use crate::queue::JobStatus;
+use crate::queue::{EncodingJob, JobStatus};
 use crate::utils::{format_duration, format_file_size};
 use ratatui::{
     Frame,
-    layout::{Alignment, Constraint, Direction, Layout},
-    style::{Modifier, Style},
+    layout::{Constraint, Layout, Margin, Rect},
+    style::Style,
     text::{Line, Span},
-    widgets::{Gauge, List, ListItem, Paragraph, Wrap},
+    widgets::{Gauge, List, ListItem, ListState, Padding, Paragraph, Wrap},
 };
 use std::fmt::Write;
 
-#[allow(clippy::too_many_lines)]
+/// The top strip follows the daemon. Only the detail pane follows the cursor.
 pub fn render_queue(f: &mut Frame, app: &mut App) {
-    let palette = app.palette;
-    let lang = app.config.language;
-
-    // The detail panel below the list always reflects the job at the cursor,
-    // not necessarily the one actively encoding. Static status text gets extra
-    // height: an `Error` can span several lines (ffmpeg's last few stderr
-    // lines), where the live gauge needs one.
-    let detail_job = app.queue.jobs.get(app.queue_cursor);
-    let is_live_gauge = matches!(
-        detail_job.map(|j| &j.status),
-        Some(JobStatus::Encoding { .. } | JobStatus::Searching { .. } | JobStatus::Ripping { .. })
-    );
-    let detail_height = if is_live_gauge {
-        3
-    } else if matches!(
-        detail_job.map(|job| &job.status),
-        Some(JobStatus::Error { .. })
-    ) {
-        (f.area().height / 2).clamp(7, 12)
-    } else {
-        7
-    };
-
-    let notice_rows = app.message.as_deref().map_or(0, |msg| {
-        crate::ui::common::wrapped_rows(msg, f.area().width.saturating_sub(4))
-            .saturating_add(2)
-            .min(6)
-    });
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(3),
-            Constraint::Length(notice_rows),
-            Constraint::Min(5),
-            Constraint::Length(detail_height),
-            Constraint::Length(3),
-        ])
-        .margin(1)
-        .split(f.area());
-
-    // Title with progress header
-    let total_to_encode = app.queue.total_jobs_to_encode;
-
-    let title_text = if app.analysis_active() {
-        let analyzed = app
-            .queue
-            .jobs
-            .iter()
-            .filter(|job| {
-                !matches!(
-                    job.status,
-                    JobStatus::Pending | JobStatus::Ripping { .. } | JobStatus::Analyzing
-                )
-            })
-            .count();
-        let total = app.queue.jobs.len();
-        format!("{} ({analyzed}/{total})", t(lang, Msg::AnalyzingFilesTitle))
-    } else if app.encoding_active {
-        if let Some(job) = app.queue.jobs.get(app.queue.current_job_index) {
-            if matches!(
-                job.status,
-                JobStatus::Searching { .. } | JobStatus::Encoding { .. } | JobStatus::Verifying
-            ) {
-                let current_number = (app.queue.encoding_progress_done + 1).min(total_to_encode);
-                let phase = match job.status {
-                    JobStatus::Verifying => t(lang, Msg::StatusVerifying),
-                    JobStatus::Searching { .. } => t(lang, Msg::StatusSearching),
-                    _ => t(lang, Msg::Encoding),
-                };
-                format!(
-                    "[{}/{}] {}: {}",
-                    current_number,
-                    total_to_encode,
-                    phase,
-                    job.filename()
-                )
-            } else {
-                format!(
-                    "{} ({}/{})",
-                    t(lang, Msg::ConversionQueue),
-                    app.queue.encoding_progress_done,
-                    total_to_encode
-                )
-            }
-        } else {
-            format!("{} (0/{total_to_encode})", t(lang, Msg::ConversionQueue))
-        }
-    } else {
-        let done = app.queue.converted_count + app.queue.skipped_count + app.queue.error_count;
-        let total = app.queue.jobs.len();
-        format!("{} ({done}/{total})", t(lang, Msg::ConversionQueue))
-    };
-
-    // The overall percentage and the space saved keep their room; the job
-    // description is truncated to whatever the title row has left.
-    let mut suffix = String::new();
-    if total_to_encode > 0 {
-        let _ = write!(suffix, " · {:.0}%", app.queue.overall_progress());
+    let area = f
+        .area()
+        .inner(Margin::new(1, u16::from(f.area().height >= 24)));
+    let width = area.width;
+    let activity = dashboard::activity(app, width);
+    let summary = session_summary(app, width);
+    let selected = app.queue.jobs.get(app.queue_cursor);
+    let wide = width >= 106 && selected.is_some();
+    let help = queue_help(app, width, selected);
+    let [header, notice, live, stats, body, footer] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(dashboard::notice_rows(app, width)),
+        Constraint::Length(u16::try_from(activity.len()).unwrap_or_default()),
+        Constraint::Length(u16::from(summary.is_some())),
+        Constraint::Min(3),
+        Constraint::Length(u16::try_from(help.len()).unwrap_or_default()),
+    ])
+    .areas(area);
+    f.render_widget(dashboard::heading(app, Msg::ConversionQueue, width), header);
+    dashboard::notice(f, app, notice);
+    f.render_widget(Paragraph::new(activity), live);
+    if let Some(summary) = summary {
+        f.render_widget(summary, stats);
     }
-    let (saved, saved_human) = app.queue.total_space_saved();
+    let list_area = if let Some(job) = selected {
+        let [list, detail] = if wide {
+            Layout::horizontal([
+                Constraint::Fill(1),
+                Constraint::Length(width.min(160) * 2 / 5),
+            ])
+            .spacing(1)
+            .areas(body)
+        } else {
+            let rows = if matches!(job.status, JobStatus::Error { .. }) {
+                9
+            } else {
+                6
+            };
+            let height = rows.min(body.height.saturating_sub(3));
+            Layout::vertical([Constraint::Min(3), Constraint::Length(height)]).areas(body)
+        };
+        let scroll = render_detail(f, app, detail, job);
+        app.detail_scroll = scroll;
+        list
+    } else {
+        body
+    };
+    render_files(f, app, list_area);
+    f.render_widget(Paragraph::new(help), footer);
+}
+
+/// Elapsed time and ETA describe the whole encode session, not a selected file.
+fn session_summary(app: &App, width: u16) -> Option<Line<'static>> {
+    let lang = app.config.language;
+    let q = &app.queue;
+    let mut parts = Vec::new();
+    if q.total_jobs_to_encode > 0 {
+        let mut session = format!(
+            "{}  {}/{}",
+            t(lang, Msg::Session),
+            q.encoding_progress_done,
+            q.total_jobs_to_encode
+        );
+        let progress = dashboard::encoding_progress(app);
+        if let Some(percent) = progress {
+            let _ = write!(session, " · {percent:.0}%");
+        }
+        parts.push(session);
+        if app.encoding_active && !app.daemon_blocked() {
+            let elapsed = q
+                .elapsed_time()
+                .map_or_else(|| "--:--".into(), format_duration);
+            parts.push(format!("{}  {elapsed}", t(lang, Msg::Elapsed)));
+            if progress.is_some() {
+                let eta = q
+                    .estimated_time_remaining()
+                    .map_or_else(|| "--:--".into(), format_duration);
+                parts.push(format!("{}  {eta}", t(lang, Msg::Eta)));
+            }
+        }
+    }
+    let (saved, amount) = q.total_space_saved();
     if saved != 0 {
         let label = if saved < 0 {
             Msg::TotalSpaceIncreased
         } else {
             Msg::TotalSpaceSaved
         };
-        let _ = write!(
-            suffix,
-            " · {}: {}",
+        parts.push(format!(
+            "{}  {}",
             t(lang, label),
-            saved_human.trim_start_matches('-')
-        );
-    }
-    let inner_width = usize::from(chunks[0].width.saturating_sub(2));
-    let head_width = inner_width.saturating_sub(Line::raw(&suffix).width());
-    let title_text = format!(
-        "{}{suffix}",
-        crate::ui::common::truncate_end(&title_text, head_width)
-    );
-
-    let title = Paragraph::new(title_text)
-        .style(palette.heading())
-        .alignment(Alignment::Center)
-        .block(palette.block(false));
-    f.render_widget(title, chunks[0]);
-
-    if let Some(ref msg) = app.message {
-        let color = palette.message(app.message_kind);
-        let notice = Paragraph::new(msg.as_str())
-            .style(Style::default().fg(color))
-            .wrap(Wrap { trim: true })
-            .block(
-                palette
-                    .block(false)
-                    .border_style(Style::default().fg(color)),
-            );
-        f.render_widget(notice, chunks[1]);
-    }
-
-    // File list
-    let items: Vec<ListItem> = app
-        .queue
-        .jobs
-        .iter()
-        .enumerate()
-        .map(|(i, job)| {
-            let is_current = i == app.queue.current_job_index && app.encoding_active;
-            let is_cursor = i == app.queue_cursor;
-            create_queue_item(
-                palette,
-                &queue_item_name(job, lang),
-                &job.status,
-                is_current,
-                is_cursor,
-                job.crf,
-                lang,
-            )
-        })
-        .collect();
-
-    let list = List::new(items).block(
-        palette
-            .block(false)
-            .title(format!(" {} ", t(lang, Msg::Files))),
-    );
-    app.queue_list_state.select(Some(app.queue_cursor));
-    f.render_stateful_widget(list, chunks[2], &mut app.queue_list_state);
-
-    // Detail panel for the job at the cursor
-    if let Some(job) = detail_job {
-        if let JobStatus::Encoding { progress } = &job.status {
-            let elapsed_str = app
-                .queue
-                .elapsed_time()
-                .map_or_else(|| "--:--".to_string(), format_duration);
-
-            let eta_str = app
-                .queue
-                .estimated_time_remaining()
-                .map_or_else(|| "--:--".to_string(), format_duration);
-
-            let crf_str = job.crf.map_or_default(|c| format!("  CRF: {c}"));
-
-            let label = format!(
-                "{progress:.1}%  |  {}: {elapsed_str}  |  {}: {eta_str}{crf_str}",
-                t(lang, Msg::Elapsed),
-                t(lang, Msg::Eta)
-            );
-
-            let gauge = Gauge::default()
-                .block(palette.block(false).title(format!(" {} ", job.filename())))
-                .gauge_style(palette.progress())
-                .ratio(progress.clamp(0.0, 100.0) / 100.0)
-                .label(label);
-            f.render_widget(gauge, chunks[3]);
-        } else if let JobStatus::Searching { progress } = &job.status {
-            let gauge = Gauge::default()
-                .block(palette.block(false).title(format!(" {} ", job.filename())))
-                .gauge_style(palette.progress())
-                .ratio(progress.clamp(0.0, 100.0) / 100.0)
-                .label(format!(
-                    "{progress:.1}%  |  {}",
-                    t(lang, Msg::StatusSearching)
-                ));
-            f.render_widget(gauge, chunks[3]);
-        } else if let JobStatus::Ripping { progress } = &job.status {
-            let label = if app.disc_state == DiscState::Cancelling {
-                t(lang, Msg::Cancelling)
-            } else {
-                t(lang, Msg::StatusRipping)
-            };
-            let gauge = Gauge::default()
-                .block(palette.block(false).title(format!(" {} ", job.filename())))
-                .gauge_style(palette.progress())
-                .ratio(progress.clamp(0.0, 100.0) / 100.0)
-                .label(format!("{progress:.1}%  |  {label}"));
-            f.render_widget(gauge, chunks[3]);
-        } else {
-            let status_text = match &job.status {
-                JobStatus::Analyzing => t(lang, Msg::StatusAnalyzing).to_string(),
-                JobStatus::AwaitingConfig => t(lang, Msg::StatusConfiguring).to_string(),
-                JobStatus::Ready => t(lang, Msg::StatusReady).to_string(),
-                JobStatus::Pending => t(lang, Msg::Waiting).to_string(),
-                JobStatus::Verifying => t(lang, Msg::StatusVerifying).to_string(),
-                JobStatus::Done => t(lang, Msg::Complete).to_string(),
-                JobStatus::DoneWithVmaf { score } => {
-                    format!("{} — VMAF: {score:.1}", t(lang, Msg::Complete))
-                }
-                JobStatus::DoneVmafFailed { reason } => {
-                    format!("{} (VMAF: {reason})", t(lang, Msg::Complete))
-                }
-                JobStatus::QualityWarning {
-                    vmaf,
-                    min_score,
-                    threshold,
-                } => format!(
-                    "{}: VMAF {vmaf:.1} {} < {threshold:.0} {}",
-                    t(lang, Msg::QualityWarning),
-                    t(lang, Msg::VmafMinScore).replace("{score}", &format!("{min_score:.1}")),
-                    t(lang, Msg::ThresholdLabel)
-                ),
-                JobStatus::Skipped { reason } => translate_reason(lang, reason),
-                JobStatus::Error { message } => message.clone(),
-                // Handled by the gauge branches above; unreachable here.
-                JobStatus::Encoding { .. }
-                | JobStatus::Searching { .. }
-                | JobStatus::Ripping { .. } => String::new(),
-            };
-            let status_text = if matches!(
-                job.status,
-                JobStatus::Done | JobStatus::DoneWithVmaf { .. } | JobStatus::DoneVmafFailed { .. }
-            ) && let Some((saved, percent)) = job.size_reduction()
-                && percent >= 0.0
-            {
-                format!(
-                    "{status_text} — {}: {} ({percent:.1}%)",
-                    t(lang, Msg::ReductionLabel),
-                    format_file_size(saved)
-                )
-            } else {
-                status_text
-            };
-            let status = Paragraph::new(status_text)
-                .alignment(Alignment::Center)
-                .wrap(Wrap { trim: true })
-                .scroll((app.detail_scroll, 0))
-                .block(
-                    palette
-                        .block(false)
-                        .title(format!(" {} ", t(lang, Msg::Status))),
-                );
-            f.render_widget(status, chunks[3]);
-        }
-    }
-
-    // Help
-    let mut help_spans = vec![
-        Span::styled("↑↓", palette.key_hint()),
-        Span::raw(format!("\u{a0}{}  ", t(lang, Msg::Navigate))),
-    ];
-    if app.has_jobs_awaiting_config() {
-        help_spans.push(Span::styled("Enter", palette.key_hint()));
-        help_spans.push(Span::raw(format!(
-            "\u{a0}{}  ",
-            t(lang, Msg::ConfirmTracks)
-        )));
-    } else if app.can_navigate_to_finish() {
-        help_spans.push(Span::styled("Enter", palette.key_hint()));
-        help_spans.push(Span::raw(format!("\u{a0}{}  ", t(lang, Msg::Continue))));
-    }
-    if app.is_track_configurable(app.queue_cursor) {
-        help_spans.push(Span::styled("t", palette.key_hint()));
-        help_spans.push(Span::raw(format!("\u{a0}{}  ", t(lang, Msg::TracksTitle))));
-    }
-    help_spans.push(Span::styled("a", palette.key_hint()));
-    help_spans.push(Span::raw(format!("\u{a0}{}  ", t(lang, Msg::AddToQueue))));
-    if app.can_clear_finished() {
-        help_spans.push(Span::styled("C", palette.key_hint()));
-        help_spans.push(Span::raw(format!(
-            "\u{a0}{}  ",
-            t(lang, Msg::ClearFinished)
-        )));
-    }
-    if app.can_remove_job(app.queue_cursor) {
-        help_spans.push(Span::styled("x", palette.key_hint()));
-        help_spans.push(Span::raw(format!(
-            "\u{a0}{}  ",
-            t(lang, Msg::RemoveFromQueue)
-        )));
-    }
-    if app.queue.can_move_ready_up(app.queue_cursor) {
-        help_spans.push(Span::styled("K", palette.key_hint()));
-        help_spans.push(Span::raw(format!("\u{a0}{}  ", t(lang, Msg::MoveUp))));
-    }
-    if app.disc_state == DiscState::Cancelling {
-        help_spans.push(Span::styled(
-            t(lang, Msg::Cancelling),
-            Style::default().fg(palette.warning),
+            amount.trim_start_matches('-')
         ));
-        help_spans.push(Span::raw("  "));
-    } else if app.work_active() {
-        help_spans.push(Span::styled("Esc", palette.key_hint()));
-        let cancel_action = if app.disc_operation_active() {
-            Msg::CancelDiscTitle
-        } else if app.analysis_active() {
-            Msg::CancelAnalysisTitle
-        } else {
-            Msg::CancelEncodingTitle
-        };
-        help_spans.push(Span::raw(format!("\u{a0}{}  ", t(lang, cancel_action))));
-    } else {
-        help_spans.push(Span::styled("Esc", palette.key_hint()));
-        help_spans.push(Span::raw(format!("\u{a0}{}  ", t(lang, Msg::Back))));
     }
-    if app.analysis_active() && app.disc_operation_active() {
-        help_spans.push(Span::styled("A", palette.key_hint()));
-        help_spans.push(Span::raw(format!(
-            "\u{a0}{}  ",
-            t(lang, Msg::CancelAnalysisTitle)
-        )));
+    let mut line = Line::default();
+    for part in parts {
+        let span = Span::styled(part, Style::new().fg(app.palette.muted));
+        if !line.spans.is_empty() {
+            if line.width() + 3 + span.width() > usize::from(width) {
+                continue;
+            }
+            line.push_span(Span::styled(" │ ", Style::new().fg(app.palette.border)));
+        }
+        line.push_span(span);
     }
-    if app.encoding_active && (app.disc_operation_active() || app.analysis_active()) {
-        help_spans.push(Span::styled("E", palette.key_hint()));
-        help_spans.push(Span::raw(format!(
-            "\u{a0}{}  ",
-            t(lang, Msg::CancelEncodingTitle)
-        )));
-    }
-    help_spans.push(Span::styled("PgUp/PgDn", palette.key_hint()));
-    help_spans.push(Span::raw(format!(
-        "\u{a0}{}  ",
-        t(lang, Msg::ScrollDetails)
-    )));
-    help_spans.push(Span::styled("q", palette.key_hint()));
-    help_spans.push(Span::raw(format!("\u{a0}{}", t(lang, Msg::Quit))));
-    let help_text = Line::from(help_spans);
-
-    let help = Paragraph::new(help_text)
-        .alignment(Alignment::Center)
-        .wrap(Wrap { trim: true });
-    f.render_widget(help, chunks[4]);
+    (!line.spans.is_empty()).then_some(line)
 }
 
-/// The file name of a queue row, followed by the crop and deinterlace its
-/// encode applies.
-fn queue_item_name(job: &crate::queue::EncodingJob, lang: Language) -> String {
+fn render_files(f: &mut Frame, app: &mut App, area: Rect) {
+    let lang = app.config.language;
+    let p = app.palette;
+    let jobs = &app.queue.jobs;
+    let title = format!(" {} · {} ", t(lang, Msg::Files), jobs.len());
+    let panel = p.block(true).padding(Padding::horizontal(1)).title(title);
+    if jobs.is_empty() {
+        let inner = panel.inner(area);
+        f.render_widget(panel, area);
+        f.render_widget(
+            Line::styled(t(lang, Msg::QueueEmpty), Style::new().fg(p.muted)).centered(),
+            inner.centered_vertically(Constraint::Length(1)),
+        );
+        return;
+    }
+    // Rows are one line each. Format only visible filenames, even for large batches.
+    let inner = panel.inner(area);
+    let height = usize::from(inner.height.max(1));
+    let cursor = app.queue_cursor.min(jobs.len() - 1);
+    let top = app
+        .queue_offset
+        .min(cursor)
+        .min(jobs.len().saturating_sub(height))
+        .max((cursor + 1).saturating_sub(height));
+    app.queue_offset = top;
+    let selected = cursor - top;
+    let items = jobs[top..]
+        .iter()
+        .take(height)
+        .enumerate()
+        .map(|(i, job)| create_queue_item(app, job, i == selected, usize::from(inner.width)));
+    let list = List::new(items).block(panel).highlight_style(p.selected());
+    let mut state = ListState::default().with_selected(Some(selected));
+    f.render_stateful_widget(list, area, &mut state);
+}
+
+/// The file name of a queue row, followed by the crop and deinterlace its encode applies.
+fn queue_item_name(job: &EncodingJob, lang: Language) -> String {
     match job.picture.and_then(|picture| picture.summary(lang)) {
         Some(picture) => format!("{} [{picture}]", job.filename()),
         None => job.filename(),
     }
 }
 
-#[allow(clippy::too_many_lines)]
+/// Reserve the stage and percentage first. Optional metadata yields to the name.
 fn create_queue_item(
-    palette: super::theme::Palette,
-    name: &str,
-    status: &JobStatus,
-    is_current: bool,
-    is_cursor: bool,
-    crf: Option<u8>,
-    lang: Language,
+    app: &App,
+    job: &EncodingJob,
+    cursor: bool,
+    width: usize,
 ) -> ListItem<'static> {
-    let bold_mod = if is_current || is_cursor {
-        Modifier::BOLD
-    } else {
-        Modifier::empty()
+    let lang = app.config.language;
+    let p = app.palette;
+    let (icon, label, color) = stage(&job.status, lang, p);
+    let prefix = format!("{} {icon} ", if cursor { ">" } else { " " });
+    let suffix = progress(&job.status).map_or_default(|v| format!(" {v:.1}%"));
+    let status = format!("{label}{suffix}");
+    let room = width.saturating_sub(Span::raw(&prefix).width() + Span::raw(&status).width() + 1);
+    let (extra, extra_color) = match job.status {
+        JobStatus::DoneWithVmaf { score } => (format!("  VMAF {score:.1}"), p.vmaf(score)),
+        JobStatus::QualityWarning { vmaf, .. } => (format!("  VMAF {vmaf:.1}"), p.warning),
+        JobStatus::Encoding { .. } if !job.remux_only => {
+            (job.crf.map_or_default(|v| format!("  CRF {v}")), p.muted)
+        }
+        JobStatus::Error { ref message }
+        | JobStatus::DoneVmafFailed {
+            reason: ref message,
+        } if room >= 36 => {
+            let first = message.lines().next().unwrap_or_default();
+            (
+                format!(
+                    ": {}",
+                    super::common::truncate_end(first, (room - 26).min(36))
+                ),
+                color,
+            )
+        }
+        _ => (String::new(), p.muted),
     };
-    let prefix = if is_cursor { "> " } else { "  " };
+    let extra = if room >= Span::raw(&extra).width() + 24 {
+        extra
+    } else {
+        String::new()
+    };
+    let room = room.saturating_sub(Span::raw(&extra).width());
+    let full = queue_item_name(job, lang);
+    let name = if job.picture.is_some() && Span::raw(&full).width() > room {
+        filename(&job.filename(), room)
+    } else {
+        filename(&full, room)
+    };
+    let pad = " ".repeat(room.saturating_sub(Span::raw(&name).width()) + 1);
+    ListItem::new(Line::from(vec![
+        Span::styled(prefix, Style::new().fg(color)),
+        Span::raw(name),
+        Span::raw(pad),
+        Span::styled(status, Style::new().fg(color)),
+        Span::styled(extra, Style::new().fg(extra_color)),
+    ]))
+}
 
-    let crf_str = crf.map_or_default(|c| format!(" [CRF:{c}]"));
-
-    match status {
-        JobStatus::Pending => ListItem::new(format!("{prefix}○ {name}"))
-            .style(Style::default().fg(palette.muted).add_modifier(bold_mod)),
-        JobStatus::Analyzing => ListItem::new(format!(
-            "{prefix}◐ {name} {}",
-            t(lang, Msg::StatusAnalyzing)
-        ))
-        .style(Style::default().fg(palette.warning).add_modifier(bold_mod)),
-        JobStatus::AwaitingConfig => ListItem::new(format!(
-            "{prefix}◑ {name} {}",
-            t(lang, Msg::StatusConfiguring)
-        ))
-        .style(Style::default().fg(palette.info).add_modifier(bold_mod)),
-        JobStatus::Ready => {
-            ListItem::new(format!("{prefix}● {name} {}", t(lang, Msg::StatusReady)))
-                .style(Style::default().fg(palette.info).add_modifier(bold_mod))
-        }
-        JobStatus::Encoding { progress } => {
-            ListItem::new(format!("{prefix}▶ {name} {progress:.1}%{crf_str}"))
-                .style(Style::default().fg(palette.accent).add_modifier(bold_mod))
-        }
-        JobStatus::Searching { progress } => ListItem::new(format!(
-            "{prefix}◇ {name} {} {progress:.1}%",
-            t(lang, Msg::StatusSearching)
-        ))
-        .style(Style::default().fg(palette.accent).add_modifier(bold_mod)),
-        JobStatus::Ripping { progress } => ListItem::new(format!(
-            "{prefix}⟳ {name} {} {progress:.1}%",
-            t(lang, Msg::StatusRipping)
-        ))
-        .style(Style::default().fg(palette.accent).add_modifier(bold_mod)),
-        JobStatus::Verifying => ListItem::new(format!(
-            "{prefix}◈ {name} {}",
-            t(lang, Msg::StatusVerifying)
-        ))
-        .style(Style::default().fg(palette.accent).add_modifier(bold_mod)),
-        JobStatus::Done => ListItem::new(format!("{prefix}✓ {name} {}", t(lang, Msg::StatusDone)))
-            .style(Style::default().fg(palette.success).add_modifier(bold_mod)),
-        JobStatus::DoneVmafFailed { reason } => ListItem::new(Line::from(vec![
-            Span::styled(
-                format!("{prefix}✓ {name} {} ", t(lang, Msg::StatusDone)),
-                Style::default().fg(palette.success).add_modifier(bold_mod),
-            ),
-            Span::styled(
-                format!("(VMAF: {reason})"),
-                Style::default().fg(palette.warning).add_modifier(bold_mod),
-            ),
-        ])),
-        JobStatus::DoneWithVmaf { score } => {
-            let vmaf_color = palette.vmaf(*score);
-            ListItem::new(Line::from(vec![
-                Span::styled(
-                    format!("{prefix}✓ {name} {} ", t(lang, Msg::StatusDone)),
-                    Style::default().fg(palette.success).add_modifier(bold_mod),
-                ),
-                Span::styled(
-                    format!("VMAF: {score:.1}"),
-                    Style::default().fg(vmaf_color).add_modifier(bold_mod),
-                ),
-            ]))
-        }
-        JobStatus::Skipped { reason } => ListItem::new(format!(
-            "{prefix}⊘ {name} ({})",
-            translate_reason(lang, reason)
-        ))
-        .style(Style::default().fg(palette.warning).add_modifier(bold_mod)),
-        // Only the first line of a multi-line message; a `ListItem` renders
-        // one row per embedded newline. The detail panel wraps the full text.
-        JobStatus::Error { message } => ListItem::new(format!(
-            "{prefix}✗ {name} {}: {}",
-            t(lang, Msg::Error),
-            message.lines().next().unwrap_or_default()
-        ))
-        .style(Style::default().fg(palette.danger).add_modifier(bold_mod)),
+/// Full explanations belong in the scrollable detail, never in a multi-row list item.
+fn outcome(job: &EncodingJob, lang: Language) -> Option<String> {
+    let complete = t(lang, Msg::Complete);
+    let mut text = match &job.status {
+        JobStatus::Done => complete.to_owned(),
+        JobStatus::DoneWithVmaf { score } => format!("{complete} — VMAF: {score:.1}"),
+        JobStatus::DoneVmafFailed { reason } => format!("VMAF: {reason}"),
         JobStatus::QualityWarning {
             vmaf,
             min_score,
             threshold,
-        } => {
-            let vmaf_color = palette.vmaf(*vmaf);
-            ListItem::new(Line::from(vec![
-                Span::styled(
-                    format!("{prefix}⚠ {name} "),
-                    Style::default().fg(palette.warning).add_modifier(bold_mod),
-                ),
-                Span::styled(
-                    format!("VMAF: {vmaf:.1}"),
-                    Style::default().fg(vmaf_color).add_modifier(bold_mod),
-                ),
-                Span::styled(
-                    format!(
-                        " {} < {threshold:.0}",
-                        t(lang, Msg::VmafMinScore).replace("{score}", &format!("{min_score:.1}"))
-                    ),
-                    Style::default().fg(palette.danger).add_modifier(bold_mod),
-                ),
-            ]))
+        } => format!(
+            "VMAF {vmaf:.1} · {} · {}: {threshold}",
+            t(lang, Msg::VmafMinScore).replace("{score}", &format!("{min_score:.1}")),
+            t(lang, Msg::ThresholdLabel)
+        ),
+        JobStatus::Skipped { reason } => translate_reason(lang, reason),
+        JobStatus::Error { message } => message.clone(),
+        _ => return None,
+    };
+    if matches!(
+        job.status,
+        JobStatus::Done | JobStatus::DoneWithVmaf { .. } | JobStatus::DoneVmafFailed { .. }
+    ) && let Some((saved, percent)) = job.size_reduction()
+        && percent >= 0.0
+    {
+        text = format!(
+            "{text} — {}: {} ({percent:.1}%)",
+            t(lang, Msg::ReductionLabel),
+            format_file_size(saved)
+        );
+    }
+    Some(text)
+}
+
+fn render_detail(f: &mut Frame, app: &App, area: Rect, job: &EncodingJob) -> u16 {
+    let lang = app.config.language;
+    let p = app.palette;
+    let title = format!(
+        " {} · {} / {} ",
+        t(lang, Msg::SelectedFile),
+        app.queue_cursor + 1,
+        app.queue.jobs.len()
+    );
+    let panel = p.block(false).padding(Padding::horizontal(1)).title(title);
+    let inner = panel.inner(area);
+    f.render_widget(panel, area);
+    if inner.is_empty() {
+        return 0;
+    }
+    let mut rows = inner.rows();
+    let width = usize::from(inner.width);
+    let name = filename(&job.filename(), width);
+    f.render_widget(Line::styled(name, p.heading()), rows.next().unwrap());
+    let (icon, label, color) = stage(&job.status, lang, p);
+    let label = if matches!(job.status, JobStatus::Ripping { .. })
+        && app.disc_state == DiscState::Cancelling
+    {
+        t(lang, Msg::Cancelling)
+    } else {
+        label
+    };
+    let mut state = format!("{icon} {label}");
+    if let Some(crf) = job.crf
+        && !job.remux_only
+    {
+        let _ = write!(state, "  ·  CRF {crf}");
+    }
+    if let Some(row) = rows.next() {
+        f.render_widget(Line::styled(state, Style::new().fg(color)), row);
+    }
+    if let Some(v) = progress(&job.status)
+        && let Some(row) = rows.next()
+    {
+        f.render_widget(
+            Gauge::default()
+                .gauge_style(p.progress())
+                .ratio(v / 100.0)
+                .label(format!("{v:.1}%")),
+            row,
+        );
+    }
+    let Some(start) = rows.next() else { return 0 };
+    let mut rest = Rect::new(start.x, start.y, start.width, inner.bottom() - start.y);
+    let explanation = outcome(job, lang);
+    let reserved = if explanation.is_some() { 3 } else { 0 };
+    if rest.height > reserved {
+        let info = media_info(job, lang, rest.height.saturating_sub(reserved));
+        for line in info {
+            f.render_widget(Line::styled(line, Style::new().fg(p.muted)), rest);
+            rest.y += 1;
+            rest.height -= 1;
         }
     }
+    let Some(text) = explanation else { return 0 };
+    let max_scroll = wrapped_rows(&text, rest.width).saturating_sub(rest.height);
+    let scroll = app.detail_scroll.min(max_scroll);
+    f.render_widget(
+        Paragraph::new(text)
+            .wrap(Wrap { trim: true })
+            .scroll((scroll, 0)),
+        rest,
+    );
+    scroll
+}
+
+/// Show only reported media properties; source frame rate is not encode speed.
+fn media_info(job: &EncodingJob, lang: Language, available: u16) -> Vec<String> {
+    let mut info = Vec::new();
+    if let Some(meta) = &job.metadata {
+        info.push(format!(
+            "{} · {} · {}",
+            meta.codec_name,
+            job.resolution_string(),
+            job.hdr_string()
+        ));
+    }
+    if let Some(picture) = job.picture.and_then(|filter| filter.summary(lang)) {
+        info.push(picture);
+    }
+    for (label, bytes) in [
+        (Msg::SourceLabel, job.source_size),
+        (Msg::OutputLabel, job.output_size),
+    ] {
+        if let Some(bytes) = bytes {
+            info.push(format!("{}: {}", t(lang, label), format_file_size(bytes)));
+        }
+    }
+    if job.metadata.is_some() {
+        for (label, count) in [
+            (Msg::AudioTracks, job.audio_tracks.len()),
+            (Msg::SubtitleTracks, job.subtitle_tracks.len()),
+        ] {
+            if count > 0 {
+                info.push(format!("{}: {count}", t(lang, label)));
+            }
+        }
+    }
+    info.truncate(usize::from(available));
+    info
+}
+
+fn queue_help(app: &App, width: u16, selected: Option<&EncodingJob>) -> Vec<Line<'static>> {
+    let mut keys = Vec::new();
+    if app.queue.jobs.len() > 1 {
+        keys.push(("↑↓", Msg::Navigate));
+    }
+    if !app.daemon_blocked() {
+        if app.has_jobs_awaiting_config() {
+            keys.push(("Enter", Msg::ConfirmTracks));
+        } else if app.can_navigate_to_finish() {
+            keys.push(("Enter", Msg::Continue));
+        }
+        if app.is_track_configurable(app.queue_cursor) {
+            keys.push(("t", Msg::TracksTitle));
+        }
+        keys.push(("a", Msg::AddToQueue));
+        if app.can_clear_finished() {
+            keys.push(("C", Msg::ClearFinished));
+        }
+        if app.can_remove_job(app.queue_cursor) {
+            keys.push(("x", Msg::RemoveFromQueue));
+        }
+        if app.queue.can_move_ready_up(app.queue_cursor) {
+            keys.push(("K", Msg::MoveUp));
+        }
+        if selected.is_some_and(|job| job.status.is_terminal()) {
+            keys.push(("PgUp/PgDn", Msg::ScrollDetails));
+        }
+    }
+    if app.disc_state != DiscState::Cancelling && (!app.daemon_blocked() || !app.work_active()) {
+        let action = if app.disc_operation_active() {
+            Msg::CancelDiscTitle
+        } else if app.analysis_active() {
+            Msg::CancelAnalysisTitle
+        } else if app.encoding_active {
+            Msg::CancelEncodingTitle
+        } else {
+            Msg::Back
+        };
+        keys.push(("Esc", action));
+    }
+    if !app.daemon_blocked() {
+        if app.analysis_active() && app.disc_operation_active() {
+            keys.push(("A", Msg::CancelAnalysisTitle));
+        }
+        if app.encoding_active && (app.disc_operation_active() || app.analysis_active()) {
+            keys.push(("E", Msg::CancelEncodingTitle));
+        }
+    }
+    keys.push(("q", Msg::Quit));
+    dashboard::shortcuts(app, width, &keys)
 }
 
 #[cfg(test)]
@@ -531,15 +443,16 @@ mod tests {
 
     #[test]
     fn a_searching_row_shows_the_phase_and_its_progress() {
-        use crate::ui::theme::{ColorDepth, Theme};
+        let app = crate::app::tests::empty_app();
+        let mut job = EncodingJob::new("film.mkv".into());
+        job.status = crate::queue::JobStatus::Searching { progress: 42.0 };
+        job.crf = Some(28);
+        let expected = "  ◇ film.mkv Finding CRF... 42.0%";
         let item = super::create_queue_item(
-            Theme::default().palette(ColorDepth::TrueColor),
-            "film.mkv",
-            &crate::queue::JobStatus::Searching { progress: 42.0 },
+            &app,
+            &job,
             false,
-            false,
-            Some(28),
-            Language::English,
+            ratatui::text::Span::raw(expected).width(),
         );
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 1)).unwrap();
@@ -548,6 +461,6 @@ mod tests {
             .unwrap();
         let buffer = terminal.backend().buffer();
         let row: String = (0..60).map(|x| buffer[(x, 0)].symbol()).collect();
-        assert_eq!(row.trim_end(), "  ◇ film.mkv Finding CRF... 42.0%");
+        assert_eq!(row.trim_end(), expected);
     }
 }

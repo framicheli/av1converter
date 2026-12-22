@@ -1,6 +1,6 @@
 # 4.0theme — Ratatui redesign plan
 
-Branch: `4.0theme` · Base: local `4.0` at `7493281` · Status: phases 0–3 complete · Next: phase 4 (Home and Queue dashboard)
+Branch: `4.0theme` · Base: local `4.0` at `7493281` · Status: phases 0–4 complete · Next: phase 5 (remaining screens)
 
 ## Goal and sequencing
 
@@ -101,14 +101,21 @@ Use one checklist so that layout work cannot outrun theme coverage. Make exactly
 
 ## 4. Redesign Home and Queue as a dashboard
 
-- [ ] Sketch compact and wide layouts using real `App` and snapshot fields. Review the compact version first. Do not add decorative tabs, fake metrics or shortcuts without working destinations. Keep Home as the entry point and Queue as the detailed work view.
-- [ ] `home.rs`: retain existing actions and focus order. Show connection state and a concise work summary when available. Preserve the conditional Esc shortcut back to the queue. Never hide a reconnect, unreadable-queue or unsaved-settings warning behind the summary.
-- [ ] `queue.rs`: preserve the Continue eligibility fix at `7493281`. Prioritize current stage, filename, progress and actionable messages. Show speed, ETA and media details only when provided and meaningful for that stage. Use an explicit unknown state rather than a misleading zero. Do not confuse selected and active jobs or imply that all work is sequential.
-- [ ] Give the remaining height to a scrollable queue with clear selection, status text and per-job progress. Keep the selected job visible while events arrive. Reserve the footer for currently valid actions. Drop optional columns before truncating status or hiding controls.
-- [ ] Use available width for a secondary detail pane only when both panes fit their content. Collapse to stacked/compact rows on resize. Truncate filenames by terminal display width, preserving distinguishing suffixes where possible. Test long translated labels, wide characters and combining marks.
-- [ ] Test empty, waiting for configuration, analyzing, ripping, encoding, verifying, failed, cancelled, completed and disconnected states using existing fixtures. Exercise selection while jobs disappear, confirmation over active work, and resize while progress updates. Keep the current daemon request paths and confirmations intact.
+- [x] Sketch compact and wide layouts using real `App` and snapshot fields. Review the compact version first. Do not add decorative tabs, fake metrics or shortcuts without working destinations. Keep Home as the entry point and Queue as the detailed work view.
+- [x] `home.rs`: retain existing actions and focus order. Show connection state and a concise work summary when available. Preserve the conditional Esc shortcut back to the queue. Never hide a reconnect, unreadable-queue or unsaved-settings warning behind the summary.
+- [x] `queue.rs`: preserve the Continue eligibility fix at `7493281`. Prioritize current stage, filename, progress and actionable messages. Show speed, ETA and media details only when provided and meaningful for that stage. Use an explicit unknown state rather than a misleading zero. Do not confuse selected and active jobs or imply that all work is sequential.
+- [x] Give the remaining height to a scrollable queue with clear selection, status text and per-job progress. Keep the selected job visible while events arrive. Reserve the footer for currently valid actions. Drop optional columns before truncating status or hiding controls.
+- [x] Use available width for a secondary detail pane only when both panes fit their content. Collapse to stacked/compact rows on resize. Truncate filenames by terminal display width, preserving distinguishing suffixes where possible. Test long translated labels, wide characters and combining marks.
+- [x] Test empty, waiting for configuration, analyzing, ripping, encoding, verifying, failed, cancelled, completed and disconnected states using existing fixtures. Exercise selection while jobs disappear, confirmation over active work, and resize while progress updates. Keep the current daemon request paths and confirmations intact.
 
 **Exit:** compare before/after renders at Home 50×18, Queue 60×21, 80×24 and 120×40. Review one dark, one light and one monochrome example. No new polling, duplicate commands, replacement daemon or invented telemetry.
+
+### Phase 4 review
+
+- Compact Home stacks the menu over the work summary. At 50×18 the previous multi-job fixture clipped both the VMAF threshold and Quit shortcut; the new layout keeps them visible. Wider terminals place the menu and summary alongside each other if the translated labels fit.
+- Queue shows concurrent activity and session timing above the job list. At 60×21 and 80×24 the selected file is below the list; at 120×40 it is on the right. The split starts at 108 columns. Only visible queue rows are formatted. The current snapshot has no live encoding FPS or speed, so neither is estimated or displayed.
+- Compared synthetic renders before and after the change. Seven dashboard tests cover Mocha, Latte and Monochrome; all six languages at minimum sizes; grapheme-aware filenames; job removal, resizing and cancellation; blocked and empty states; and stage changes. No daemon API or keybinding changes. Physical terminal checks are still pending.
+- Formatting, pedantic Clippy, locked all-target check on Rust 1.100.0 and all 727 tests passed (713 unit, 14 integration). Updated the README, usage guide and changelog.
 
 ## 5. Bring the other workflows into the same layout
 

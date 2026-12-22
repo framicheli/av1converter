@@ -226,7 +226,8 @@ pub struct App {
     // Queue state
     pub queue: QueueState,
     pub queue_cursor: usize,
-    pub queue_list_state: ListState,
+    /// First visible job in the queue's single-row viewport.
+    pub queue_offset: usize,
 
     // Track config
     pub track_focus: TrackFocus,
@@ -667,6 +668,9 @@ impl App {
         let position = |id: Option<u64>| id.and_then(|id| remote.ids.iter().position(|&o| o == id));
         if let Some(index) = position(cursor_id) {
             self.queue_cursor = index;
+        } else if self.current_screen == Screen::Queue {
+            // A replacement row must start at the beginning of its own details.
+            self.detail_scroll = 0;
         }
         if let Some((id, selected)) = rip_removal {
             self.confirm_dialog =
@@ -779,8 +783,6 @@ impl App {
         audio_list_state.select(Some(0));
         let mut subtitle_list_state = ListState::default();
         subtitle_list_state.select(Some(0));
-        let mut queue_list_state = ListState::default();
-        queue_list_state.select(Some(0));
         let mut file_confirm_list_state = ListState::default();
         file_confirm_list_state.select(Some(0));
         let mut finish_list_state = ListState::default();
@@ -827,7 +829,7 @@ impl App {
             explorer_list_state: list_state,
             queue: QueueState::new(),
             queue_cursor: 0,
-            queue_list_state,
+            queue_offset: 0,
             track_focus: TrackFocus::Audio,
             audio_cursor: 0,
             subtitle_cursor: 0,

@@ -10,6 +10,7 @@
 
 ### Changed
 
+- Home and Queue now show connection status and concurrent work. The queue keeps active jobs visible above the list while you inspect another file, with details alongside the list on wide terminals or below it on smaller screens.
 - The terminal UI defaults to Catppuccin Mocha across screens and dialogs on truecolor and 256-color terminals. Basic terminals keep their own foreground and background colors.
 - All terminal sessions share the daemon’s queue. Leaving track configuration keeps the job waiting, and closing a terminal leaves staged rips intact.
 - Building from source now requires Rust 1.100.

@@ -3,6 +3,7 @@
 - [Command line](#command-line)
 - [Terminal colors](#terminal-colors)
 - [Workflow](#workflow)
+- [Queue dashboard](#queue-dashboard)
 - [Modes](#modes)
 - [Dolby Vision handling](#dolby-vision-handling)
 - [HDR10+ sources](#hdr10-sources)
@@ -60,6 +61,16 @@ If the colors look different over SSH or in a terminal multiplexer, check `TERM`
 7. **Finish** — Review conversions, skipped files and space saved. Press `Esc` to return to the queue. Press `Enter` and confirm to return home and clear finished jobs from the shared queue. If any of those jobs still have staged rips, the TUI asks separately before deleting those files.
 
 When analysis or encoding finishes, the TUI can switch automatically between Queue, Track configuration and Finish. Other screens stay open.
+
+### Queue dashboard
+
+Home shows connection status, a queue summary and the encoder and VMAF settings. Press `Esc` to return to the queue when jobs are listed or work is active. The queue shows encoding, disc extraction and analysis separately when they overlap. A disconnected client keeps its last snapshot, not live progress.
+
+- **Session** shows the completed count and total for the encode session. During encoding, its percentage and estimated time remaining refer to the session, not the highlighted file. `--:--` means a time estimate is not available.
+- **Files** lists each job’s stage. Long filenames are shortened in the middle to keep extensions and episode numbers visible. Move with `↑` / `↓` or `k` / `j` without changing the running job.
+- **Selected file** shows the highlighted file’s progress, available media information or result. Use `PgUp` / `PgDn` for long errors. The pane sits beside the list at 108 columns or more and below it on narrower terminals.
+
+The footer shows the available actions. `Enter` confirms pending tracks or opens the summary once all jobs have finished and work has stopped.
 
 ### Subtitle files
 
