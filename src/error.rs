@@ -33,6 +33,13 @@ pub enum AppError {
 
     /// The file carries no video stream.
     NoVideoStream,
+
+    /// This `FFmpeg` build cannot decode the video. `command` installs one
+    /// that can, when this machine has a one-line install.
+    MissingDecoder {
+        codec: String,
+        command: Option<&'static str>,
+    },
 }
 
 impl AppError {
@@ -63,6 +70,13 @@ impl AppError {
                 t(lang, Msg::ErrAnalysisPanicked).replace("{path}", path)
             }
             AppError::NoVideoStream => t(lang, Msg::ErrNoVideoStream).to_string(),
+            AppError::MissingDecoder { codec, command } => {
+                let message = t(lang, Msg::ErrMissingDecoder).replace("{codec}", codec);
+                match command {
+                    Some(command) => format!("{message}: {command}"),
+                    None => message,
+                }
+            }
         }
     }
 }
@@ -93,6 +107,9 @@ impl std::fmt::Display for AppError {
             AppError::CommandExecution(msg) => write!(f, "Command execution failed: {msg}"),
             AppError::AnalysisPanicked(path) => write!(f, "Analysis crashed on {path}"),
             AppError::NoVideoStream => write!(f, "The file has no video stream"),
+            AppError::MissingDecoder { codec, .. } => {
+                write!(f, "This FFmpeg cannot decode {codec}")
+            }
         }
     }
 }

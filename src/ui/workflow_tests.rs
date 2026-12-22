@@ -536,6 +536,28 @@ fn a_long_install_command_wraps_instead_of_leaving_the_screen() {
     assert!(!draw(&mut app, 60, 21).contains("y Copy"));
 }
 
+#[test]
+fn an_install_address_wider_than_the_screen_is_shown_in_full() {
+    let mut app = crate::app::tests::empty_app();
+    app.clear_message();
+    app.current_screen = Screen::Dependencies;
+    let address = "https://example.org/".to_string() + &"release/".repeat(12) + "end.rpm";
+    app.deps_report = vec![crate::utils::DependencyReport {
+        key: "hevc",
+        installed: false,
+        command: Some(Box::leak(
+            format!("sudo dnf install {address} && echo finished").into_boxed_str(),
+        )),
+    }];
+    let text = draw(&mut app, 60, 21);
+    let joined: String = text
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '│' && *c != '|')
+        .collect();
+    assert!(joined.contains(&address), "{text}");
+    assert!(text.contains("&& echo finished"), "{text}");
+}
+
 /// Walks every screen from the file explorer to the results with keys only.
 #[test]
 fn escape_steps_back_at_every_stage_without_changing_the_queue() {

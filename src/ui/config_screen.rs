@@ -794,6 +794,9 @@ fn bool_display(lang: crate::i18n::Language, v: bool) -> String {
 fn dep_label(key: &str) -> Msg {
     match key {
         "ffmpeg" => Msg::DepFfmpeg,
+        "hevc" => Msg::DepHevc,
+        "h264" => Msg::DepH264,
+        "vc1" => Msg::DepVc1,
         "libsvtav1" => Msg::DepSvtAv1,
         "libvmaf" => Msg::DepVmaf,
         "libopus" => Msg::DepOpus,
@@ -870,12 +873,25 @@ pub fn render_deps_screen(f: &mut Frame, app: &App) {
     f.render_stateful_widget(List::new(items).block(panel), area, &mut state);
 }
 
-/// Break text at spaces so a long install command stays readable in full.
+/// Break text at spaces, and inside a word wider than a line, so a long install
+/// command stays readable in full.
 fn wrap_words(text: &str, width: usize) -> Vec<String> {
     let mut lines = vec![String::new()];
     for word in text.split(' ') {
         let line = lines.last_mut().unwrap();
-        if line.is_empty() {
+        if Line::raw(word).width() > width {
+            if !line.is_empty() {
+                lines.push(String::new());
+            }
+            for c in word.chars() {
+                let line = lines.last_mut().unwrap();
+                if !line.is_empty() && Line::raw(format!("{line}{c}")).width() > width {
+                    lines.push(String::from(c));
+                } else {
+                    line.push(c);
+                }
+            }
+        } else if line.is_empty() {
             line.push_str(word);
         } else if Line::raw(line.as_str()).width() + 1 + Line::raw(word).width() <= width {
             line.push(' ');

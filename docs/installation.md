@@ -57,7 +57,7 @@ sudo apt install ./av1converter_VERSION_amd64.deb
 sudo dnf install ./av1converter-VERSION-1.x86_64.rpm
 ```
 
-On Fedora the RPM depends on the `ffmpeg` package from RPM Fusion; enable RPM Fusion first (see the platform notes under [Prerequisites](../README.md#prerequisites)).
+On Fedora the RPM depends on the `ffmpeg` package from RPM Fusion; enable its *free* repository first and replace `ffmpeg-free` (see the platform notes under [Prerequisites](../README.md#prerequisites)).
 
 ## Release binary or source
 

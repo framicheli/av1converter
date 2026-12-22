@@ -442,6 +442,7 @@ pub enum Msg {
     ErrCommandFailed,
     ErrAnalysisPanicked,
     ErrNoVideoStream,
+    ErrMissingDecoder,
     ErrSourceChangedSinceAnalysis,
     ErrSourceChangedWhilePreparing,
     ErrSourceHoldFailed,
@@ -466,6 +467,9 @@ pub enum Msg {
     HostSettingsReadOnly,
     DepsTitle,
     DepFfmpeg,
+    DepHevc,
+    DepH264,
+    DepVc1,
     DepSvtAv1,
     DepVmaf,
     DepOpus,
@@ -3530,6 +3534,24 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
             De => "Die Datei enthält keinen Videostream",
             Zh => "该文件没有视频流",
         },
+        Msg::ErrMissingDecoder => match lang {
+            En => {
+                "This FFmpeg cannot decode {codec}. Install a full FFmpeg build, then add the file again"
+            }
+            It => {
+                "Questo FFmpeg non può decodificare {codec}. Installa una versione completa di FFmpeg, poi aggiungi di nuovo il file"
+            }
+            Es => {
+                "Este FFmpeg no puede decodificar {codec}. Instala una versión completa de FFmpeg y vuelve a añadir el archivo"
+            }
+            Fr => {
+                "Ce FFmpeg ne peut pas décoder {codec}. Installez une version complète de FFmpeg, puis ajoutez de nouveau le fichier"
+            }
+            De => {
+                "Dieses FFmpeg kann {codec} nicht dekodieren. Installiere ein vollständiges FFmpeg und füge die Datei erneut hinzu"
+            }
+            Zh => "此 FFmpeg 无法解码 {codec}。请安装完整版 FFmpeg，然后重新添加该文件",
+        },
         Msg::ErrSourceChangedSinceAnalysis => match lang {
             En => "The source changed since it was analysed; remove it and add it again",
             It => "La sorgente è cambiata dopo l'analisi; rimuovila e aggiungila di nuovo",
@@ -3797,6 +3819,30 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
             Fr => "FFmpeg et FFprobe (8.0+)",
             De => "FFmpeg und FFprobe (8.0+)",
             Zh => "FFmpeg 和 FFprobe（8.0+）",
+        },
+        Msg::DepHevc => match lang {
+            En => "HEVC (H.265) decoder",
+            It => "Decodificatore HEVC (H.265)",
+            Es => "Decodificador HEVC (H.265)",
+            Fr => "Décodeur HEVC (H.265)",
+            De => "HEVC (H.265)-Decoder",
+            Zh => "HEVC (H.265) 解码器",
+        },
+        Msg::DepH264 => match lang {
+            En => "H.264 decoder",
+            It => "Decodificatore H.264",
+            Es => "Decodificador H.264",
+            Fr => "Décodeur H.264",
+            De => "H.264-Decoder",
+            Zh => "H.264 解码器",
+        },
+        Msg::DepVc1 => match lang {
+            En => "VC-1 decoder",
+            It => "Decodificatore VC-1",
+            Es => "Decodificador VC-1",
+            Fr => "Décodeur VC-1",
+            De => "VC-1-Decoder",
+            Zh => "VC-1 解码器",
         },
         Msg::DepSvtAv1 => match lang {
             En => "SVT-AV1 encoder",
@@ -4273,6 +4319,7 @@ mod tests {
         Msg::ErrCommandFailed,
         Msg::ErrAnalysisPanicked,
         Msg::ErrNoVideoStream,
+        Msg::ErrMissingDecoder,
         Msg::ErrSourceChangedSinceAnalysis,
         Msg::ErrSourceChangedWhilePreparing,
         Msg::ErrSourceHoldFailed,
@@ -4297,6 +4344,9 @@ mod tests {
         Msg::HostSettingsReadOnly,
         Msg::DepsTitle,
         Msg::DepFfmpeg,
+        Msg::DepHevc,
+        Msg::DepH264,
+        Msg::DepVc1,
         Msg::DepSvtAv1,
         Msg::DepVmaf,
         Msg::DepOpus,

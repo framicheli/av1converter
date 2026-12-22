@@ -75,6 +75,7 @@ Not every FFmpeg build includes every feature. What you need depends on what you
 
 | FFmpeg capability                      | Needed for                                                                                                      | Required?                                   |
 | -------------------------------------- | --------------------------------------------------------------------------------------------------------------- | ------------------------------------------- |
+| Decoders for your sources              | Reading the video you convert: HEVC (H.265), H.264 and VC-1 cover most discs and downloads                      | Yes, for each format you convert            |
 | `libsvtav1`                            | Software AV1 encoding; Dolby Vision passthrough (AV1 profile 10)                                                | Yes, unless you only use hardware encoders  |
 | `libvmaf`                              | VMAF quality verification (and source auto-deletion, which depends on it)                                       | Optional                                    |
 | `libopus`                              | Converting audio tracks to Opus                                                                                 | Optional — only if you transcode audio      |
@@ -85,6 +86,7 @@ Check what your build supports:
 
 ```bash
 ffmpeg -version                                  # 8.0+ required for DV passthrough
+ffmpeg -codecs | grep -E " (hevc|h264|vc1) "     # Each line must start with D (can decode)
 ffmpeg -h encoder=libsvtav1 | grep dolbyvision   # DV passthrough
 ffmpeg -filters | grep libvmaf                   # VMAF verification
 ffmpeg -encoders | grep libopus                  # Opus audio transcoding
@@ -97,7 +99,12 @@ vulkaninfo --summary                             # Vulkan driver (DV profile 5 o
 
 - **Arch Linux** — `pacman -S ffmpeg` includes all of the above. For DV profile 5 tone-mapping also install your GPU's Vulkan driver (`vulkan-radeon`, `vulkan-intel`, or `nvidia-utils`).
 - **Debian/Ubuntu** — the distro `ffmpeg` includes `libsvtav1`, but is often older than 8.0 (no DV passthrough — selecting "keep Dolby Vision" will fail); `libvmaf` and `libplacebo` also vary by release. Verify with the commands above.
-- **Fedora** — use the FFmpeg from RPM Fusion; the freeworld build includes `libsvtav1` and `libvmaf`.
+- **Fedora** — the preinstalled `ffmpeg-free` cannot decode HEVC or VC-1. Replace it with the full build from RPM Fusion's *free* repository (the *nonfree* one does not contain it), then restart the daemon if it is running (`av1converter --restart`):
+
+  ```bash
+  sudo dnf install https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm
+  sudo dnf install ffmpeg --allowerasing
+  ```
 - **macOS** — `brew install ffmpeg` includes `libsvtav1` and `libvmaf` but **not** `libplacebo`/Vulkan: everything works except DV profile 5 → HDR10 tone-mapping (keeping DV still works for profile 5).
 - **Windows** — the full builds from [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) or [BtbN](https://github.com/BtbN/FFmpeg-Builds/releases) (GPL variant) include everything.
 

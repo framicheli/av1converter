@@ -1,6 +1,8 @@
+use crate::analyzer::classifier::is_av1_codec;
 use crate::analyzer::metadata::{Hdr10StaticMetadata, HdrType, VideoMetadata};
 use crate::error::AppError;
 use crate::tracks::{AudioTrack, SubtitleTrack};
+use crate::utils::DependencyStatus;
 use serde::Deserialize;
 use serde_json::Value;
 use std::io::Read;
@@ -93,6 +95,11 @@ fn analyze_video_stream(input_path: &str, cancel: &AtomicBool) -> Result<VideoMe
         .into_iter()
         .next()
         .ok_or(AppError::NoVideoStream)?;
+
+    // AV1 is copied by default and needs no decoder.
+    if let Some(codec) = stream.codec_name.as_deref().filter(|c| !is_av1_codec(c)) {
+        DependencyStatus::require_decoder(codec)?;
+    }
 
     // Check for Dolby Vision by inspecting the side_data_type field
     let dovi_entry = stream.side_data_list.as_ref().and_then(|list| {

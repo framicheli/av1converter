@@ -8,6 +8,7 @@
 - The terminal UI reports, once per daemon run, where the saved queue was kept when the daemon could not read it.
 - Choose from eight themes under **Configuration → Appearance → Theme**. Preview with the arrow keys and save the choice to your own `appearance.toml` without changing daemon settings.
 - Choose Unicode, ASCII or Nerd Font icons and rounded or plain borders, and turn the activity spinner on or off, under **Configuration → Appearance**. These are saved with the theme for your user only.
+- A file that your FFmpeg cannot decode now stops at analysis with the reason and, where available, the install command, instead of failing when the encode starts. **Dependencies** lists the HEVC, H.264 and VC-1 decoders, and on Fedora its command replaces `ffmpeg-free` with the full build. AV1 files copied without re-encoding are unaffected.
 
 ### Changed
 
