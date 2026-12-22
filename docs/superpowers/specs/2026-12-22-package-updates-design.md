@@ -5,7 +5,7 @@ Use `Cargo.toml` as the only maintained source of the application version and mi
 ## Approaches
 
 - **AUR:** Generate a fixed-version `PKGBUILD` and `.SRCINFO` from the released tag. Looking up the latest version inside `makepkg` would let identical recipes build different versions.
-- **Nix:** Keep `flake.lock` and propose tested `nixpkgs` updates by pull request. Prefer this over adding `rust-overlay`. When the default compiler is too old, use the versioned Rust package set matching `rust-version` from the same pin. Fail clearly if neither qualifies.
+- **Nix:** Check the pinned build automatically on pull requests. Only a manual run from `main` can propose a tested `nixpkgs` update to `flake.lock`. Prefer this over adding `rust-overlay`. When the default compiler is too old, use the versioned Rust package set matching `rust-version` from the same pin. Fail clearly if neither qualifies.
 
 ## Boundaries
 

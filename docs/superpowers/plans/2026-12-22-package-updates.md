@@ -4,7 +4,7 @@
 
 **Goal:** Stop maintaining separate AUR and Nix versions by hand.
 
-**Architecture:** Extend the existing release workflow for AUR. Refresh the pinned Nix input separately and test the actual flake before proposing changes.
+**Architecture:** Extend the existing release workflow for AUR. Check the pinned Nix build on pull requests and refresh `nixpkgs` only on request.
 
 **Tech Stack:** GitHub Actions, Arch `makepkg`, Bash, Nix flakes.
 
@@ -34,5 +34,5 @@ Check for wrong tags, missing credentials, repeat publication, unsupported Rust 
 
 - [ ] Verify the old pin falls below `package.rust-version`. Refresh only `nixpkgs`. Select the default Rust package set if compatible, otherwise the matching versioned package set, for both the package and development shell.
 - [ ] Build with `nix build --no-write-lock-file` on pull requests. Compare the built binary's `--version` with `Cargo.toml`. Verify an unavailable compiler produces an actionable error.
-- [ ] On a weekly schedule or manual run from `main`, run `nix flake update nixpkgs`. Skip unchanged locks. Build the candidate before opening or updating one review PR containing only `flake.lock`. Give write permissions only to the PR job.
+- [ ] Allow `nix flake update nixpkgs` only on manual dispatch (`workflow_dispatch`) from `main`. Verify that pull requests run the build check without updating the lock and that the workflow has no timer. Skip unchanged locks. Build the candidate before opening or updating one review PR containing only `flake.lock`. Give write permissions only to the PR job.
 - [ ] Document required GitHub permissions, validate workflows and diffs, and commit locally. Report any unavailable checks explicitly.
