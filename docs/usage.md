@@ -13,7 +13,7 @@
 
 ## Command line
 
-With no arguments `av1converter` starts or joins the persistent daemon and opens the TUI. Quitting the TUI leaves the daemon running. The options control the daemon and maintenance tasks:
+With no arguments `av1converter` starts or joins the persistent daemon and opens the TUI. All clients share the same queue. Quitting closes only your TUI. Cancelling an encode stops the current job and marks all jobs ready to encode as cancelled, even those added from another terminal. The options control the daemon and maintenance tasks:
 
 ```
 Usage: av1converter [OPTION]
@@ -44,9 +44,11 @@ Legacy aliases: --daemon is --start; --daemon-foreground is --start-foreground
 2. **Selection** — Navigate with arrow keys. For a file, `Enter` picks it; for a folder, `Enter` opens it and `Space` selects the highlighted subfolder, or the open folder when the cursor is on `..` or a file. For a disc, pick the drive (skipped when there is only one), or open a disc folder or `.iso` image, then toggle titles with `Space`; extraction feeds the same steps below.
 3. **File review** — Confirm the list of files found (multiple files or a folder only; a single file skips this step).
 4. **Analysis** — Each file is probed for its streams, resolution and HDR format.
-5. **Track configuration** — Select audio and subtitle tracks to include (see [Subtitle files](#subtitle-files)), and switch the per-file mode (encode or demux/remux) with `r`. Encoding starts as soon as the first file is confirmed; the others can be configured while it runs, or all at once with `A`.
-6. **Encoding and VMAF verification** — Monitor per-file and overall progress; `a` adds more files, folders or a disc while work runs, and `Esc` asks before cancelling; when a rip, analysis and encode run together, `Esc` cancels the rip, `A` the analysis and `E` the encode. Cancelling during analysis stops only the analysis; files already analysed stay queued. When analysis or encoding finishes, the TUI moves on to Track configuration or Finish only from the Queue, Track configuration or Finish screens; any other screen stays open. Mean and minimum sampled-frame VMAF scores are computed after each file, and the source may then be deleted (see [Source deletion](#source-deletion)).
-7. **Finish** — View a summary of conversions, skipped files, and space saved; `Enter` starts a new conversion after a confirmation, `Esc` returns to the queue.
+5. **Track configuration** — Select audio and subtitle tracks to include (see [Subtitle files](#subtitle-files)), and switch the per-file mode (encode or demux/remux) with `r`. Encoding starts as soon as the first file is confirmed. Configure the others while it runs, or apply your choices to all waiting files with `A`. `Esc` returns to the queue and leaves unconfirmed jobs waiting.
+6. **Encoding and VMAF verification** — Watch progress in the queue or press `a` to add more files, folders or a disc. If a rip, analysis and encode run together, use `Esc` to cancel the rip, `A` for analysis or `E` for encoding. Each asks for confirmation. Cancelling analysis leaves files already analysed in the queue. The daemon can [delete the source](#source-deletion) only if both the mean and minimum sampled-frame VMAF scores pass.
+7. **Finish** — Review conversions, skipped files and space saved. Press `Esc` to return to the queue. Press `Enter` and confirm to return home and clear finished jobs from the shared queue. If any of those jobs still have staged rips, the TUI asks separately before deleting those files.
+
+When analysis or encoding finishes, the TUI can switch automatically between Queue, Track configuration and Finish. Other screens stay open.
 
 ### Subtitle files
 
@@ -73,7 +75,7 @@ Audio is the one exception: tracks you convert to Opus are re-encoded even here,
 
 ## Cropping and deinterlacing
 
-DVDs are often interlaced or telecined, and many films carry black bars. The `[video]` settings (the **Picture** section of both settings screens) handle both. Every option is off by default.
+DVDs are often interlaced or telecined, and many films carry black bars. The **Picture** section in Settings controls cropping and deinterlacing (`[video]` in `config.toml`). Every option is off by default.
 
 - **Crop black bars** (`crop`) decodes a short stretch at eight points across the video with FFmpeg's `cropdetect` and crops to the area that any of them showed as picture. A dark scene therefore never loses picture another sample saw. No crop is applied when fewer than half the samples show a picture, or when the crop would keep less than a quarter of the width or height.
 - **Deinterlace** (`deinterlace`) samples the same points with `idet`. When at least a fifth of the frames are interlaced, the video is deinterlaced with `bwdif`, one output frame per source frame, in the field order found. A stream ffprobe reports as progressive is never deinterlaced.
@@ -116,7 +118,7 @@ The channel count and order are preserved (uncommon layouts use independent Opus
 
 Set the allowance per channel with `opus_bitrate_per_channel` (16–256 kbps) to shift the whole table at once. Tracks that are already Opus are left alone rather than re-encoded, unless you turn `skip_already_opus` off.
 
-Press `o` on a track in the track configuration screen (`O` applies it to every selected track); the row shows the resulting bitrate, e.g. `[~] 0: eng (DTS 5.1) → OPUS 384k`. Track configuration opens automatically after analysis; the **Tracks** button reopens it for any queued job that has not started encoding yet. `audio.default_mode` sets what newly queued files start out as, which is what the daemon uses when nobody configures a job by hand.
+Press `o` on a track in the track configuration screen (`O` applies it to every selected track); the row shows the resulting bitrate, e.g. `[~] 0: eng (DTS 5.1) → OPUS 384k`. To reopen Track configuration, highlight a waiting job in the queue and press `t`. `audio.default_mode` sets the initial audio choice for new files. The daemon waits for track confirmation before encoding them.
 
 **Object-based audio does not survive.** Converting a TrueHD Atmos or DTS:X track to Opus keeps the channel bed and discards the object metadata. Copy those tracks if you want them intact.
 
@@ -151,7 +153,7 @@ A kept source says why: in the queue and Finish screens, and in the log.
 | `PgUp` / `PgDn` | Queue, finish, disc titles | Scroll the detail pane |
 | `K` | Queue | Move the highlighted waiting job up |
 | `a` | Queue | Add files, folders or a disc (opens Home; `Esc` on Home returns to the queue) |
-| `t` | Queue | Open the tracks of the highlighted job, if it is not being encoded |
+| `t` | Queue | Edit tracks for the highlighted job if it is awaiting confirmation or ready to encode |
 | `x` / `Delete` | Queue | Remove the highlighted waiting or finished job (a ripped title asks first) |
 | `C` | Queue | Clear finished jobs while nothing runs |
 | `A` / `E` | Queue | Cancel the analysis / the encode while other work also runs (asks first) |

@@ -2,7 +2,7 @@
 
 Configuration is stored at `$XDG_CONFIG_HOME/av1converter/config.toml` (default `~/.config/av1converter/config.toml`). On Windows it is `%APPDATA%\av1converter\config.toml` unless `XDG_CONFIG_HOME` or `HOME` is set (Git Bash and MSYS2 set `HOME`), in which case the paths above apply.
 
-It can be edited directly or through either settings interface. The first run writes a complete file. The excerpt below leaves out the `[presets.*]` tables, so edit the generated file rather than replacing it with this block.
+Use the TUI's Settings screen while the daemon is running. To edit `config.toml` directly, stop the daemon first so a later save cannot overwrite your changes. The first run writes a complete file. The excerpt below leaves out the `[presets.*]` tables, so edit the generated file rather than replacing it with this block.
 
 ```toml
 language = "en"                # UI language: en, it, es, fr, de, zh (English if omitted)
@@ -58,33 +58,33 @@ behind_proxy = false       # Treat every request as remote; set when a reverse p
 
 ## Notes
 
-**Unreadable file.** If `config.toml` cannot be parsed it is left untouched and defaults are used for that run. Saving settings afterwards first copies the broken file to `config.toml.unreadable-<seconds since the epoch>`, so a second broken file never overwrites the first. `--install-service`, and `--start` when it has to generate an access token, refuse to run until the file is fixed or removed.
+**Unreadable file.** If `config.toml` cannot be read or parsed, the TUI and daemon refuse to start and leave the file untouched. Fix the reported problem or restore a known-good copy, then try again. `--restart` checks the file before stopping a running daemon.
 
-**Quality presets.** Each resolution preset exposes per-encoder quality values (`crf`, `nvenc_cq`, `qsv_quality`, `amf_quality`). `film_grain` synthesis strength is SVT-AV1 only. `quality_preset` controls how those values are managed: `low`, `medium`, and `high` apply built-in values across every tier at once (the `[presets.*]` tables are rewritten whenever the configuration is loaded or saved), while `custom` leaves the complete preset matrix editable in either settings interface or the configuration file.
+**Quality presets.** Each resolution preset exposes per-encoder quality values (`crf`, `nvenc_cq`, `qsv_quality`, `amf_quality`). `film_grain` synthesis strength is SVT-AV1 only. `quality_preset` controls how those values are managed: `low`, `medium`, and `high` apply built-in values across every tier at once (the `[presets.*]` tables are rewritten whenever the configuration is loaded or saved), while `custom` lets you edit every tier in Settings or `config.toml`.
 
 **CRF selection.** With `crf_mode = "fixed"` every encode uses its tier's value from the presets table. With `"auto"`, that value is only the starting point of a sample search for the highest value that meets `vmaf_threshold` (see [Automatic CRF](usage.md#automatic-crf)). The search applies to whichever encoder is selected, through its own quality value (`crf`, `nvenc_cq`, `qsv_quality` or `amf_quality`). It needs VMAF: with `vmaf_enabled = false`, `auto` behaves like `fixed` and the TUI hides the row.
 
 **Output directory.** When `same_directory` is disabled, `output_directory` is required and must be an existing directory; a leading `~` is expanded. A saved directory that has since disappeared does not block saving other settings: the save goes through with a warning. A new or changed `output_directory` must exist and lie inside `browse_root` even while `same_directory` is on, since disc rips always write there; it cannot be cleared while ripped titles are waiting to encode.
 
-**Upgrading to 4.0.** `daemon.enabled` is no longer a setting. If it was `false` and a queue or backup exists, run `av1converter --start` once to allow saved work to resume. The daemon removes the obsolete key on startup. A non-loopback listener always needs an explicit start or a configured login service.
+**Daemon startup.** The TUI starts a missing daemon only on loopback. If your old configuration set `daemon.enabled` to `false` and you have a saved queue or backup, run `av1converter --start` once when you're ready to resume. The daemon removes the obsolete key on startup. See [Starting and stopping](daemon.md#starting-and-stopping) for network listeners.
 
-**Settings screen.** The TUI hides rows that do not apply (per-tier values outside `custom`, VMAF options while VMAF is off, `film_grain` unless the encoder is SVT-AV1, picture options that depend on one that is off). Remote clients see the `[daemon]` and `[disc]` blocks read-only (see [Host-level settings](daemon.md#host-level-settings)). The attached TUI re-reads the configuration each time the Settings screen opens, unless it has unsaved edits.
+**Settings screen.** The TUI hides rows that do not apply (per-tier values outside `custom`, VMAF options while VMAF is off, `film_grain` unless the encoder is SVT-AV1, picture options that depend on one that is off). Remote clients see the `[daemon]` and `[disc]` blocks read-only (see [Host-level settings](daemon.md#host-level-settings)). Each time you open Settings, the TUI fetches the daemon's current settings without overwriting unsaved edits.
 
 **Dependencies.** The Dependencies view the Settings screen opens with `d` lists every prerequisite (FFmpeg/FFprobe, the SVT-AV1 encoder, VMAF, Opus, libplacebo, MakeMKV) with its installed status and the install command for the current platform. The command is copyable (`y`); nothing is installed for you. Prerequisite checks look on `PATH` only — a `makemkvcon_path` outside `PATH` is still found at rip time but shows as missing here.
 
-**When changes apply.** Edits take effect once saved. Bind-address and port changes take effect after a daemon restart. Encoder, quality and output changes update waiting jobs; track defaults apply only to files added after the change.
+**When changes apply.** Saving in the TUI updates the running daemon. The daemon reads direct edits to `config.toml` on its next start. Bind-address and port changes take effect after a daemon restart. Encoder, quality and output changes update waiting jobs; track defaults apply only to files added after the change.
 
 ## Debugging
 
-The TUI always writes a log at level `info`, which records every file it encodes, verifies and deletes. Set `AV1_DEBUG` to any value other than `0` or the empty string to raise it to `debug`:
+For encoding, verification and source deletion, check the [daemon log](daemon.md#logs-and-queue-file). For connection problems, check the TUI log. Both default to `info`. Set `AV1_DEBUG` to any nonempty value other than `0` to enable debug logging:
 
 ```bash
 AV1_DEBUG=1 av1converter
 ```
 
-Logs roll daily, and the last 7 daily files are kept:
+The TUI log rolls daily and keeps the last 7 files:
 
 - **macOS/Linux:** `$XDG_DATA_HOME/av1converter/av1converter.log.<date>` (default `~/.local/share/av1converter/`)
 - **Windows:** `%LOCALAPPDATA%\av1converter\av1converter.log.<date>`, unless `XDG_DATA_HOME` or `HOME` is set, in which case the macOS/Linux path applies
 
-For the daemon, `AV1_DEBUG` raises the log level of stdout or `daemon.log.<date>` to debug in the same way (see [Logs and queue file](daemon.md#logs-and-queue-file)).
+If the command above starts a new daemon, it inherits `AV1_DEBUG`. If the daemon is already running, only the new TUI gets debug logging. To debug a stopped daemon without opening the TUI, run `AV1_DEBUG=1 av1converter --start-foreground`.

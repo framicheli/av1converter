@@ -24,7 +24,9 @@
 
 ---
 
-AV1Converter is a single Rust binary that drives FFmpeg to re-encode whole folders to AV1. It picks the fastest encoder your machine has, chooses quality settings from each file's resolution and HDR format, scores every result with VMAF, and runs from a **terminal UI** that attaches to a **background daemon**.
+AV1Converter is a single Rust binary that uses FFmpeg to convert whole folders to AV1. Manage the queue from a **terminal UI** while a **background daemon** runs the conversions. On first run, it picks the first working hardware encoder (NVENC, QSV or AMF, in that order) or falls back to SVT-AV1.
+
+AV1Converter chooses quality settings from each file's resolution and HDR format. VMAF verification is on by default. It skips remuxes and tone-mapped Dolby Vision profile 5 output.
 
 ## Highlights
 
@@ -51,14 +53,14 @@ cargo install av1converter     # or brew, nix, AUR, .deb/.rpm: see Installation
 av1converter                   # open the terminal UI
 ```
 
-Opening the TUI starts or joins one persistent daemon. The daemon owns the queue, file analysis, disc rips and conversions. Closing the last TUI leaves that work running. Login autostart is optional. To manage the daemon without opening the TUI:
+Opening the terminal UI (TUI) starts or joins the daemon. All terminals share its queue. Analysis, disc rips and conversions continue after you close the last terminal. On Linux and macOS, you can also [start the daemon at login](docs/daemon.md#starting-at-login). To manage it without opening the TUI:
 
 ```bash
 av1converter --start           # start in the background on Linux, macOS or Windows
 av1converter --stop            # stop gracefully and keep the queue
 ```
 
-Run `av1converter --start` explicitly for network listeners or, once after upgrading, to resume saved work if the old configuration disabled the daemon. If the port is busy or the configured media directory is unavailable, startup stops before restoring the queue. To [attach over SSH](docs/daemon.md#attaching-the-tui), run `av1converter` on the daemon host as the same user.
+Run `av1converter --start` explicitly for network listeners or, once after upgrading, to resume saved work if the old configuration disabled the daemon. If the port is busy or the configured `browse_root` is unavailable, startup stops before restoring the queue. To [attach over SSH](docs/daemon.md#attaching-the-tui), run `av1converter` on the daemon host as the same user.
 
 > [!IMPORTANT]
 > You need `ffmpeg` and `ffprobe` **8.0 or newer** on your `PATH`. See [Prerequisites](#prerequisites) for which FFmpeg features each option needs.
@@ -132,7 +134,7 @@ Never by default. With `delete_source_on_success` on, a source is deleted only w
 - both the mean and the minimum sampled-frame VMAF score meet `vmaf_threshold`, and
 - nothing besides the video changed: no audio transcoded, no subtitle, attachment, Dolby Vision layer or other stream lost or converted, no chroma or bit depth reduced, the picture not cropped or deinterlaced (unless `delete_processed_source` is on), and no HDR10+ dynamic metadata dropped (unless `delete_hdr10plus_source` is on).
 
-Otherwise the source is kept and the TUI says why. Every decision is recorded in `deletions.jsonl` before anything is removed. The full list of rules is in [Source deletion](docs/usage.md#source-deletion).
+If a check fails, the daemon keeps the source and the TUI shows why. The daemon writes and flushes the deletion record to `deletions.jsonl` before removing the source. If it cannot write the record, it keeps the source. The full list of rules is in [Source deletion](docs/usage.md#source-deletion).
 
 ---
 

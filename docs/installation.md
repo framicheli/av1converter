@@ -4,6 +4,8 @@
 
 ## Cargo
 
+Installing with Cargo or building from source requires Rust 1.100 or later.
+
 ```bash
 cargo install av1converter
 ```
@@ -51,9 +53,12 @@ On Fedora the RPM depends on the `ffmpeg` package from RPM Fusion; enable RPM Fu
 
 ## Release binary or source
 
-Release archives are checksummed in `SHA256SUMS`. Extract the target-suffixed executable, rename it to `av1converter` (or `av1converter.exe` on Windows), and put it somewhere on your `PATH`.
+Download the archive for your platform from the [release page](https://github.com/framicheli/av1converter/releases). Check its SHA-256 hash against `SHA256SUMS` before extracting it.
 
-To build from source:
+- **Linux and macOS:** Extract the `.tar.gz` archive, rename the executable to `av1converter` and put it in a directory on your `PATH`.
+- **Windows x64:** Extract `av1converter-x86_64-pc-windows-msvc.exe.zip`. Rename the extracted file to `av1converter.exe` and add its folder to your user `Path`. Open a new PowerShell window and run `av1converter --version`. Make sure `ffmpeg.exe` and `ffprobe.exe` are also on your `Path`.
+
+To build from source with Rust 1.100 or later:
 
 ```bash
 git clone https://github.com/framicheli/av1converter.git
@@ -61,16 +66,11 @@ cd av1converter
 cargo build --release
 ```
 
-The compiled binary will be at `target/release/av1converter`.
+The compiled binary is `target/release/av1converter` (`target\release\av1converter.exe` on Windows).
 
 ## Uninstallation
 
-Stop a background daemon before removing the binary, and drop login autostart if you enabled it:
-
-```bash
-av1converter --stop
-av1converter --uninstall-service
-```
+Run `av1converter --stop` before removing the binary. If you enabled login autostart on Linux or macOS, also run `av1converter --uninstall-service`.
 
 To also delete configuration and daemon state (queue, logs, access token), run:
 

@@ -32,7 +32,9 @@ av1converter --stop        # stop it; an active encode starts over on the next s
 
 ## Starting at login
 
-Turn on **Run at Startup** in Settings, or:
+AV1Converter supports login autostart on Linux and macOS. On Windows, opening the TUI or running `av1converter --start` starts the daemon in the background, but neither sets it up to run at login.
+
+On Linux or macOS, turn on **Run at Startup** in Settings or use these commands:
 
 ```bash
 av1converter --install-service    # systemd user unit (Linux) or launchd agent (macOS)
@@ -52,7 +54,7 @@ Each TUI connects to the same daemon and sees the same queue. If the daemon is s
 For SSH, connect to the daemon host as the user who started it and run `av1converter` there. Use the same `XDG_CONFIG_HOME` and `XDG_DATA_HOME` if you set them. You can leave the daemon on loopback; no port forwarding is needed. The daemon stays alive after the last terminal closes, even when idle. The operating system may still end the process at logout.
 
 - Quitting with `q` or `Ctrl+C`, or closing the terminal window, closes only the TUI and leaves the encode, the queue and any staged rips running in the daemon.
-- When the daemon finishes analysing new files, Track configuration opens if you are on the queue. `Esc` there returns to the queue and leaves the jobs waiting in the daemon.
+- If you're on the queue when analysis finishes and no encode is running, Track configuration opens for jobs awaiting confirmation. `Esc` returns to the queue and leaves them waiting. Highlight a waiting job and press `t` to edit its tracks.
 - The Finish screen opens when the daemon's encode ends while you are on the queue, and its **New conversion** clears the daemon's finished jobs as `C` does.
 - If the daemon stops answering, the TUI shows `Daemon unreachable, retrying…` and accepts only navigation and quit keys until it is back; other request failures show `The daemon did not answer: …`.
 - When the daemon restarts, the TUI closes open dialogs about queue jobs, and on Track configuration discards the selection in progress and returns to the queue.
@@ -63,7 +65,9 @@ For SSH, connect to the daemon host as the user who started it and run `av1conve
 
 ## Logs and queue file
 
-- `--start` logs to `$XDG_DATA_HOME/av1converter/daemon.log.<date>` (default `~/.local/share/av1converter/`), rolling daily and keeping the last 7 days. Anything it prints before that log is open lands in `daemon-startup.log` next to it, which is rewritten at every start.
+The daemon stores its queue and file logs in `$XDG_DATA_HOME/av1converter/`, or `~/.local/share/av1converter/` if `XDG_DATA_HOME` is unset. On Windows, it uses `%LOCALAPPDATA%\av1converter\` when neither `XDG_DATA_HOME` nor `HOME` is set.
+
+- A background daemon started by the TUI or `--start` writes `daemon.log.<date>`. Logs roll daily and the last 7 files are kept. Check `daemon-startup.log` for errors before logging starts. Each background launch rewrites that file.
 - The macOS launchd agent has no console and writes the same `daemon.log.<date>` and `daemon-startup.log`.
 - `--start-foreground` and the systemd unit log to stdout (`journalctl --user -u av1converter`).
 - `AV1_DEBUG` raises the log level to debug, as for the TUI (see [Debugging](configuration.md#debugging)).
@@ -76,9 +80,10 @@ The API can browse the filesystem, start encodes and rewrite the configuration, 
 
 ### Access token
 
-If `auth_token` is empty or shorter than 32 bytes when the daemon starts, a random 128-bit token is minted and saved to `config.toml`. The token never appears in a URL, a printed address or a log. Clearing or weakening `auth_token` does not disable authentication: a strong token is generated on the next start.
+The daemon always requires a bearer token. It never includes the token in a URL, printed address or log.
 
-The TUI's Settings screen takes the token field blank-to-keep, replacement-at-least-32-characters rule; a blank token there is regenerated on the next start.
+- **In Settings:** Leave the token field blank to keep the current token. To replace it, enter at least 32 printable ASCII characters without spaces and save.
+- **In `config.toml`:** If `auth_token` is empty or shorter than 32 bytes at startup, the daemon generates a random 128-bit token and saves it to the file.
 
 The API also requires JSON for mutations, caps request bodies, and confines restored as well as newly added jobs to `browse_root`.
 
