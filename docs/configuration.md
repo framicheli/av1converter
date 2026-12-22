@@ -56,6 +56,20 @@ behind_proxy = false       # Treat every request as remote; set when a reverse p
 # staging_directory = ""    # Where ripped titles wait to be encoded (unset = a private per-user folder under the system temp directory)
 ```
 
+## Local appearance
+
+The TUI reads `appearance.toml` beside your user’s `config.toml` when it starts. A missing file uses Catppuccin Mocha. To create the file, change the theme in [Configuration → Appearance](usage.md#terminal-colors) and press `s`. For example:
+
+```toml
+theme = "tokyo-night"
+```
+
+Valid IDs: `catppuccin-mocha`, `catppuccin-latte`, `tokyo-night`, `dracula`, `nord`, `gruvbox`, `monochrome`, `terminal-default`. Do not add `theme` to the daemon’s `config.toml`. Over SSH, the account running the TUI owns this file. Clients with the same config directory share saved defaults on their next launch, not live previews.
+
+If the file is invalid or the theme is unknown, the TUI warns and uses the default. Correct the file and reopen the TUI, or save a different theme. The TUI backs up an invalid file as `appearance.toml.unreadable-…` before replacing it. To reset to defaults, rename `appearance.toml` and reopen the TUI. No daemon restart is needed.
+
+If you edit both appearance and daemon settings, `s` saves the theme first. A local write failure stops the save before anything is sent to the daemon. If the daemon rejects its settings, the theme stays saved and you can correct and retry the remaining edits.
+
 ## Notes
 
 **Unreadable file.** If `config.toml` cannot be read or parsed, the TUI and daemon refuse to start and leave the file untouched. Fix the reported problem or restore a known-good copy, then try again. `--restart` checks the file before stopping a running daemon.

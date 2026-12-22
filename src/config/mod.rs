@@ -1,3 +1,4 @@
+pub mod appearance;
 pub mod encoder_detect;
 pub mod settings;
 pub mod types;
@@ -241,14 +242,27 @@ impl AppConfig {
     }
 
     fn save_to_path(&self, config_path: &std::path::Path) -> Result<(), AppError> {
+        Self::ensure_config_dir(config_path)?;
+        Self::preserve_unreadable(config_path)?;
+        Self::write_private_toml(config_path, self, true)
+    }
+
+    fn ensure_config_dir(config_path: &Path) -> Result<(), AppError> {
         if let Some(parent) = config_path.parent() {
             crate::utils::ensure_private_dir(parent)
                 .map_err(|e| AppError::Config(format!("Failed to create config directory: {e}")))?;
         }
 
-        Self::preserve_unreadable(config_path)?;
+        Ok(())
+    }
 
-        let toml_string = toml::to_string_pretty(self)?;
+    /// Both config files use private, synced temporary files in the destination directory.
+    fn write_private_toml(
+        config_path: &Path,
+        value: &impl Serialize,
+        sweep_temps: bool,
+    ) -> Result<(), AppError> {
+        let toml_string = toml::to_string_pretty(value)?;
         let nonce = crate::utils::random_hex(8)
             .map_err(|e| AppError::Config(format!("Failed to create config temp file: {e}")))?;
         let tmp = config_path.with_extension(format!("toml.{nonce}.tmp"));
@@ -270,16 +284,15 @@ impl AppConfig {
             let _ = std::fs::remove_file(&tmp);
         }
         result.map_err(|e| AppError::Config(format!("Failed to write config file: {e}")))?;
-        Self::settle_directory(config_path);
+        Self::settle_directory(config_path, sweep_temps);
         Ok(())
     }
 
-    /// Flush the renamed entry to disk and remove the temporary files left by
-    /// interrupted saves.
-    fn settle_directory(config_path: &std::path::Path) {
+    /// Flush the renamed entry to disk.
+    fn settle_directory(config_path: &Path, sweep_temps: bool) {
         let parent = match config_path.parent() {
             Some(parent) if !parent.as_os_str().is_empty() => parent,
-            Some(_) => std::path::Path::new("."),
+            Some(_) => Path::new("."),
             None => return,
         };
         #[cfg(unix)]
@@ -288,6 +301,10 @@ impl AppConfig {
                 "Could not flush the config directory {}: {e}",
                 parent.display()
             );
+        }
+        // A second TUI may still be writing a different appearance temp file.
+        if !sweep_temps {
+            return;
         }
         let prefix = format!(
             "{}.",
@@ -314,6 +331,10 @@ impl AppConfig {
         if !path.exists() || Self::load_from_file(path).is_ok() {
             return Ok(());
         }
+        Self::backup_unreadable(path)
+    }
+
+    fn backup_unreadable(path: &Path) -> Result<(), AppError> {
         let contents = std::fs::read(path).map_err(|e| {
             AppError::Config(format!("Could not read {} for backup: {e}", path.display()))
         })?;

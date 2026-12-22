@@ -1,6 +1,6 @@
 # 4.0theme — Ratatui redesign plan
 
-Branch: `4.0theme` · Base: local `4.0` at `7493281` · Status: phases 0–2 complete · Next: phase 3 (Settings and persistence)
+Branch: `4.0theme` · Base: local `4.0` at `7493281` · Status: phases 0–3 complete · Next: phase 4 (Home and Queue dashboard)
 
 ## Goal and sequencing
 
@@ -78,19 +78,26 @@ Use one checklist so that layout work cannot outrun theme coverage. Make exactly
 
 ### Preferences and state
 
-- [ ] Implement typed defaults, stable TOML IDs and a version-tolerant read path. Reuse existing directory and safe-write conventions. A missing file uses defaults. A malformed file or unknown theme must produce a visible localized warning and preserve the original before any replacement. A write failure must not mark the draft saved.
-- [ ] Maintain saved and draft appearance separately from `app.config` and `saved_config`. Render from the draft. Load once at TUI startup, not on every draw or snapshot. Keep daemon configuration dirtiness separate from combined unsaved UI state: an appearance edit must not block a pending `load_daemon_settings` response.
-- [ ] Extend the existing quit/discard checks to cover both drafts. Accepting discard restores the saved appearance immediately; cancelling keeps the preview. Navigating to Dependencies and back must not silently save or discard. Verify reconnect, stale snapshots and daemon restart do not reset a preview.
+- [x] Implement typed defaults, stable TOML IDs and a version-tolerant read path. Reuse existing directory and safe-write conventions. A missing file uses defaults. A malformed file or unknown theme must produce a visible localized warning and preserve the original before any replacement. A write failure must not mark the draft saved.
+- [x] Maintain saved and draft appearance separately from `app.config` and `saved_config`. Render from the draft. Load once at TUI startup, not on every draw or snapshot. Keep daemon configuration dirtiness separate from combined unsaved UI state: an appearance edit must not block a pending `load_daemon_settings` response.
+- [x] Extend the existing quit/discard checks to cover both drafts. Accepting discard restores the saved appearance immediately; cancelling keeps the preview. Navigating to Dependencies and back must not silently save or discard. Verify reconnect, stale snapshots and daemon restart do not reset a preview.
 
 ### Controls and feedback
 
-- [ ] Add an Appearance group near Language in `src/ui/config_screen.rs`. Update field definitions, visibility, labels, value rendering, hints, grouping and selection bounds. Keep local rows editable on remote attach without unlocking protected host rows. Preserve the existing serialized-setting coverage test; add equivalent coverage for local fields.
-- [ ] Use existing `handle_config_key` and `adjust_config_value` in `src/main.rs`: Left/Right or `h`/`l` cycle with wraparound; Up/Down or `k`/`j` navigate; `s` saves; Esc follows discard confirmation. The entire screen previews immediately. No network request or disk write per arrow press.
-- [ ] Show sample status labels, selected row and progress bar when space permits. At 80×24 prioritize the active setting, current value, help, save feedback and unsaved state over a separate sample panel. Keep preview content non-interactive and clearly illustrative.
-- [ ] Local-only save writes preferences without `SettingsSet`. Daemon-only save preserves existing behavior, including blank-token handling. For mixed edits, save the local draft first; if that fails, skip daemon submission and leave both dirty. If daemon save fails after a local success, explicitly report which part succeeded and retain the unsaved daemon draft. Do not let an old acknowledgment overwrite a newer draft or claim everything was saved.
-- [ ] Use `Msg` and `t` in `src/i18n/mod.rs` for all new user-facing text, all six translations, matching placeholders and coverage entries. Keep palette names stable. Document defaults, save scope, preview/discard, troubleshooting and recovery in `README.md`, `docs/configuration.md`, `docs/usage.md` and the current `CHANGELOG.md` section.
+- [x] Add an Appearance group near Language in `src/ui/config_screen.rs`. Update field definitions, visibility, labels, value rendering, hints, grouping and selection bounds. Keep local rows editable on remote attach without unlocking protected host rows. Preserve the existing serialized-setting coverage test; add equivalent coverage for local fields.
+- [x] Use existing `handle_config_key` and `adjust_config_value` in `src/main.rs`: Left/Right or `h`/`l` cycle with wraparound; Up/Down or `k`/`j` navigate; `s` saves; Esc follows discard confirmation. The entire screen previews immediately. No network request or disk write per arrow press.
+- [x] Show sample status labels, selected row and progress bar when space permits. At 80×24 prioritize the active setting, current value, help, save feedback and unsaved state over a separate sample panel. Keep preview content non-interactive and clearly illustrative.
+- [x] Local-only save writes preferences without `SettingsSet`. Daemon-only save preserves existing behavior, including blank-token handling. For mixed edits, save the local draft first; if that fails, skip daemon submission and leave both dirty. If daemon save fails after a local success, explicitly report which part succeeded and retain the unsaved daemon draft. Do not let an old acknowledgment overwrite a newer draft or claim everything was saved.
+- [x] Use `Msg` and `t` in `src/i18n/mod.rs` for all new user-facing text, all six translations, matching placeholders and coverage entries. Keep palette names stable. Document defaults, save scope, preview/discard, troubleshooting and recovery in `README.md`, `docs/configuration.md`, `docs/usage.md` and the current `CHANGELOG.md` section.
 
 **Exit tests:** old config with no appearance file; exact write/reload of every ID; corrupt input and failed write; preview/cancel/discard/save/relaunch; mixed-save partial failure; pending settings response during preview; reconnect; two clients; remote host locks. Demonstrate that changing only a theme produces zero daemon writes and never alters a job.
+
+### Phase 3 review — theme selector milestone
+
+- **Configuration → Appearance → Theme** previews immediately. The sample panel appears at 30 rows or more. At 80×24 the selector, unsaved marker and save/back controls are tested in all six languages.
+- `src/config/appearance.rs` stores stable IDs in the TUI user's `appearance.toml` via the existing private TOML write and backup machinery. `src/app/settings.rs` separates local and daemon drafts, handles partial failures and keeps one outstanding daemon save so late replies cannot silently discard newer changes. No daemon fields or API changes.
+- The 13 new tests cover durable local preferences, bad input and failed writes, per-client preview, remote access, navigation, quit/discard, reconnect, delayed replies, mixed saves and local field coverage. Formatting, strict pedantic Clippy, locked all-target check on Rust 1.100.0 and all 720 tests passed (706 unit, 14 integration).
+- Manual review still needed on real terminals: try Mocha, Latte, Monochrome and Terminal Default; confirm readability of inherited colors and check SSH/tmux capability detection. The automated terminal tests cannot verify a physical display.
 
 ## 4. Redesign Home and Queue as a dashboard
 

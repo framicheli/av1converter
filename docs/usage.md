@@ -1,6 +1,7 @@
 # Usage
 
 - [Command line](#command-line)
+- [Terminal colors](#terminal-colors)
 - [Workflow](#workflow)
 - [Modes](#modes)
 - [Dolby Vision handling](#dolby-vision-handling)
@@ -40,7 +41,11 @@ Legacy aliases: --daemon is --start; --daemon-foreground is --start-foreground
 
 ## Terminal colors
 
-Each TUI checks its own terminal when it starts. Catppuccin Mocha uses RGB when `COLORTERM` is `truecolor` or `24bit`, or `TERM` ends in `-direct`. Otherwise a `TERM` containing `256color` selects the indexed palette. Other terminals, including `TERM=dumb`, keep their own foreground and background with basic ANSI accents. SSH alone does not determine color support.
+Open **Configuration** from the main menu and select **Theme** in the **Appearance** group. Press `←` / `→` or `h` / `l` to cycle through Catppuccin Mocha (default), Catppuccin Latte, Tokyo Night, Dracula, Nord, Gruvbox, Monochrome and Terminal Default. The whole screen changes immediately. Terminals at least 30 rows high also show sample statuses and a progress bar; this is not a running job.
+
+Press `s` to save, or `Esc` and confirm discard to restore your previous theme and discard other unsaved changes. Declining discard keeps the preview. Changing only the theme writes [your local appearance file](configuration.md#local-appearance), not daemon settings.
+
+Monochrome uses text and emphasis without color accents. Terminal Default uses the terminal’s own foreground and background with ANSI accents. For the other six themes, each TUI uses RGB when `COLORTERM` is `truecolor` or `24bit`, or `TERM` ends in `-direct`. Otherwise a `TERM` containing `256color` selects the indexed palette. Other terminals, including `TERM=dumb`, keep their own foreground and background with basic ANSI accents. SSH alone does not determine color support.
 
 If the colors look different over SSH or in a terminal multiplexer, check `TERM` and `COLORTERM` in the session running `av1converter`. After correcting the terminal settings, reopen the TUI. The daemon does not need to restart.
 
@@ -171,7 +176,7 @@ A kept source says why: in the queue and Finish screens, and in the log.
 | `o` | Track config, audio focused | Toggle Opus for the highlighted audio track |
 | `O` | Track config | Convert all selected audio tracks to Opus; press again to undo |
 | `A` | Track config | Apply these choices to every file still waiting, matching tracks by order |
-| `←` / `h`, `→` / `l` | Configuration | Decrease / increase the value |
+| `←` / `h`, `→` / `l` | Configuration | Adjust the value or preview the previous / next theme |
 | `Enter` | Configuration | Edit a text field (`Enter` commits, `Esc` aborts) |
 | `b` | Configuration | Pick the output, browse-root or staging folder in the file explorer; the path opens for editing, and `Enter` commits it |
 | `s` | Configuration | Save configuration |

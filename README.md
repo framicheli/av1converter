@@ -119,7 +119,7 @@ See [docs/installation.md](docs/installation.md) for details and for uninstallin
 
 ## Usage
 
-The TUI uses Catppuccin Mocha on truecolor and 256-color displays, with a [basic terminal fallback](docs/usage.md#terminal-colors).
+Open **Configuration → Appearance → Theme** to try [eight terminal themes](docs/usage.md#terminal-colors). Use `←` / `→` to preview and `s` to save. The default is Catppuccin Mocha. Your choice is saved locally, not shared through the daemon.
 
 Run `av1converter` to open the TUI: pick a file, a folder or a disc, confirm the tracks for each file, and watch the queue encode and verify. Run `av1converter --help` for the daemon and maintenance options.
 

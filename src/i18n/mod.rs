@@ -324,6 +324,14 @@ pub enum Msg {
     CfgAudioLanguages,
     CfgSubtitleLanguages,
     CfgLanguage,
+    GroupAppearance,
+    CfgTheme,
+    ThemePreview,
+    ThemeHint,
+    AppearanceLoadFailed,
+    AppearanceSaveFailed,
+    AppearanceOnlySaved,
+    SettingsSavePending,
     CfgDaemonAutostart,
     CfgDaemonAutostartHint,
     CfgDaemonBindAddress,
@@ -2502,6 +2510,83 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
             De => "Bevorzugte Untertitelsprachen",
             Zh => "首选字幕语言",
         },
+        Msg::GroupAppearance => match lang {
+            En => "Appearance",
+            It => "Aspetto",
+            Es => "Apariencia",
+            Fr => "Apparence",
+            De => "Darstellung",
+            Zh => "外观",
+        },
+        Msg::CfgTheme => match lang {
+            En => "Theme",
+            It | Es => "Tema",
+            Fr => "Thème",
+            De => "Farbschema",
+            Zh => "主题",
+        },
+        Msg::ThemePreview => match lang {
+            En => "Theme preview",
+            It => "Anteprima del tema",
+            Es => "Vista previa del tema",
+            Fr => "Aperçu du thème",
+            De => "Vorschau des Farbschemas",
+            Zh => "主题预览",
+        },
+        Msg::ThemeHint => match lang {
+            En => "←/→ previews the theme. Save applies it to your account, not the daemon.",
+            It => {
+                "←/→ mostra l’anteprima. Il tema viene salvato per il tuo account, non per il demone."
+            }
+            Es => "←/→ muestra la vista previa. El tema se guarda en tu cuenta, no en el servicio.",
+            Fr => {
+                "←/→ affiche un aperçu. Le thème est enregistré pour votre compte, pas pour le démon."
+            }
+            De => {
+                "←/→ zeigt die Vorschau. Das Farbschema wird für dein Konto gespeichert, nicht für den Daemon."
+            }
+            Zh => "按 ←/→ 预览主题。主题仅保存到你的账户，不影响守护进程。",
+        },
+        Msg::AppearanceLoadFailed => match lang {
+            En => "Cannot load appearance.toml. Using the default theme.",
+            It => "Impossibile caricare appearance.toml. Uso il tema predefinito.",
+            Es => "No se pudo cargar appearance.toml. Se usa el tema predeterminado.",
+            Fr => "Impossible de charger appearance.toml. Le thème par défaut est utilisé.",
+            De => {
+                "appearance.toml kann nicht geladen werden. Das Standardfarbschema wird verwendet."
+            }
+            Zh => "无法加载 appearance.toml，已使用默认主题。",
+        },
+        Msg::AppearanceSaveFailed => match lang {
+            En => "Could not save appearance.toml. No settings sent to the daemon: {error}",
+            It => {
+                "Impossibile salvare appearance.toml. Nessuna impostazione inviata al demone: {error}"
+            }
+            Es => "No se pudo guardar appearance.toml. No se enviaron ajustes al servicio: {error}",
+            Fr => {
+                "Échec de l’enregistrement de appearance.toml. Aucun réglage envoyé au démon : {error}"
+            }
+            De => {
+                "appearance.toml konnte nicht gespeichert werden. Keine Einstellungen an den Daemon gesendet: {error}"
+            }
+            Zh => "无法保存 appearance.toml，未向守护进程发送设置：{error}",
+        },
+        Msg::AppearanceOnlySaved => match lang {
+            En => "Appearance saved locally. Daemon settings not confirmed: {error}",
+            It => "Aspetto salvato in locale. Impostazioni del demone non confermate: {error}",
+            Es => "Apariencia guardada localmente. Ajustes del servicio sin confirmar: {error}",
+            Fr => "Apparence enregistrée localement. Réglages du démon non confirmés : {error}",
+            De => "Darstellung lokal gespeichert. Daemon-Einstellungen nicht bestätigt: {error}",
+            Zh => "外观已保存到本地，守护进程设置尚未确认：{error}",
+        },
+        Msg::SettingsSavePending => match lang {
+            En => "Waiting for the previous save. Try again after the daemon replies.",
+            It => "Salvataggio in corso. Riprova dopo la risposta del demone.",
+            Es => "Guardado en curso. Vuelve a intentarlo cuando responda el servicio.",
+            Fr => "Enregistrement en cours. Réessayez après la réponse du démon.",
+            De => "Speichervorgang läuft. Versuche es nach der Antwort des Daemons erneut.",
+            Zh => "正在等待上次保存的结果。请在守护进程响应后重试。",
+        },
         Msg::CfgLanguage => match lang {
             En => "Language",
             It => "Lingua",
@@ -3957,6 +4042,14 @@ mod tests {
         Msg::CfgAudioLanguages,
         Msg::CfgSubtitleLanguages,
         Msg::CfgLanguage,
+        Msg::GroupAppearance,
+        Msg::CfgTheme,
+        Msg::ThemePreview,
+        Msg::ThemeHint,
+        Msg::AppearanceLoadFailed,
+        Msg::AppearanceSaveFailed,
+        Msg::AppearanceOnlySaved,
+        Msg::SettingsSavePending,
         Msg::CfgDaemonAutostart,
         Msg::CfgDaemonAutostartHint,
         Msg::CfgDaemonBindAddress,

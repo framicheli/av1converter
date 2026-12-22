@@ -67,10 +67,6 @@ pub struct Palette {
     pub danger: Color,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "Theme selector metadata for Settings")
-)]
 impl Theme {
     pub const ALL: [Self; 8] = [
         Self::CatppuccinMocha,
@@ -104,9 +100,7 @@ impl Theme {
         let len = Self::ALL.len();
         Self::ALL[(index + if forward { 1 } else { len - 1 }) % len]
     }
-}
 
-impl Theme {
     /// Each swatch pairs an RGB value with a hand-picked xterm-256 equivalent.
     /// Basic terminals keep their own surface colors rather than approximating
     /// light and dark backgrounds with the user's configurable ANSI colors.

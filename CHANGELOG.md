@@ -6,10 +6,11 @@
 
 - The daemon starts in the background on Windows too: `--start` detaches a console-free child that outlives the launching terminal, and `--stop` and `--restart` shut it down gracefully through a per-run stop event recorded in the PID file. A daemon started by an older release has no stop event and is reported as unstoppable instead of being force-killed.
 - The terminal UI reports, once per daemon run, where the saved queue was kept when the daemon could not read it.
+- Choose from eight themes under **Configuration → Appearance → Theme**. Preview with the arrow keys and save the choice to your own `appearance.toml` without changing daemon settings.
 
 ### Changed
 
-- The terminal UI uses Catppuccin Mocha across screens and dialogs on truecolor and 256-color terminals. Basic terminals keep their own foreground and background colors.
+- The terminal UI defaults to Catppuccin Mocha across screens and dialogs on truecolor and 256-color terminals. Basic terminals keep their own foreground and background colors.
 - All terminal sessions share the daemon’s queue. Leaving track configuration keeps the job waiting, and closing a terminal leaves staged rips intact.
 - Building from source now requires Rust 1.100.
 - `av1converter --start`, `--status` and `--install-service` print the bare listening address; no printed URL carries the access token any more.

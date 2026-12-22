@@ -12,7 +12,7 @@ mod ui;
 mod utils;
 mod verifier;
 
-use app::{App, ConfirmAction, Screen, TrackFocus};
+use app::{App, ConfirmAction, Screen, TrackFocus, settings::save_config};
 use crossterm::{
     cursor::Show,
     event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
@@ -916,7 +916,7 @@ fn execute_confirm_action(app: &mut App, action: ConfirmAction) {
         ConfirmAction::CancelDisc => app.cancel_disc_operation(),
         ConfirmAction::ExitApp => app.should_quit = true,
         ConfirmAction::DiscardConfigChanges => {
-            app.config = app.saved_config.clone();
+            app.discard_settings();
             app.navigate_to_home();
         }
         ConfirmAction::CancelAnalysis => {
@@ -1351,17 +1351,6 @@ fn browse_config_folder(app: &mut App) {
     app.browse_for_setting(start.as_deref());
 }
 
-/// The daemon validates and saves the draft. A blank token keeps the current one.
-fn save_config(app: &mut App) {
-    let mut body = serde_json::to_value(&app.config).unwrap_or_default();
-    if app.config.daemon.auth_token.trim().is_empty()
-        && let Some(daemon) = body.get_mut("daemon").and_then(|d| d.as_object_mut())
-    {
-        daemon.remove("auth_token");
-    }
-    app.send_to_daemon(daemon::client::ClientRequest::SettingsSet(body));
-}
-
 /// Begin editing the currently selected text-editable config field.
 fn start_config_edit(app: &mut App) {
     use crate::ui::config_screen::{ConfigField, visible_config_items};
@@ -1530,6 +1519,7 @@ fn adjust_config_value(app: &mut App, index: usize, increase: bool) {
     };
 
     match field {
+        ConfigField::Theme => app.preview_theme(app.appearance.theme.cycle(increase)),
         ConfigField::Language => {
             app.config.language = if increase {
                 app.config.language.next()
@@ -1947,6 +1937,65 @@ mod tests {
         app.process_client_events();
         app.current_screen = Screen::Configuration;
         (app, sent, events)
+    }
+
+    #[test]
+    fn theme_preview_is_local_until_saved_and_can_be_discarded() {
+        use config::appearance::Appearance;
+        use ui::{config_screen::ConfigField, theme::Theme};
+        let (mut app, sent, _events) = read_only_attached_app();
+        let (other, _, _) = app::tests::attached_app();
+        let config = app.config.clone();
+        let jobs = app.session.ids.clone();
+        let initial = app.palette;
+        select_config_row(&mut app, ConfigField::Theme);
+        handle_key(&mut app, KeyCode::Char('h'));
+        assert_eq!(app.appearance.theme, Theme::TerminalDefault);
+        handle_key(&mut app, KeyCode::Char('l'));
+        assert!(!app.config_is_dirty());
+        handle_key(&mut app, KeyCode::Right);
+        assert_eq!(app.appearance.theme, Theme::CatppuccinLatte);
+        assert!(app.config_is_dirty());
+        assert!(!Appearance::path().exists());
+        handle_key(&mut app, KeyCode::Char('d'));
+        assert_eq!(app.current_screen, Screen::Dependencies);
+        handle_key(&mut app, KeyCode::Esc);
+        assert_eq!(app.current_screen, Screen::Configuration);
+        handle_key(&mut app, KeyCode::Esc);
+        assert!(matches!(
+            app.confirm_dialog,
+            Some((ConfirmAction::DiscardConfigChanges, false))
+        ));
+        handle_key(&mut app, KeyCode::Char('n'));
+        assert_eq!(app.appearance.theme, Theme::CatppuccinLatte);
+        handle_key(&mut app, KeyCode::Char('s'));
+        assert!(!app.config_is_dirty());
+        assert_eq!(Appearance::load().unwrap().theme, Theme::CatppuccinLatte);
+        assert_eq!(other.appearance.theme, Theme::CatppuccinMocha);
+        assert_eq!(other.palette, initial);
+        let (reopened, _, _) = app::tests::attached_app();
+        assert_eq!(reopened.appearance.theme, Theme::CatppuccinLatte);
+        assert_eq!(reopened.palette, app.palette);
+        handle_key(&mut app, KeyCode::Left);
+        app.encoding_active = true;
+        handle_key(&mut app, KeyCode::Char('q'));
+        assert!(matches!(
+            app.confirm_dialog,
+            Some((ConfirmAction::ExitApp, false))
+        ));
+        handle_key(&mut app, KeyCode::Esc);
+        handle_key(&mut app, KeyCode::Esc);
+        handle_key(&mut app, KeyCode::Char('y'));
+        assert_eq!(app.current_screen, Screen::Home);
+        assert_eq!(app.appearance.theme, Theme::CatppuccinLatte);
+        assert_eq!(app.palette, reopened.palette);
+        assert!(!app.config_is_dirty());
+        assert_eq!(app.config, config);
+        assert_eq!(app.session.ids, jobs);
+        assert!(matches!(
+            sent.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Empty)
+        ));
     }
 
     #[test]

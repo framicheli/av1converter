@@ -1,8 +1,12 @@
+pub mod settings;
+
 use crate::analyzer::{DvMode, HdrType};
+use crate::config::appearance::Appearance;
 use crate::config::{AppConfig, Encoder};
 use crate::daemon::client::{ClientError, ClientEvent, ClientRequest, RequestKind};
 use crate::disc::{DiscDrive, DiscSource, DiscTitle};
 use crate::queue::{EncodingJob, JobStatus, QueueState, is_video_file};
+use crate::ui::theme::ColorDepth;
 use crate::utils::DependencyStatus;
 use ratatui::widgets::ListState;
 use serde_json::{Value, json};
@@ -206,6 +210,10 @@ impl RemoteSession {
 pub struct App {
     /// Resolved for this terminal only; daemon snapshots never replace it.
     pub palette: crate::ui::theme::Palette,
+    pub appearance: Appearance,
+    saved_appearance: Appearance,
+    color_depth: ColorDepth,
+    pending_settings: Option<settings::PendingSave>,
     pub current_screen: Screen,
     pub should_quit: bool,
     pub selection_mode: SelectionMode,
@@ -325,6 +333,7 @@ impl App {
                 .replace("{path}", kept);
             app.set_message(&msg);
         }
+        app.load_appearance();
         app
     }
 
@@ -380,6 +389,7 @@ impl App {
         let remote = &self.session;
         let events: Vec<ClientEvent> = remote.events.try_iter().collect();
         let before = self.blocked_status();
+        let mut mixed_save_failed = false;
         for event in events {
             match event {
                 ClientEvent::Snapshot(snapshot) => self.apply_snapshot(&snapshot),
@@ -398,7 +408,15 @@ impl App {
                     self.session.token_rejected = false;
                     self.send_to_daemon(ClientRequest::SettingsAccess);
                 }
-                ClientEvent::Reply { request, result } => self.apply_reply(request, result),
+                ClientEvent::Reply { request, result } => {
+                    mixed_save_failed |= request == RequestKind::SettingsSet
+                        && result.is_err()
+                        && self
+                            .pending_settings
+                            .as_ref()
+                            .is_some_and(|save| save.appearance_saved);
+                    self.apply_reply(request, result);
+                }
             }
         }
         let after = self.blocked_status();
@@ -407,7 +425,15 @@ impl App {
                 self.clear_message();
             }
             if let Some(status) = &after {
-                self.set_message(status);
+                // A failed save and loss of connection can arrive in the same poll.
+                if mixed_save_failed {
+                    let message =
+                        crate::i18n::t(self.config.language, crate::i18n::Msg::AppearanceOnlySaved)
+                            .replace("{error}", status);
+                    self.set_timed_error(&message, 6);
+                } else {
+                    self.set_message(status);
+                }
             }
         } else if let Some(status) = &after
             && self.message.is_none()
@@ -424,6 +450,10 @@ impl App {
         }
         let value = match result {
             Ok(value) => value,
+            Err(error) if request == RequestKind::SettingsSet => {
+                self.finish_settings_save(Err(error));
+                return;
+            }
             Err(error) => {
                 match &error {
                     ClientError::Http { status: 401, .. } => self.session.token_rejected = true,
@@ -463,8 +493,8 @@ impl App {
                     self.scan_disc(0);
                 }
             }
-            RequestKind::SettingsGet => self.load_daemon_settings(value, false),
-            RequestKind::SettingsSet => self.load_daemon_settings(value, true),
+            RequestKind::SettingsGet => self.load_daemon_settings(value),
+            RequestKind::SettingsSet => self.finish_settings_save(Ok(value)),
             RequestKind::SettingsAccess => {
                 let local = value["local"].as_bool().unwrap_or(false);
                 self.session.host_settings_read_only = !local;
@@ -593,29 +623,6 @@ impl App {
         }
         if index == Some(self.queue.config_job_index) {
             self.advance_track_config();
-        }
-    }
-
-    /// Takes the daemon's configuration as both the live and the saved one;
-    /// a loaded copy leaves unsaved edits alone.
-    fn load_daemon_settings(&mut self, settings: Value, saved: bool) {
-        let warning = settings["_warning"].as_str().map(str::to_string);
-        let Ok(config) = serde_json::from_value::<AppConfig>(settings) else {
-            return;
-        };
-        if !saved && self.config_is_dirty() {
-            return;
-        }
-        self.config = config.clone();
-        self.saved_config = config;
-        if !saved {
-            return;
-        }
-        if let Some(warning) = warning {
-            self.set_timed_error(&warning, 6);
-        } else {
-            let msg = crate::i18n::t(self.config.language, crate::i18n::Msg::SavedExclaim);
-            self.set_timed_success(msg, 3);
         }
     }
 
@@ -803,9 +810,14 @@ impl App {
             )
         };
 
+        let color_depth = ColorDepth::detect();
+        let appearance = Appearance::default();
         Self {
-            palette: crate::ui::theme::Theme::default()
-                .palette(crate::ui::theme::ColorDepth::detect()),
+            palette: appearance.theme.palette(color_depth),
+            saved_appearance: appearance.clone(),
+            appearance,
+            color_depth,
+            pending_settings: None,
             current_screen: Screen::Home,
             should_quit: false,
             selection_mode: SelectionMode::File,
@@ -1099,11 +1111,6 @@ impl App {
         self.deps_report = crate::utils::dependency_report();
         self.deps_selected = 0;
         self.current_screen = Screen::Dependencies;
-    }
-
-    /// Whether the live config has diverged from the saved one.
-    pub fn config_is_dirty(&self) -> bool {
-        self.saved_config != self.config
     }
 
     pub fn navigate_to_file_confirm(&mut self) {
