@@ -4,12 +4,13 @@ use crate::utils::format_file_size;
 use ratatui::{
     Frame,
     layout::{Alignment, Constraint, Direction, Layout},
-    style::{Color, Modifier, Style},
+    style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, List, ListItem, Paragraph, Wrap},
+    widgets::{List, ListItem, Paragraph, Wrap},
 };
 
 pub fn render_file_confirm(f: &mut Frame, app: &mut App) {
+    let palette = app.palette;
     let lang = app.config.language;
     let chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -32,16 +33,11 @@ pub fn render_file_confirm(f: &mut Frame, app: &mut App) {
     );
 
     let title = Paragraph::new(title_text)
-        .style(
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        )
+        .style(palette.heading())
         .alignment(Alignment::Center)
         .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(Color::DarkGray))
+            palette
+                .block(false)
                 .title(format!(" {} ", t(lang, Msg::ConfirmSelection))),
         );
     f.render_widget(title, chunks[0]);
@@ -58,10 +54,10 @@ pub fn render_file_confirm(f: &mut Frame, app: &mut App) {
             let is_highlighted = i == app.file_confirm_scroll;
             let style = if is_highlighted {
                 Style::default()
-                    .fg(Color::Green)
+                    .fg(palette.success)
                     .add_modifier(Modifier::BOLD)
             } else {
-                Style::default().fg(Color::Green)
+                Style::default().fg(palette.success)
             };
 
             let prefix = if is_highlighted { "> " } else { "  " };
@@ -70,9 +66,8 @@ pub fn render_file_confirm(f: &mut Frame, app: &mut App) {
         .collect();
 
     let list = List::new(items).block(
-        Block::default()
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(Color::DarkGray))
+        palette
+            .block(false)
             .title(format!(" {} ", t(lang, Msg::Files))),
     );
     app.file_confirm_list_state
@@ -81,19 +76,18 @@ pub fn render_file_confirm(f: &mut Frame, app: &mut App) {
 
     // Help
     let help_text = Line::from(vec![
-        Span::styled("↑↓", Style::default().fg(Color::Yellow)),
+        Span::styled("↑↓", palette.key_hint()),
         Span::raw(format!("\u{a0}{}  ", t(lang, Msg::Navigate))),
-        Span::styled("Enter", Style::default().fg(Color::Yellow)),
+        Span::styled("Enter", palette.key_hint()),
         Span::raw(format!("\u{a0}{}  ", t(lang, Msg::Proceed))),
-        Span::styled("Esc", Style::default().fg(Color::Yellow)),
+        Span::styled("Esc", palette.key_hint()),
         Span::raw(format!("\u{a0}{}  ", t(lang, Msg::Back))),
-        Span::styled("q", Style::default().fg(Color::Yellow)),
+        Span::styled("q", palette.key_hint()),
         Span::raw(format!("\u{a0}{}", t(lang, Msg::Quit))),
     ]);
 
     let help = Paragraph::new(help_text)
         .alignment(Alignment::Center)
-        .block(Block::default().borders(Borders::NONE))
         .wrap(Wrap { trim: true });
     f.render_widget(help, chunks[2]);
     super::common::render_margin_message(f, app);

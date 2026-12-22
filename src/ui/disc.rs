@@ -1,22 +1,22 @@
-use super::common::message_color;
 use crate::app::{App, DiscState};
 use crate::i18n::{Msg, t};
 use crate::utils::{format_duration, format_file_size};
 use ratatui::{
     Frame,
     layout::{Alignment, Constraint, Direction, Layout},
-    style::{Color, Modifier, Style},
+    style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, List, ListItem, Paragraph, Wrap},
+    widgets::{List, ListItem, Paragraph, Wrap},
 };
 
 /// Drive selection, with a last row for a disc backup on disk. Reached even
 /// when the machine has no drive at all.
 pub fn render_disc_drives(f: &mut Frame, app: &mut App) {
+    let palette = app.palette;
     let lang = app.config.language;
     let chunks = layout(f);
 
-    f.render_widget(title_bar(t(lang, Msg::DiscSelectDrive)), chunks[0]);
+    f.render_widget(title_bar(palette, t(lang, Msg::DiscSelectDrive)), chunks[0]);
 
     if matches!(
         app.disc_state,
@@ -30,8 +30,8 @@ pub fn render_disc_drives(f: &mut Frame, app: &mut App) {
         f.render_widget(
             Paragraph::new(t(lang, message))
                 .alignment(Alignment::Center)
-                .style(Style::default().fg(Color::Yellow))
-                .block(bordered()),
+                .style(Style::default().fg(palette.warning))
+                .block(palette.block(false)),
             chunks[1],
         );
         f.render_widget(Paragraph::new(""), chunks[2]);
@@ -40,7 +40,7 @@ pub fn render_disc_drives(f: &mut Frame, app: &mut App) {
         } else {
             vec![("q", t(lang, Msg::Quit))]
         };
-        f.render_widget(help(&keys), chunks[3]);
+        f.render_widget(help(palette, &keys), chunks[3]);
         return;
     }
 
@@ -75,7 +75,7 @@ pub fn render_disc_drives(f: &mut Frame, app: &mut App) {
         .collect();
 
     f.render_stateful_widget(
-        List::new(items).block(bordered()),
+        List::new(items).block(palette.block(false)),
         chunks[1],
         &mut app.disc_drive_list_state,
     );
@@ -83,19 +83,26 @@ pub fn render_disc_drives(f: &mut Frame, app: &mut App) {
         f.render_widget(
             Paragraph::new(message)
                 .alignment(Alignment::Center)
-                .style(Style::default().fg(message_color(app.message_kind)))
+                .style(Style::default().fg(palette.message(app.message_kind)))
                 .wrap(Wrap { trim: true })
-                .block(bordered().title(format!(" {} ", t(lang, Msg::Notice)))),
+                .block(
+                    palette
+                        .block(false)
+                        .title(format!(" {} ", t(lang, Msg::Notice))),
+                ),
             chunks[2],
         );
     }
     f.render_widget(
-        help(&[
-            ("↑↓", t(lang, Msg::Navigate)),
-            ("Enter", t(lang, Msg::Select)),
-            ("Esc", t(lang, Msg::Back)),
-            ("q", t(lang, Msg::Quit)),
-        ]),
+        help(
+            palette,
+            &[
+                ("↑↓", t(lang, Msg::Navigate)),
+                ("Enter", t(lang, Msg::Select)),
+                ("Esc", t(lang, Msg::Back)),
+                ("q", t(lang, Msg::Quit)),
+            ],
+        ),
         chunks[3],
     );
 }
@@ -103,6 +110,7 @@ pub fn render_disc_drives(f: &mut Frame, app: &mut App) {
 /// Title selection, with scanning and failure as states of the same screen.
 #[allow(clippy::too_many_lines)]
 pub fn render_disc_titles(f: &mut Frame, app: &mut App) {
+    let palette = app.palette;
     let lang = app.config.language;
     let chunks = layout(f);
 
@@ -113,7 +121,10 @@ pub fn render_disc_titles(f: &mut Frame, app: &mut App) {
         .unwrap_or(t(lang, Msg::Unknown))
         .to_string();
     f.render_widget(
-        title_bar(&format!("{} — {disc}", t(lang, Msg::DiscSelectTitles))),
+        title_bar(
+            palette,
+            &format!("{} — {disc}", t(lang, Msg::DiscSelectTitles)),
+        ),
         chunks[0],
     );
 
@@ -122,8 +133,8 @@ pub fn render_disc_titles(f: &mut Frame, app: &mut App) {
             f.render_widget(
                 Paragraph::new(t(lang, Msg::DiscScanning))
                     .alignment(Alignment::Center)
-                    .style(Style::default().fg(Color::Yellow))
-                    .block(bordered()),
+                    .style(Style::default().fg(palette.warning))
+                    .block(palette.block(false)),
                 chunks[1],
             );
         }
@@ -131,8 +142,8 @@ pub fn render_disc_titles(f: &mut Frame, app: &mut App) {
             f.render_widget(
                 Paragraph::new(t(lang, Msg::DiscDiscovering))
                     .alignment(Alignment::Center)
-                    .style(Style::default().fg(Color::Yellow))
-                    .block(bordered()),
+                    .style(Style::default().fg(palette.warning))
+                    .block(palette.block(false)),
                 chunks[1],
             );
         }
@@ -140,8 +151,8 @@ pub fn render_disc_titles(f: &mut Frame, app: &mut App) {
             f.render_widget(
                 Paragraph::new(t(lang, Msg::Cancelling))
                     .alignment(Alignment::Center)
-                    .style(Style::default().fg(Color::Yellow))
-                    .block(bordered()),
+                    .style(Style::default().fg(palette.warning))
+                    .block(palette.block(false)),
                 chunks[1],
             );
         }
@@ -149,9 +160,9 @@ pub fn render_disc_titles(f: &mut Frame, app: &mut App) {
             f.render_widget(
                 Paragraph::new(message.clone())
                     .alignment(Alignment::Center)
-                    .style(Style::default().fg(Color::Red))
+                    .style(Style::default().fg(palette.danger))
                     .wrap(Wrap { trim: true })
-                    .block(bordered()),
+                    .block(palette.block(false)),
                 chunks[1],
             );
         }
@@ -159,8 +170,8 @@ pub fn render_disc_titles(f: &mut Frame, app: &mut App) {
             f.render_widget(
                 Paragraph::new(t(lang, Msg::DiscNoTitles))
                     .alignment(Alignment::Center)
-                    .style(Style::default().fg(Color::Yellow))
-                    .block(bordered()),
+                    .style(Style::default().fg(palette.warning))
+                    .block(palette.block(false)),
                 chunks[1],
             );
         }
@@ -191,7 +202,11 @@ pub fn render_disc_titles(f: &mut Frame, app: &mut App) {
                     ))
                     .style(
                         Style::default()
-                            .fg(if selected { Color::Green } else { Color::Reset })
+                            .fg(if selected {
+                                palette.success
+                            } else {
+                                palette.text
+                            })
                             .add_modifier(if cursor {
                                 Modifier::BOLD
                             } else {
@@ -202,7 +217,7 @@ pub fn render_disc_titles(f: &mut Frame, app: &mut App) {
                 .collect();
 
             f.render_stateful_widget(
-                List::new(items).block(bordered()),
+                List::new(items).block(palette.block(false)),
                 chunks[1],
                 &mut app.disc_list_state,
             );
@@ -221,7 +236,11 @@ pub fn render_disc_titles(f: &mut Frame, app: &mut App) {
         Paragraph::new(detail)
             .wrap(Wrap { trim: true })
             .scroll((app.detail_scroll, 0))
-            .block(bordered().title(format!(" {} ", t(lang, Msg::VideoInfo)))),
+            .block(
+                palette
+                    .block(false)
+                    .title(format!(" {} ", t(lang, Msg::VideoInfo))),
+            ),
         chunks[2],
     );
 
@@ -263,7 +282,7 @@ pub fn render_disc_titles(f: &mut Frame, app: &mut App) {
             ("q", t(lang, Msg::Quit)),
         ]
     };
-    f.render_widget(help(&keys), chunks[3]);
+    f.render_widget(help(palette, &keys), chunks[3]);
 }
 
 fn layout(f: &Frame) -> std::rc::Rc<[ratatui::layout::Rect]> {
@@ -279,29 +298,19 @@ fn layout(f: &Frame) -> std::rc::Rc<[ratatui::layout::Rect]> {
         .split(f.area())
 }
 
-fn bordered() -> Block<'static> {
-    Block::default()
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(Color::DarkGray))
-}
-
-fn title_bar(text: &str) -> Paragraph<'static> {
+fn title_bar(palette: super::theme::Palette, text: &str) -> Paragraph<'static> {
     Paragraph::new(text.to_string())
-        .style(
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        )
+        .style(palette.heading())
         .alignment(Alignment::Center)
-        .block(bordered())
+        .block(palette.block(false))
 }
 
-fn help(keys: &[(&str, &str)]) -> Paragraph<'static> {
+fn help(palette: super::theme::Palette, keys: &[(&str, &str)]) -> Paragraph<'static> {
     let spans: Vec<Span> = keys
         .iter()
         .flat_map(|(key, label)| {
             [
-                Span::styled((*key).to_string(), Style::default().fg(Color::Yellow)),
+                Span::styled((*key).to_string(), palette.key_hint()),
                 Span::raw(format!("\u{a0}{label}  ")),
             ]
         })

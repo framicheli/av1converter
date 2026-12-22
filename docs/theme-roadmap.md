@@ -1,6 +1,6 @@
 # 4.0theme — Ratatui redesign plan
 
-Branch: `4.0theme` · Base: local `4.0` at `7493281` · Status: phases 0–1 complete · Next: phase 2 (screen integration)
+Branch: `4.0theme` · Base: local `4.0` at `7493281` · Status: phases 0–2 complete · Next: phase 3 (Settings and persistence)
 
 ## Goal and sequencing
 
@@ -59,13 +59,20 @@ Use one checklist so that layout work cannot outrun theme coverage. Make exactly
 
 ## 2. Make every existing screen theme-aware
 
-- [ ] Pass the effective theme from the current `App` through the render entry points, including `render_too_small` and overlay helpers that do not currently take `App`. Resolve the theme once per draw where practical. Use synthetic app state in tests before exposing the selector.
-- [ ] Group A: migrate `common.rs`, `mod.rs`, `home.rs`, `config_screen.rs` (including Dependencies) and `queue.rs`. Keep layout and key hints intact so color regressions are easy to isolate.
-- [ ] Group B: migrate `explorer.rs`, `disc.rs`, `file_confirm.rs`, `track_config.rs`, `dv_dialog.rs`, `confirm_dialog.rs` and `finish.rs`. Check warnings, selected/focused combinations, disabled controls and empty lists individually.
-- [ ] Audit `rg 'Color::|\.fg\(|\.bg\(' src/ui`. Explain any production color literals outside palette definitions. Check blank cells, gutters, scrolling lists and areas previously covered by dialogs for stale styles.
-- [ ] Render two independent apps with different themes in the same test. Switch dark → light → monochrome in one backend and close an overlay. Assert the other app is unaffected and no old background remains.
+- [x] Pass the effective theme from the current `App` through the render entry points, including `render_too_small` and overlay helpers that do not currently take `App`. Resolve the theme once per draw where practical. Use synthetic app state in tests before exposing the selector.
+- [x] Group A: migrate `common.rs`, `mod.rs`, `home.rs`, `config_screen.rs` (including Dependencies) and `queue.rs`. Keep layout and key hints intact so color regressions are easy to isolate.
+- [x] Group B: migrate `explorer.rs`, `disc.rs`, `file_confirm.rs`, `track_config.rs`, `dv_dialog.rs`, `confirm_dialog.rs` and `finish.rs`. Check warnings, selected/focused combinations, disabled controls and empty lists individually.
+- [x] Audit `rg 'Color::|\.fg\(|\.bg\(' src/ui`. Explain any production color literals outside palette definitions. Check blank cells, gutters, scrolling lists and areas previously covered by dialogs for stale styles.
+- [x] Render two independent apps with different themes in the same test. Switch dark → light → monochrome in one backend and close an overlay. Assert the other app is unaffected and no old background remains.
 
 **Exit:** all routes, including startup errors and resize warnings, can render under every theme without changing the meaning of any key or status.
+
+### Phase 2 review
+
+- `App` resolves the default palette once per client using `TERM` and `COLORTERM`. `ui::render` paints the canvas, then the active screen or resize notice, then overlays in the original order. Pre-TUI CLI errors remain plain text. No input, daemon or encoding behavior changed.
+- Audit: no literal drawing colors remain outside `theme.rs`. The only production `Color::Reset` in `common.rs` checks whether selection needs reverse video on inherited surfaces. The only remaining transitional dead-code expectation covers selector metadata until phase 3.
+- `TestBackend` checks all ten routes under all eight palettes at minimum width, with an overlay, and one column below minimum. A second test verifies dark → light → monochrome redraws, modal dismissal and independent clients. Real terminal color reproduction, including SSH, remains a manual check.
+- Formatting, pedantic Clippy, locked all-target check on Rust 1.100.0 and all 707 tests passed (693 unit, 14 integration). Updated the README, usage guide and changelog.
 
 ## 3. Add Settings → Appearance → Theme
 

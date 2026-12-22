@@ -1,12 +1,12 @@
-use super::common::{create_menu_item, message_color, wrapped_rows};
+use super::common::{create_menu_item, wrapped_rows};
 use crate::app::App;
 use crate::i18n::{Msg, t};
 use ratatui::{
     Frame,
     layout::{Alignment, Constraint, Direction, Layout, Rect},
-    style::{Color, Modifier, Style},
+    style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap},
+    widgets::{List, ListItem, ListState, Paragraph, Wrap},
 };
 
 /// Entries in the home menu.
@@ -14,6 +14,7 @@ pub const MENU_ITEMS: usize = 6;
 
 #[allow(clippy::too_many_lines)]
 pub fn render_home(f: &mut Frame, app: &App) {
+    let palette = app.palette;
     // Notice text width: the frame minus the 2-cell margins and the borders.
     let notice_rows = app.message.as_deref().map_or(0, |msg| {
         wrapped_rows(msg, f.area().width.saturating_sub(6)).min(4) + 2
@@ -42,25 +43,20 @@ pub fn render_home(f: &mut Frame, app: &App) {
 
     // Title
     let title = Paragraph::new(t(lang, Msg::AppTitle))
-        .style(
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        )
-        .alignment(Alignment::Center)
-        .block(Block::default().borders(Borders::NONE));
+        .style(palette.heading())
+        .alignment(Alignment::Center);
     f.render_widget(title, chunks[0]);
 
     // Notice area, shown only while a message is set
     if let Some(ref msg) = app.message {
         let message = Paragraph::new(msg.as_str())
-            .style(Style::default().fg(message_color(app.message_kind)))
+            .style(Style::default().fg(palette.message(app.message_kind)))
             .alignment(Alignment::Center)
             .wrap(Wrap { trim: true })
             .block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .border_style(Style::default().fg(message_color(app.message_kind)))
+                palette
+                    .block(false)
+                    .border_style(Style::default().fg(palette.message(app.message_kind)))
                     .title(format!(" {} ", t(lang, Msg::Notice))),
             );
         f.render_widget(message, chunks[1]);
@@ -85,14 +81,13 @@ pub fn render_home(f: &mut Frame, app: &App) {
     let menu_items: Vec<ListItem> = labels
         .iter()
         .enumerate()
-        .map(|(index, label)| create_menu_item(label, index, app.home_index))
+        .map(|(index, label)| create_menu_item(palette, label, index, app.home_index))
         .collect();
 
     let menu = List::new(menu_items)
         .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(Color::DarkGray))
+            palette
+                .block(true)
                 .title(format!(" {} ", t(lang, Msg::MenuTitle))),
         )
         .highlight_style(Style::default().add_modifier(Modifier::BOLD));
@@ -102,87 +97,84 @@ pub fn render_home(f: &mut Frame, app: &App) {
 
     // Encoder & dependency status
     let status_info = render_status_info(app);
-    let status_widget = Paragraph::new(status_info)
-        .alignment(Alignment::Center)
-        .block(Block::default().borders(Borders::NONE));
+    let status_widget = Paragraph::new(status_info).alignment(Alignment::Center);
     f.render_widget(status_widget, chunks[3]);
 
     // VMAF Info line
     let vmaf_info = render_vmaf_info(app);
-    let vmaf_widget = Paragraph::new(vmaf_info)
-        .alignment(Alignment::Center)
-        .block(Block::default().borders(Borders::NONE));
+    let vmaf_widget = Paragraph::new(vmaf_info).alignment(Alignment::Center);
     f.render_widget(vmaf_widget, chunks[4]);
 
     // Help
     let help_text = Line::from(vec![
-        Span::styled("↑↓", Style::default().fg(Color::Yellow)),
+        Span::styled("↑↓", palette.key_hint()),
         Span::raw(format!("\u{a0}{}  ", t(lang, Msg::Navigate))),
-        Span::styled("Enter", Style::default().fg(Color::Yellow)),
+        Span::styled("Enter", palette.key_hint()),
         Span::raw(format!("\u{a0}{}  ", t(lang, Msg::Select))),
     ]);
     let mut help_text = help_text;
     if app.can_return_to_queue() {
-        help_text.push_span(Span::styled("Esc", Style::default().fg(Color::Yellow)));
+        help_text.push_span(Span::styled("Esc", palette.key_hint()));
         help_text.push_span(Span::raw(format!("\u{a0}{}  ", t(lang, Msg::BackToQueue))));
     }
-    help_text.push_span(Span::styled("q", Style::default().fg(Color::Yellow)));
+    help_text.push_span(Span::styled("q", palette.key_hint()));
     help_text.push_span(Span::raw(format!("\u{a0}{}", t(lang, Msg::Quit))));
 
     let help = Paragraph::new(help_text)
         .alignment(Alignment::Center)
-        .block(Block::default().borders(Borders::NONE))
         .wrap(Wrap { trim: true });
     f.render_widget(help, chunks[5]);
 }
 
 fn render_status_info(app: &App) -> Line<'static> {
+    let palette = app.palette;
     let lang = app.config.language;
     if !app.encoder_deps {
         return Line::from(vec![
-            Span::styled("⚠ ", Style::default().fg(Color::Yellow)),
+            Span::styled("⚠ ", Style::new().fg(palette.warning)),
             Span::styled(
                 format!("{}: {}", t(lang, Msg::EncoderLabel), app.config.encoder),
-                Style::default().fg(Color::Yellow),
+                Style::default().fg(palette.warning),
             ),
         ]);
     }
     let encoder_span = Span::styled(
         format!("{}: {}", t(lang, Msg::EncoderLabel), app.config.encoder),
-        Style::default().fg(Color::Cyan),
+        Style::default().fg(palette.accent),
     );
 
     Line::from(vec![encoder_span])
 }
 
 fn render_vmaf_info(app: &App) -> Line<'static> {
+    let palette = app.palette;
     let lang = app.config.language;
     if !app.config.quality.vmaf_enabled {
         return Line::from(vec![Span::styled(
             t(lang, Msg::VmafDisabled),
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(palette.muted),
         )]);
     }
 
     // Only libvmaf decides whether the configured verification can run
     if app.deps && app.vmaf_deps {
         Line::from(vec![
-            Span::styled("✓ ", Style::default().fg(Color::Green)),
+            Span::styled("✓ ", Style::default().fg(palette.success)),
             Span::raw(t(lang, Msg::VmafEnabledOpen)),
             Span::styled(
                 format!("{:.0}", app.config.quality.vmaf_threshold),
                 Style::default()
-                    .fg(Color::Green)
+                    .fg(palette.success)
                     .add_modifier(Modifier::BOLD),
             ),
             Span::raw(")"),
         ])
     } else {
         Line::from(vec![
-            Span::styled("⚠ ", Style::default().fg(Color::Yellow)),
+            Span::styled("⚠ ", Style::new().fg(palette.warning)),
             Span::styled(
                 t(lang, Msg::DepsNotAvailable),
-                Style::default().fg(Color::Yellow),
+                Style::default().fg(palette.warning),
             ),
         ])
     }

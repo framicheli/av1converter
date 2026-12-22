@@ -9,6 +9,7 @@
 
 ### Changed
 
+- The terminal UI uses Catppuccin Mocha across screens and dialogs on truecolor and 256-color terminals. Basic terminals keep their own foreground and background colors.
 - All terminal sessions share the daemon’s queue. Leaving track configuration keeps the job waiting, and closing a terminal leaves staged rips intact.
 - Building from source now requires Rust 1.100.
 - `av1converter --start`, `--status` and `--install-service` print the bare listening address; no printed URL carries the access token any more.

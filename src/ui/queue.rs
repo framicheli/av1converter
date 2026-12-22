@@ -1,4 +1,4 @@
-use super::common::{get_vmaf_color, translate_reason};
+use super::common::translate_reason;
 use crate::app::{App, DiscState};
 use crate::i18n::{Language, Msg, t};
 use crate::queue::JobStatus;
@@ -6,14 +6,15 @@ use crate::utils::{format_duration, format_file_size};
 use ratatui::{
     Frame,
     layout::{Alignment, Constraint, Direction, Layout},
-    style::{Color, Modifier, Style},
+    style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Gauge, List, ListItem, Paragraph, Wrap},
+    widgets::{Gauge, List, ListItem, Paragraph, Wrap},
 };
 use std::fmt::Write;
 
 #[allow(clippy::too_many_lines)]
 pub fn render_queue(f: &mut Frame, app: &mut App) {
+    let palette = app.palette;
     let lang = app.config.language;
 
     // The detail panel below the list always reflects the job at the cursor,
@@ -134,27 +135,19 @@ pub fn render_queue(f: &mut Frame, app: &mut App) {
     );
 
     let title = Paragraph::new(title_text)
-        .style(
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        )
+        .style(palette.heading())
         .alignment(Alignment::Center)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(Color::DarkGray)),
-        );
+        .block(palette.block(false));
     f.render_widget(title, chunks[0]);
 
     if let Some(ref msg) = app.message {
-        let color = crate::ui::common::message_color(app.message_kind);
+        let color = palette.message(app.message_kind);
         let notice = Paragraph::new(msg.as_str())
             .style(Style::default().fg(color))
             .wrap(Wrap { trim: true })
             .block(
-                Block::default()
-                    .borders(Borders::ALL)
+                palette
+                    .block(false)
                     .border_style(Style::default().fg(color)),
             );
         f.render_widget(notice, chunks[1]);
@@ -170,6 +163,7 @@ pub fn render_queue(f: &mut Frame, app: &mut App) {
             let is_current = i == app.queue.current_job_index && app.encoding_active;
             let is_cursor = i == app.queue_cursor;
             create_queue_item(
+                palette,
                 &queue_item_name(job, lang),
                 &job.status,
                 is_current,
@@ -181,9 +175,8 @@ pub fn render_queue(f: &mut Frame, app: &mut App) {
         .collect();
 
     let list = List::new(items).block(
-        Block::default()
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(Color::DarkGray))
+        palette
+            .block(false)
             .title(format!(" {} ", t(lang, Msg::Files))),
     );
     app.queue_list_state.select(Some(app.queue_cursor));
@@ -211,25 +204,15 @@ pub fn render_queue(f: &mut Frame, app: &mut App) {
             );
 
             let gauge = Gauge::default()
-                .block(
-                    Block::default()
-                        .borders(Borders::ALL)
-                        .border_style(Style::default().fg(Color::DarkGray))
-                        .title(format!(" {} ", job.filename())),
-                )
-                .gauge_style(Style::default().fg(Color::Cyan).bg(Color::DarkGray))
+                .block(palette.block(false).title(format!(" {} ", job.filename())))
+                .gauge_style(palette.progress())
                 .ratio(progress.clamp(0.0, 100.0) / 100.0)
                 .label(label);
             f.render_widget(gauge, chunks[3]);
         } else if let JobStatus::Searching { progress } = &job.status {
             let gauge = Gauge::default()
-                .block(
-                    Block::default()
-                        .borders(Borders::ALL)
-                        .border_style(Style::default().fg(Color::DarkGray))
-                        .title(format!(" {} ", job.filename())),
-                )
-                .gauge_style(Style::default().fg(Color::Cyan).bg(Color::DarkGray))
+                .block(palette.block(false).title(format!(" {} ", job.filename())))
+                .gauge_style(palette.progress())
                 .ratio(progress.clamp(0.0, 100.0) / 100.0)
                 .label(format!(
                     "{progress:.1}%  |  {}",
@@ -243,13 +226,8 @@ pub fn render_queue(f: &mut Frame, app: &mut App) {
                 t(lang, Msg::StatusRipping)
             };
             let gauge = Gauge::default()
-                .block(
-                    Block::default()
-                        .borders(Borders::ALL)
-                        .border_style(Style::default().fg(Color::DarkGray))
-                        .title(format!(" {} ", job.filename())),
-                )
-                .gauge_style(Style::default().fg(Color::Magenta).bg(Color::DarkGray))
+                .block(palette.block(false).title(format!(" {} ", job.filename())))
+                .gauge_style(palette.progress())
                 .ratio(progress.clamp(0.0, 100.0) / 100.0)
                 .label(format!("{progress:.1}%  |  {label}"));
             f.render_widget(gauge, chunks[3]);
@@ -303,9 +281,8 @@ pub fn render_queue(f: &mut Frame, app: &mut App) {
                 .wrap(Wrap { trim: true })
                 .scroll((app.detail_scroll, 0))
                 .block(
-                    Block::default()
-                        .borders(Borders::ALL)
-                        .border_style(Style::default().fg(Color::DarkGray))
+                    palette
+                        .block(false)
                         .title(format!(" {} ", t(lang, Msg::Status))),
                 );
             f.render_widget(status, chunks[3]);
@@ -314,51 +291,51 @@ pub fn render_queue(f: &mut Frame, app: &mut App) {
 
     // Help
     let mut help_spans = vec![
-        Span::styled("↑↓", Style::default().fg(Color::Yellow)),
+        Span::styled("↑↓", palette.key_hint()),
         Span::raw(format!("\u{a0}{}  ", t(lang, Msg::Navigate))),
     ];
     if app.has_jobs_awaiting_config() {
-        help_spans.push(Span::styled("Enter", Style::default().fg(Color::Yellow)));
+        help_spans.push(Span::styled("Enter", palette.key_hint()));
         help_spans.push(Span::raw(format!(
             "\u{a0}{}  ",
             t(lang, Msg::ConfirmTracks)
         )));
     } else if app.can_navigate_to_finish() {
-        help_spans.push(Span::styled("Enter", Style::default().fg(Color::Yellow)));
+        help_spans.push(Span::styled("Enter", palette.key_hint()));
         help_spans.push(Span::raw(format!("\u{a0}{}  ", t(lang, Msg::Continue))));
     }
     if app.is_track_configurable(app.queue_cursor) {
-        help_spans.push(Span::styled("t", Style::default().fg(Color::Yellow)));
+        help_spans.push(Span::styled("t", palette.key_hint()));
         help_spans.push(Span::raw(format!("\u{a0}{}  ", t(lang, Msg::TracksTitle))));
     }
-    help_spans.push(Span::styled("a", Style::default().fg(Color::Yellow)));
+    help_spans.push(Span::styled("a", palette.key_hint()));
     help_spans.push(Span::raw(format!("\u{a0}{}  ", t(lang, Msg::AddToQueue))));
     if app.can_clear_finished() {
-        help_spans.push(Span::styled("C", Style::default().fg(Color::Yellow)));
+        help_spans.push(Span::styled("C", palette.key_hint()));
         help_spans.push(Span::raw(format!(
             "\u{a0}{}  ",
             t(lang, Msg::ClearFinished)
         )));
     }
     if app.can_remove_job(app.queue_cursor) {
-        help_spans.push(Span::styled("x", Style::default().fg(Color::Yellow)));
+        help_spans.push(Span::styled("x", palette.key_hint()));
         help_spans.push(Span::raw(format!(
             "\u{a0}{}  ",
             t(lang, Msg::RemoveFromQueue)
         )));
     }
     if app.queue.can_move_ready_up(app.queue_cursor) {
-        help_spans.push(Span::styled("K", Style::default().fg(Color::Yellow)));
+        help_spans.push(Span::styled("K", palette.key_hint()));
         help_spans.push(Span::raw(format!("\u{a0}{}  ", t(lang, Msg::MoveUp))));
     }
     if app.disc_state == DiscState::Cancelling {
         help_spans.push(Span::styled(
             t(lang, Msg::Cancelling),
-            Style::default().fg(Color::Yellow),
+            Style::default().fg(palette.warning),
         ));
         help_spans.push(Span::raw("  "));
     } else if app.work_active() {
-        help_spans.push(Span::styled("Esc", Style::default().fg(Color::Yellow)));
+        help_spans.push(Span::styled("Esc", palette.key_hint()));
         let cancel_action = if app.disc_operation_active() {
             Msg::CancelDiscTitle
         } else if app.analysis_active() {
@@ -368,38 +345,34 @@ pub fn render_queue(f: &mut Frame, app: &mut App) {
         };
         help_spans.push(Span::raw(format!("\u{a0}{}  ", t(lang, cancel_action))));
     } else {
-        help_spans.push(Span::styled("Esc", Style::default().fg(Color::Yellow)));
+        help_spans.push(Span::styled("Esc", palette.key_hint()));
         help_spans.push(Span::raw(format!("\u{a0}{}  ", t(lang, Msg::Back))));
     }
     if app.analysis_active() && app.disc_operation_active() {
-        help_spans.push(Span::styled("A", Style::default().fg(Color::Yellow)));
+        help_spans.push(Span::styled("A", palette.key_hint()));
         help_spans.push(Span::raw(format!(
             "\u{a0}{}  ",
             t(lang, Msg::CancelAnalysisTitle)
         )));
     }
     if app.encoding_active && (app.disc_operation_active() || app.analysis_active()) {
-        help_spans.push(Span::styled("E", Style::default().fg(Color::Yellow)));
+        help_spans.push(Span::styled("E", palette.key_hint()));
         help_spans.push(Span::raw(format!(
             "\u{a0}{}  ",
             t(lang, Msg::CancelEncodingTitle)
         )));
     }
-    help_spans.push(Span::styled(
-        "PgUp/PgDn",
-        Style::default().fg(Color::Yellow),
-    ));
+    help_spans.push(Span::styled("PgUp/PgDn", palette.key_hint()));
     help_spans.push(Span::raw(format!(
         "\u{a0}{}  ",
         t(lang, Msg::ScrollDetails)
     )));
-    help_spans.push(Span::styled("q", Style::default().fg(Color::Yellow)));
+    help_spans.push(Span::styled("q", palette.key_hint()));
     help_spans.push(Span::raw(format!("\u{a0}{}", t(lang, Msg::Quit))));
     let help_text = Line::from(help_spans);
 
     let help = Paragraph::new(help_text)
         .alignment(Alignment::Center)
-        .block(Block::default().borders(Borders::NONE))
         .wrap(Wrap { trim: true });
     f.render_widget(help, chunks[4]);
 }
@@ -415,6 +388,7 @@ fn queue_item_name(job: &crate::queue::EncodingJob, lang: Language) -> String {
 
 #[allow(clippy::too_many_lines)]
 fn create_queue_item(
+    palette: super::theme::Palette,
     name: &str,
     status: &JobStatus,
     is_current: bool,
@@ -433,58 +407,58 @@ fn create_queue_item(
 
     match status {
         JobStatus::Pending => ListItem::new(format!("{prefix}○ {name}"))
-            .style(Style::default().fg(Color::DarkGray).add_modifier(bold_mod)),
+            .style(Style::default().fg(palette.muted).add_modifier(bold_mod)),
         JobStatus::Analyzing => ListItem::new(format!(
             "{prefix}◐ {name} {}",
             t(lang, Msg::StatusAnalyzing)
         ))
-        .style(Style::default().fg(Color::Yellow).add_modifier(bold_mod)),
+        .style(Style::default().fg(palette.warning).add_modifier(bold_mod)),
         JobStatus::AwaitingConfig => ListItem::new(format!(
             "{prefix}◑ {name} {}",
             t(lang, Msg::StatusConfiguring)
         ))
-        .style(Style::default().fg(Color::Blue).add_modifier(bold_mod)),
+        .style(Style::default().fg(palette.info).add_modifier(bold_mod)),
         JobStatus::Ready => {
             ListItem::new(format!("{prefix}● {name} {}", t(lang, Msg::StatusReady)))
-                .style(Style::default().fg(Color::Blue).add_modifier(bold_mod))
+                .style(Style::default().fg(palette.info).add_modifier(bold_mod))
         }
         JobStatus::Encoding { progress } => {
             ListItem::new(format!("{prefix}▶ {name} {progress:.1}%{crf_str}"))
-                .style(Style::default().fg(Color::Cyan).add_modifier(bold_mod))
+                .style(Style::default().fg(palette.accent).add_modifier(bold_mod))
         }
         JobStatus::Searching { progress } => ListItem::new(format!(
             "{prefix}◇ {name} {} {progress:.1}%",
             t(lang, Msg::StatusSearching)
         ))
-        .style(Style::default().fg(Color::Cyan).add_modifier(bold_mod)),
+        .style(Style::default().fg(palette.accent).add_modifier(bold_mod)),
         JobStatus::Ripping { progress } => ListItem::new(format!(
             "{prefix}⟳ {name} {} {progress:.1}%",
             t(lang, Msg::StatusRipping)
         ))
-        .style(Style::default().fg(Color::Magenta).add_modifier(bold_mod)),
+        .style(Style::default().fg(palette.accent).add_modifier(bold_mod)),
         JobStatus::Verifying => ListItem::new(format!(
             "{prefix}◈ {name} {}",
             t(lang, Msg::StatusVerifying)
         ))
-        .style(Style::default().fg(Color::Cyan).add_modifier(bold_mod)),
+        .style(Style::default().fg(palette.accent).add_modifier(bold_mod)),
         JobStatus::Done => ListItem::new(format!("{prefix}✓ {name} {}", t(lang, Msg::StatusDone)))
-            .style(Style::default().fg(Color::Green).add_modifier(bold_mod)),
+            .style(Style::default().fg(palette.success).add_modifier(bold_mod)),
         JobStatus::DoneVmafFailed { reason } => ListItem::new(Line::from(vec![
             Span::styled(
                 format!("{prefix}✓ {name} {} ", t(lang, Msg::StatusDone)),
-                Style::default().fg(Color::Green).add_modifier(bold_mod),
+                Style::default().fg(palette.success).add_modifier(bold_mod),
             ),
             Span::styled(
                 format!("(VMAF: {reason})"),
-                Style::default().fg(Color::Yellow).add_modifier(bold_mod),
+                Style::default().fg(palette.warning).add_modifier(bold_mod),
             ),
         ])),
         JobStatus::DoneWithVmaf { score } => {
-            let vmaf_color = get_vmaf_color(*score);
+            let vmaf_color = palette.vmaf(*score);
             ListItem::new(Line::from(vec![
                 Span::styled(
                     format!("{prefix}✓ {name} {} ", t(lang, Msg::StatusDone)),
-                    Style::default().fg(Color::Green).add_modifier(bold_mod),
+                    Style::default().fg(palette.success).add_modifier(bold_mod),
                 ),
                 Span::styled(
                     format!("VMAF: {score:.1}"),
@@ -496,7 +470,7 @@ fn create_queue_item(
             "{prefix}⊘ {name} ({})",
             translate_reason(lang, reason)
         ))
-        .style(Style::default().fg(Color::Yellow).add_modifier(bold_mod)),
+        .style(Style::default().fg(palette.warning).add_modifier(bold_mod)),
         // Only the first line of a multi-line message; a `ListItem` renders
         // one row per embedded newline. The detail panel wraps the full text.
         JobStatus::Error { message } => ListItem::new(format!(
@@ -504,17 +478,17 @@ fn create_queue_item(
             t(lang, Msg::Error),
             message.lines().next().unwrap_or_default()
         ))
-        .style(Style::default().fg(Color::Red).add_modifier(bold_mod)),
+        .style(Style::default().fg(palette.danger).add_modifier(bold_mod)),
         JobStatus::QualityWarning {
             vmaf,
             min_score,
             threshold,
         } => {
-            let vmaf_color = get_vmaf_color(*vmaf);
+            let vmaf_color = palette.vmaf(*vmaf);
             ListItem::new(Line::from(vec![
                 Span::styled(
                     format!("{prefix}⚠ {name} "),
-                    Style::default().fg(Color::Yellow).add_modifier(bold_mod),
+                    Style::default().fg(palette.warning).add_modifier(bold_mod),
                 ),
                 Span::styled(
                     format!("VMAF: {vmaf:.1}"),
@@ -525,7 +499,7 @@ fn create_queue_item(
                         " {} < {threshold:.0}",
                         t(lang, Msg::VmafMinScore).replace("{score}", &format!("{min_score:.1}"))
                     ),
-                    Style::default().fg(Color::Red).add_modifier(bold_mod),
+                    Style::default().fg(palette.danger).add_modifier(bold_mod),
                 ),
             ]))
         }
@@ -557,7 +531,9 @@ mod tests {
 
     #[test]
     fn a_searching_row_shows_the_phase_and_its_progress() {
+        use crate::ui::theme::{ColorDepth, Theme};
         let item = super::create_queue_item(
+            Theme::default().palette(ColorDepth::TrueColor),
             "film.mkv",
             &crate::queue::JobStatus::Searching { progress: 42.0 },
             false,

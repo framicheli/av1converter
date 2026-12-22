@@ -27,6 +27,13 @@ pub enum ColorDepth {
 }
 
 impl ColorDepth {
+    pub fn detect() -> Self {
+        Self::from_hints(
+            &std::env::var("TERM").unwrap_or_default(),
+            &std::env::var("COLORTERM").unwrap_or_default(),
+        )
+    }
+
     /// Resolve TERM and COLORTERM once at startup, independent of transport.
     pub fn from_hints(term: &str, colorterm: &str) -> Self {
         if term == "dumb" {
@@ -60,6 +67,10 @@ pub struct Palette {
     pub danger: Color,
 }
 
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "Theme selector metadata for Settings")
+)]
 impl Theme {
     pub const ALL: [Self; 8] = [
         Self::CatppuccinMocha,
@@ -93,7 +104,9 @@ impl Theme {
         let len = Self::ALL.len();
         Self::ALL[(index + if forward { 1 } else { len - 1 }) % len]
     }
+}
 
+impl Theme {
     /// Each swatch pairs an RGB value with a hand-picked xterm-256 equivalent.
     /// Basic terminals keep their own surface colors rather than approximating
     /// light and dark backgrounds with the user's configurable ANSI colors.
@@ -207,7 +220,7 @@ impl Palette {
         danger: Color::Reset,
     };
 
-    pub(super) const ANSI: Self = Self {
+    const ANSI: Self = Self {
         accent: Color::Cyan,
         info: Color::Cyan,
         success: Color::Green,

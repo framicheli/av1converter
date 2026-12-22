@@ -204,6 +204,8 @@ impl RemoteSession {
 // Flat screen-state flags, read one at a time.
 #[allow(clippy::struct_excessive_bools)]
 pub struct App {
+    /// Resolved for this terminal only; daemon snapshots never replace it.
+    pub palette: crate::ui::theme::Palette,
     pub current_screen: Screen,
     pub should_quit: bool,
     pub selection_mode: SelectionMode,
@@ -802,6 +804,8 @@ impl App {
         };
 
         Self {
+            palette: crate::ui::theme::Theme::default()
+                .palette(crate::ui::theme::ColorDepth::detect()),
             current_screen: Screen::Home,
             should_quit: false,
             selection_mode: SelectionMode::File,

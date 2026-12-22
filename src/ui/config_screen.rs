@@ -1,13 +1,13 @@
-use super::common::{message_color, wrapped_rows};
+use super::common::wrapped_rows;
 use crate::app::App;
 use crate::config::{AppConfig, AudioMode, CrfMode, EncodingPreset, QualityPreset};
 use crate::i18n::{Msg, t};
 use ratatui::{
     Frame,
     layout::{Alignment, Constraint, Direction, Layout},
-    style::{Color, Modifier, Style},
+    style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap},
+    widgets::{List, ListItem, ListState, Paragraph, Wrap},
 };
 
 /// How a config item's value is changed.
@@ -764,12 +764,13 @@ fn dep_label(key: &str) -> Msg {
 /// Render the read-only Dependencies screen: one row per prerequisite with
 /// its status and the install command for this machine.
 pub fn render_deps_screen(f: &mut Frame, app: &App) {
+    let palette = app.palette;
     let lang = app.config.language;
 
     let help_text = Line::from(vec![
-        Span::styled("y", Style::default().fg(Color::Yellow)),
+        Span::styled("y", palette.key_hint()),
         Span::raw(format!("\u{a0}{}  ", t(lang, Msg::DepCopyCommand))),
-        Span::styled("Esc", Style::default().fg(Color::Yellow)),
+        Span::styled("Esc", palette.key_hint()),
         Span::raw(format!("\u{a0}{}", t(lang, Msg::Back))),
     ]);
 
@@ -777,7 +778,7 @@ pub fn render_deps_screen(f: &mut Frame, app: &App) {
         Line::from(Span::styled(
             msg.clone(),
             Style::default()
-                .fg(message_color(app.message_kind))
+                .fg(palette.message(app.message_kind))
                 .add_modifier(Modifier::BOLD),
         ))
     });
@@ -798,17 +799,9 @@ pub fn render_deps_screen(f: &mut Frame, app: &App) {
         .split(f.area());
 
     let title = Paragraph::new(t(lang, Msg::DepsTitle))
-        .style(
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        )
+        .style(palette.heading())
         .alignment(Alignment::Center)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(Color::DarkGray)),
-        );
+        .block(palette.block(false));
     f.render_widget(title, chunks[0]);
 
     let items: Vec<ListItem> = app
@@ -818,9 +811,9 @@ pub fn render_deps_screen(f: &mut Frame, app: &App) {
         .map(|(i, dep)| {
             let prefix = if i == app.deps_selected { "> " } else { "  " };
             let (mark, mark_color, status, status_color) = if dep.installed {
-                ("✓", Color::Green, Msg::DepInstalled, Color::Green)
+                ("✓", palette.success, Msg::DepInstalled, palette.success)
             } else {
-                ("✗", Color::Red, Msg::DepMissing, Color::Red)
+                ("✗", palette.danger, Msg::DepMissing, palette.danger)
             };
             let first = Line::from(vec![
                 Span::styled(format!("{prefix}{mark} "), Style::default().fg(mark_color)),
@@ -831,11 +824,11 @@ pub fn render_deps_screen(f: &mut Frame, app: &App) {
             if !dep.installed {
                 let hint = match dep.command {
                     Some(cmd) => {
-                        Span::styled(format!("   → {cmd}"), Style::default().fg(Color::DarkGray))
+                        Span::styled(format!("   → {cmd}"), Style::default().fg(palette.muted))
                     }
                     None => Span::styled(
                         format!("   → {}", t(lang, Msg::DepNoCommand)),
-                        Style::default().fg(Color::Yellow),
+                        Style::default().fg(palette.warning),
                     ),
                 };
                 lines.push(Line::from(hint));
@@ -847,9 +840,8 @@ pub fn render_deps_screen(f: &mut Frame, app: &App) {
     let mut list_state = ListState::default();
     list_state.select(Some(app.deps_selected));
     let list = List::new(items).block(
-        Block::default()
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(Color::DarkGray))
+        palette
+            .block(false)
             .title(format!(" {} ", t(lang, Msg::DepsTitle))),
     );
     f.render_stateful_widget(list, chunks[1], &mut list_state);
@@ -865,15 +857,16 @@ pub fn render_deps_screen(f: &mut Frame, app: &App) {
 
 #[allow(clippy::too_many_lines)]
 pub fn render_config_screen(f: &mut Frame, app: &App) {
+    let palette = app.palette;
     let lang = app.config.language;
 
     let help_text = if app.config_edit_buffer.is_some() {
         Line::from(vec![
-            Span::styled("←→", Style::default().fg(Color::Yellow)),
+            Span::styled("←→", palette.key_hint()),
             Span::raw(format!("\u{a0}{}  ", t(lang, Msg::Navigate))),
-            Span::styled("Enter", Style::default().fg(Color::Yellow)),
+            Span::styled("Enter", palette.key_hint()),
             Span::raw(format!("\u{a0}{}  ", t(lang, Msg::Confirm))),
-            Span::styled("Esc", Style::default().fg(Color::Yellow)),
+            Span::styled("Esc", palette.key_hint()),
             Span::raw(format!("\u{a0}{}", t(lang, Msg::Cancel))),
         ])
     } else {
@@ -882,13 +875,13 @@ pub fn render_config_screen(f: &mut Frame, app: &App) {
             .copied();
         let selected = selected_item.map(|item| item.kind);
         let mut spans = vec![
-            Span::styled("↑↓", Style::default().fg(Color::Yellow)),
+            Span::styled("↑↓", palette.key_hint()),
             Span::raw(format!("\u{a0}{}  ", t(lang, Msg::Navigate))),
-            Span::styled("←→", Style::default().fg(Color::Yellow)),
+            Span::styled("←→", palette.key_hint()),
             Span::raw(format!("\u{a0}{}  ", t(lang, Msg::Adjust))),
         ];
         if selected == Some(ConfigItemKind::Text) {
-            spans.push(Span::styled("Enter", Style::default().fg(Color::Yellow)));
+            spans.push(Span::styled("Enter", palette.key_hint()));
             spans.push(Span::raw(format!("\u{a0}{}  ", t(lang, Msg::EditText))));
         }
         if selected_item.is_some_and(|item| {
@@ -899,17 +892,17 @@ pub fn render_config_screen(f: &mut Frame, app: &App) {
                     | ConfigField::DiscStagingDirectory
             )
         }) {
-            spans.push(Span::styled("b", Style::default().fg(Color::Yellow)));
+            spans.push(Span::styled("b", palette.key_hint()));
             spans.push(Span::raw(format!("\u{a0}{}  ", t(lang, Msg::Browse))));
         }
         spans.extend([
-            Span::styled("d", Style::default().fg(Color::Yellow)),
+            Span::styled("d", palette.key_hint()),
             Span::raw(format!("\u{a0}{}  ", t(lang, Msg::DepsTitle))),
-            Span::styled("s", Style::default().fg(Color::Yellow)),
+            Span::styled("s", palette.key_hint()),
             Span::raw(format!("\u{a0}{}  ", t(lang, Msg::Save))),
-            Span::styled("Esc", Style::default().fg(Color::Yellow)),
+            Span::styled("Esc", palette.key_hint()),
             Span::raw(format!("\u{a0}{}  ", t(lang, Msg::Back))),
-            Span::styled("q", Style::default().fg(Color::Yellow)),
+            Span::styled("q", palette.key_hint()),
             Span::raw(format!("\u{a0}{}", t(lang, Msg::Quit))),
         ]);
         Line::from(spans)
@@ -919,14 +912,14 @@ pub fn render_config_screen(f: &mut Frame, app: &App) {
         Some(Line::from(Span::styled(
             msg.clone(),
             Style::default()
-                .fg(message_color(app.message_kind))
+                .fg(palette.message(app.message_kind))
                 .add_modifier(Modifier::BOLD),
         )))
     } else {
         selected_config_hint(app).map(|hint| {
             Line::from(Span::styled(
                 t(lang, hint),
-                Style::default().fg(Color::Yellow),
+                Style::default().fg(palette.warning),
             ))
         })
     };
@@ -949,49 +942,28 @@ pub fn render_config_screen(f: &mut Frame, app: &App) {
 
     // Title
     let title = Paragraph::new(t(lang, Msg::Configuration))
-        .style(
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        )
+        .style(palette.heading())
         .alignment(Alignment::Center)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(Color::DarkGray)),
-        );
+        .block(palette.block(false));
     f.render_widget(title, chunks[0]);
 
     // Config items
-    let items = build_config_items(
-        &app.config,
-        app.host_settings_read_only(),
-        app.config_selected,
-        app.config_edit_buffer.is_some(),
-        app.config_edit_buffer.as_deref().unwrap_or(""),
-        app.config_edit_cursor,
-        chunks[1].width.saturating_sub(2) as usize,
-    );
+    let items = build_config_items(app, chunks[1].width.saturating_sub(2) as usize);
 
     // Use a ListState to handle scrolling automatically
     let mut list_state = ListState::default();
     list_state.select(Some(app.config_selected));
 
     let list = List::new(items)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(Color::DarkGray))
-                .title(if app.config_is_dirty() {
-                    format!(
-                        " {} · {} ",
-                        t(lang, Msg::Settings),
-                        t(lang, Msg::UnsavedChanges)
-                    )
-                } else {
-                    format!(" {} ", t(lang, Msg::Settings))
-                }),
-        )
+        .block(palette.block(false).title(if app.config_is_dirty() {
+            format!(
+                " {} · {} ",
+                t(lang, Msg::Settings),
+                t(lang, Msg::UnsavedChanges)
+            )
+        } else {
+            format!(" {} ", t(lang, Msg::Settings))
+        }))
         .highlight_style(Style::default());
 
     f.render_stateful_widget(list, chunks[1], &mut list_state);
@@ -1036,15 +1008,14 @@ fn selected_config_hint(app: &App) -> Option<Msg> {
     }
 }
 
-fn build_config_items(
-    config: &AppConfig,
-    host_read_only: bool,
-    selected: usize,
-    editing: bool,
-    input_buffer: &str,
-    input_cursor: usize,
-    row_width: usize,
-) -> Vec<ListItem<'static>> {
+fn build_config_items(app: &App, row_width: usize) -> Vec<ListItem<'static>> {
+    let config = &app.config;
+    let palette = app.palette;
+    let host_read_only = app.host_settings_read_only();
+    let selected = app.config_selected;
+    let editing = app.config_edit_buffer.is_some();
+    let input_buffer = app.config_edit_buffer.as_deref().unwrap_or("");
+    let input_cursor = app.config_edit_cursor;
     visible_config_items(config)
         .iter()
         .enumerate()
@@ -1072,41 +1043,24 @@ fn build_config_items(
                 get_config_value(config, i)
             };
 
-            let label_style = if locked {
-                Style::default()
-                    .fg(Color::DarkGray)
-                    .add_modifier(Modifier::DIM)
+            let (label_style, value_style) = if locked {
+                (palette.disabled(), palette.disabled())
             } else if is_selected {
-                Style::default()
-                    .fg(Color::Cyan)
-                    .add_modifier(Modifier::BOLD)
+                (palette.selected(), palette.selected())
             } else {
-                Style::default()
-            };
-            let value_style = if locked {
-                Style::default()
-                    .fg(Color::DarkGray)
-                    .add_modifier(Modifier::DIM)
-            } else if is_selected {
-                Style::default()
-                    .fg(Color::Yellow)
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(Color::DarkGray)
+                (Style::default(), Style::default().fg(palette.muted))
             };
 
             let row = Line::from(vec![
                 Span::styled(label, label_style),
                 Span::styled(display_value, value_style),
-                Span::styled(hint.to_string(), Style::default().fg(Color::DarkGray)),
+                Span::styled(hint.to_string(), Style::default().fg(palette.muted)),
             ]);
             let mut lines = Vec::new();
             if let Some(group) = config_group(item.field) {
                 lines.push(Line::from(Span::styled(
                     t(config.language, group),
-                    Style::default()
-                        .fg(Color::Cyan)
-                        .add_modifier(Modifier::BOLD),
+                    palette.heading(),
                 )));
             }
             lines.push(row);

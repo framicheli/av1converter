@@ -8,10 +8,6 @@ mod file_confirm;
 mod finish;
 pub mod home;
 mod queue;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "Palette consumers land in phase 2")
-)]
 pub mod theme;
 mod track_config;
 
@@ -40,24 +36,50 @@ fn min_size(screen: crate::app::Screen) -> (u16, u16) {
     }
 }
 
-pub fn render_too_small(
-    f: &mut ratatui::Frame,
-    lang: crate::i18n::Language,
-    screen: crate::app::Screen,
-) {
-    use ratatui::layout::Alignment;
-    use ratatui::style::{Color, Style};
-    use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
+/// Draw the entire frame, including margins and overlays, with one client palette.
+pub fn render(f: &mut ratatui::Frame, app: &mut crate::app::App) {
+    use crate::app::Screen;
 
-    let (w, h) = min_size(screen);
-    let message = crate::i18n::t(lang, crate::i18n::Msg::TerminalTooSmall)
+    f.render_widget(ratatui::widgets::Clear, f.area());
+    app.palette.paint_canvas(f);
+    if terminal_too_small(app.current_screen, f.area()) {
+        render_too_small(f, app);
+    } else {
+        match app.current_screen {
+            Screen::Home => render_home(f, app),
+            Screen::FileExplorer => render_explorer(f, app),
+            Screen::FileConfirm => render_file_confirm(f, app),
+            Screen::DiscDrives => render_disc_drives(f, app),
+            Screen::DiscTitles => render_disc_titles(f, app),
+            Screen::TrackConfig => render_track_config(f, app),
+            Screen::Queue => render_queue(f, app),
+            Screen::Finish => render_finish(f, app),
+            Screen::Configuration => render_config_screen(f, app),
+            Screen::Dependencies => render_deps_screen(f, app),
+        }
+        if app.dv_dialog.is_some() && app.current_screen == Screen::TrackConfig {
+            render_dv_dialog(f, app);
+        }
+    }
+    if app.confirm_dialog.is_some() {
+        render_confirm_dialog(f, app);
+    }
+}
+
+fn render_too_small(f: &mut ratatui::Frame, app: &crate::app::App) {
+    use ratatui::layout::Alignment;
+    use ratatui::style::Style;
+    use ratatui::widgets::{Paragraph, Wrap};
+
+    let (w, h) = min_size(app.current_screen);
+    let message = crate::i18n::t(app.config.language, crate::i18n::Msg::TerminalTooSmall)
         .replace("{w}", &w.to_string())
         .replace("{h}", &h.to_string());
     let message = Paragraph::new(message)
         .alignment(Alignment::Center)
-        .style(Style::default().fg(Color::Yellow))
+        .style(Style::default().fg(app.palette.warning))
         .wrap(Wrap { trim: true })
-        .block(Block::default().borders(Borders::ALL));
+        .block(app.palette.block(false));
     f.render_widget(message, f.area());
 }
 
@@ -83,6 +105,131 @@ mod tests {
             .iter()
             .map(ratatui::buffer::Cell::symbol)
             .collect()
+    }
+
+    #[test]
+    fn every_screen_and_overlay_uses_only_the_current_palette() {
+        use super::theme::{ColorDepth, Theme};
+        let mut app = crate::app::tests::empty_app();
+        let mut job = EncodingJob::new("film.mkv".into());
+        job.status = JobStatus::AwaitingConfig;
+        app.queue.jobs.push(job);
+        app.set_message("Synthetic connection warning");
+        app.message_kind = MessageKind::Error;
+        for screen in [
+            Screen::Home,
+            Screen::FileExplorer,
+            Screen::FileConfirm,
+            Screen::DiscDrives,
+            Screen::DiscTitles,
+            Screen::TrackConfig,
+            Screen::Queue,
+            Screen::Finish,
+            Screen::Configuration,
+            Screen::Dependencies,
+        ] {
+            app.current_screen = screen;
+            app.queue.jobs[0].status = match screen {
+                Screen::Queue => JobStatus::Encoding { progress: 50.0 },
+                Screen::Finish => JobStatus::DoneWithVmaf { score: 93.0 },
+                _ => JobStatus::AwaitingConfig,
+            };
+            let (width, height) = super::min_size(screen);
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            for theme in Theme::ALL {
+                let p = theme.palette(ColorDepth::TrueColor);
+                app.palette = p;
+                let colors = [
+                    p.canvas, p.panel, p.border, p.text, p.muted, p.accent, p.info, p.success,
+                    p.warning, p.caution, p.danger,
+                ];
+                // Exercise each base screen, its modal, then the resize path.
+                for layer in 0..3 {
+                    app.dv_dialog = (layer == 1 && screen == Screen::TrackConfig).then_some(0);
+                    app.confirm_dialog = (layer == 1 && screen != Screen::TrackConfig)
+                        .then_some((ConfirmAction::ExitApp, false));
+                    let w = if layer == 2 { width - 1 } else { width };
+                    terminal.backend_mut().resize(w, height);
+                    terminal.draw(|f| super::render(f, &mut app)).unwrap();
+                    let buf = terminal.backend().buffer();
+                    assert_eq!(buf.area.width, w);
+                    assert!(
+                        buf.content().iter().any(|cell| cell.symbol() != " "),
+                        "{screen:?}"
+                    );
+                    for cell in buf.content() {
+                        assert!(
+                            colors.contains(&cell.fg) && colors.contains(&cell.bg),
+                            "{screen:?} {theme:?} layer {layer}: {cell:?}"
+                        );
+                    }
+                    if layer == 0 && screen == Screen::Queue {
+                        assert!(
+                            buf.content()
+                                .iter()
+                                .any(|cell| cell.symbol() == "█" && cell.fg == p.success)
+                        );
+                        assert!(
+                            buf.content()
+                                .iter()
+                                .any(|cell| cell.symbol() == "S" && cell.fg == p.danger)
+                        );
+                    }
+                    if layer == 2 {
+                        assert_eq!(buf[(0, 0)].fg, p.border);
+                        assert!(
+                            buf.content()
+                                .iter()
+                                .any(|cell| cell.fg == p.warning && cell.symbol() != " ")
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn closing_a_dialog_repaints_one_client_without_recoloring_another() {
+        use super::theme::{ColorDepth, Theme};
+        use ratatui::style::{Color, Modifier};
+        let mut first = crate::app::tests::empty_app();
+        let mut second = crate::app::tests::empty_app();
+        first.navigate_to_home();
+        second.navigate_to_home();
+        let mut a = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        let mut b = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        second.palette = Theme::Nord.palette(ColorDepth::TrueColor);
+        b.draw(|f| super::render(f, &mut second)).unwrap();
+        let original = b.backend().buffer().clone();
+        first.confirm_dialog = Some((ConfirmAction::ExitApp, false));
+        for theme in [Theme::CatppuccinMocha, Theme::CatppuccinLatte] {
+            first.palette = theme.palette(ColorDepth::TrueColor);
+            a.draw(|f| super::render(f, &mut first)).unwrap();
+            let buf = a.backend().buffer();
+            assert_eq!(buf[(0, 0)].bg, first.palette.canvas);
+            assert_eq!(buf[(40, 12)].bg, first.palette.panel);
+            assert!(
+                buf.content()
+                    .iter()
+                    .any(|cell| cell.bg == first.palette.success)
+            );
+        }
+        first.confirm_dialog = None;
+        first.palette = Theme::Monochrome.palette(ColorDepth::TrueColor);
+        a.draw(|f| super::render(f, &mut first)).unwrap();
+        let cells = a.backend().buffer().content();
+        assert!(
+            cells
+                .iter()
+                .all(|cell| cell.fg == Color::Reset && cell.bg == Color::Reset)
+        );
+        assert!(
+            cells
+                .iter()
+                .any(|cell| cell.symbol() == ">" && cell.modifier.contains(Modifier::REVERSED))
+        );
+        b.draw(|f| super::render(f, &mut second)).unwrap();
+        assert_eq!(b.backend().buffer(), &original);
     }
 
     #[test]
@@ -501,7 +648,9 @@ mod disc_screen_tests {
     /// An unmarked title uses the terminal's default foreground.
     #[test]
     fn unmarked_titles_use_the_default_foreground() {
+        use super::theme::{ColorDepth, Theme};
         let mut app = with_titles();
+        app.palette = Theme::TerminalDefault.palette(ColorDepth::TrueColor);
         let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
         terminal
             .draw(|f| super::render_disc_titles(f, &mut app))

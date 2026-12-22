@@ -1,17 +1,17 @@
 use crate::analyzer::{DvMode, HdrType};
 use crate::app::{App, TrackFocus};
 use crate::i18n::{Msg, t};
-use crate::ui::common::message_color;
 use ratatui::{
     Frame,
     layout::{Alignment, Constraint, Direction, Layout},
-    style::{Color, Modifier, Style},
+    style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, List, ListItem, Paragraph, Wrap},
+    widgets::{List, ListItem, Paragraph, Wrap},
 };
 
 #[allow(clippy::too_many_lines)]
 pub fn render_track_config(f: &mut Frame, app: &mut App) {
+    let palette = app.palette;
     let lang = app.config.language;
     let narrow = f.area().width < 100;
     let audio_config = app.config.audio.clone();
@@ -127,9 +127,9 @@ pub fn render_track_config(f: &mut Frame, app: &mut App) {
     let notice = if app.is_track_configurable(app.queue.config_job_index) {
         app.message
             .clone()
-            .map(|msg| (msg, message_color(app.message_kind)))
+            .map(|msg| (msg, palette.message(app.message_kind)))
     } else {
-        Some((t(lang, Msg::TracksLocked).to_string(), Color::Yellow))
+        Some((t(lang, Msg::TracksLocked).to_string(), palette.warning))
     };
     let notice_rows = notice.as_ref().map_or(0, |(msg, _)| {
         crate::ui::common::wrapped_rows(msg, f.area().width.saturating_sub(4))
@@ -157,8 +157,8 @@ pub fn render_track_config(f: &mut Frame, app: &mut App) {
             .style(Style::default().fg(color))
             .wrap(Wrap { trim: true })
             .block(
-                Block::default()
-                    .borders(Borders::ALL)
+                palette
+                    .block(false)
                     .border_style(Style::default().fg(color)),
             );
         f.render_widget(notice, chunks[0]);
@@ -169,40 +169,35 @@ pub fn render_track_config(f: &mut Frame, app: &mut App) {
         Line::from(vec![
             Span::styled(
                 format!("{}: ", t(lang, Msg::FileLabel)),
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(palette.muted),
             ),
-            Span::styled(
-                filename,
-                Style::default()
-                    .fg(Color::Cyan)
-                    .add_modifier(Modifier::BOLD),
-            ),
+            Span::styled(filename, palette.heading()),
         ]),
         Line::from(vec![
             Span::styled(
                 format!("{}: ", t(lang, Msg::ResolutionLabel)),
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(palette.muted),
             ),
             Span::styled(resolution_string, Style::default()),
             Span::raw("  "),
             Span::styled(
                 format!("{}: ", t(lang, Msg::TypeLabel)),
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(palette.muted),
             ),
             Span::styled(
                 hdr_display,
                 Style::default().fg(match hdr_string.as_str() {
-                    "HDR10" | "HDR10+" => Color::Yellow,
-                    "HLG" => Color::Green,
-                    s if s.starts_with("Dolby Vision") => Color::Magenta,
-                    _ => Color::Reset,
+                    "HDR10" | "HDR10+" => palette.warning,
+                    "HLG" => palette.success,
+                    s if s.starts_with("Dolby Vision") => palette.accent,
+                    _ => palette.text,
                 }),
             ),
         ]),
         Line::from(vec![
             Span::styled(
                 format!("{}: ", t(lang, Msg::ModeLabel)),
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(palette.muted),
             ),
             Span::styled(
                 t(
@@ -215,24 +210,24 @@ pub fn render_track_config(f: &mut Frame, app: &mut App) {
                 ),
                 Style::default()
                     .fg(if remux_only {
-                        Color::Green
+                        palette.success
                     } else {
-                        Color::Yellow
+                        palette.warning
                     })
                     .add_modifier(Modifier::BOLD),
             ),
             Span::raw("  "),
             Span::styled(
                 format!("{}: ", t(lang, Msg::OutputFileLabel)),
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(palette.muted),
             ),
-            Span::styled(output_filename, Style::default().fg(Color::Cyan)),
+            Span::styled(output_filename, Style::default().fg(palette.accent)),
         ]),
     ];
     if hdr10_plus && !remux_only {
         info_lines.push(Line::from(Span::styled(
             format!("⚠ {}", t(lang, Msg::Hdr10PlusDroppedHint)),
-            Style::default().fg(Color::Yellow),
+            Style::default().fg(palette.warning),
         )));
     }
 
@@ -262,12 +257,7 @@ pub fn render_track_config(f: &mut Frame, app: &mut App) {
         format!(" {} ", t(lang, Msg::VideoInfo))
     };
 
-    let info = Paragraph::new(info_lines).block(
-        Block::default()
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(Color::DarkGray))
-            .title(info_title),
-    );
+    let info = Paragraph::new(info_lines).block(palette.block(false).title(info_title));
     f.render_widget(info, chunks[1]);
 
     // Track selection area
@@ -286,15 +276,9 @@ pub fn render_track_config(f: &mut Frame, app: &mut App) {
         .enumerate()
         .map(|(i, row)| {
             let is_cursor = app.track_focus == TrackFocus::Audio && i == app.audio_cursor;
-            create_audio_track_item(row, is_cursor, lang)
+            create_audio_track_item(palette, row, is_cursor, lang)
         })
         .collect();
-
-    let audio_border_color = if app.track_focus == TrackFocus::Audio {
-        Color::Cyan
-    } else {
-        Color::DarkGray
-    };
 
     // Opus is only reachable if FFmpeg was built with libopus; saying so on the
     // panel beats letting the encode fail an hour later.
@@ -313,18 +297,11 @@ pub fn render_track_config(f: &mut Frame, app: &mut App) {
         )
     };
 
-    let audio_list = List::new(audio_items)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(if opus_missing {
-                    Color::Yellow
-                } else {
-                    audio_border_color
-                }))
-                .title(audio_title),
-        )
-        .highlight_style(Style::default());
+    let mut audio_panel = palette.block(app.track_focus == TrackFocus::Audio);
+    if opus_missing {
+        audio_panel = audio_panel.border_style(Style::default().fg(palette.warning));
+    }
+    let audio_list = List::new(audio_items).block(audio_panel.title(audio_title));
 
     app.audio_list_state.select(Some(app.audio_cursor));
     f.render_stateful_widget(audio_list, track_chunks[0], &mut app.audio_list_state);
@@ -335,21 +312,14 @@ pub fn render_track_config(f: &mut Frame, app: &mut App) {
         .enumerate()
         .map(|(i, row)| {
             let is_cursor = app.track_focus == TrackFocus::Subtitle && i == app.subtitle_cursor;
-            create_subtitle_track_item(row, is_cursor, lang)
+            create_subtitle_track_item(palette, row, is_cursor, lang)
         })
         .collect();
 
-    let subtitle_border_color = if app.track_focus == TrackFocus::Subtitle {
-        Color::Cyan
-    } else {
-        Color::DarkGray
-    };
-
     let subtitle_list = List::new(subtitle_items)
         .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(subtitle_border_color))
+            palette
+                .block(app.track_focus == TrackFocus::Subtitle)
                 .title(format!(
                     " {} [{}] ",
                     t(lang, Msg::SubtitleTracks),
@@ -363,38 +333,35 @@ pub fn render_track_config(f: &mut Frame, app: &mut App) {
 
     // Help / Confirm button
     let confirm_style = if app.track_focus == TrackFocus::Confirm {
-        Style::default()
-            .fg(Color::Black)
-            .bg(Color::Cyan)
-            .add_modifier(Modifier::BOLD)
+        palette.selected()
     } else {
-        Style::default().fg(Color::Cyan)
+        Style::default().fg(palette.accent)
     };
 
     let mut help_spans = vec![
-        Span::styled("Tab", Style::default().fg(Color::Yellow)),
+        Span::styled("Tab", palette.key_hint()),
         Span::raw(format!("\u{a0}{}  ", t(lang, Msg::SwitchPanel))),
-        Span::styled("↑↓", Style::default().fg(Color::Yellow)),
+        Span::styled("↑↓", palette.key_hint()),
         Span::raw(format!("\u{a0}{}  ", t(lang, Msg::Navigate))),
-        Span::styled("Space", Style::default().fg(Color::Yellow)),
+        Span::styled("Space", palette.key_hint()),
         Span::raw(format!("\u{a0}{}  ", t(lang, Msg::Toggle))),
-        Span::styled("r", Style::default().fg(Color::Yellow)),
+        Span::styled("r", palette.key_hint()),
         Span::raw(format!("\u{a0}{}  ", t(lang, Msg::SwitchMode))),
-        Span::styled("a", Style::default().fg(Color::Yellow)),
+        Span::styled("a", palette.key_hint()),
         Span::raw(format!("\u{a0}{}  ", t(lang, Msg::AllAudio))),
-        Span::styled("s", Style::default().fg(Color::Yellow)),
+        Span::styled("s", palette.key_hint()),
         Span::raw(format!("\u{a0}{}  ", t(lang, Msg::AllSubs))),
-        Span::styled("o", Style::default().fg(Color::Yellow)),
+        Span::styled("o", palette.key_hint()),
         Span::raw(format!("\u{a0}{}  ", t(lang, Msg::ToOpus))),
-        Span::styled("O", Style::default().fg(Color::Yellow)),
+        Span::styled("O", palette.key_hint()),
         Span::raw(format!("\u{a0}{}  ", t(lang, Msg::AllOpus))),
     ];
     if hdr_string.starts_with("Dolby Vision") && !remux_only {
-        help_spans.push(Span::styled("d", Style::default().fg(Color::Yellow)));
+        help_spans.push(Span::styled("d", palette.key_hint()));
         help_spans.push(Span::raw(format!("\u{a0}{}  ", t(lang, Msg::DvModeHelp))));
     }
     if configurable > 1 {
-        help_spans.push(Span::styled("←→", Style::default().fg(Color::Yellow)));
+        help_spans.push(Span::styled("←→", palette.key_hint()));
         help_spans.push(Span::raw(format!("\u{a0}{}  ", t(lang, Msg::SwitchFile))));
     }
     let others_awaiting = app.queue.jobs.iter().enumerate().any(|(index, job)| {
@@ -402,28 +369,27 @@ pub fn render_track_config(f: &mut Frame, app: &mut App) {
             && matches!(job.status, crate::queue::JobStatus::AwaitingConfig)
     });
     if others_awaiting {
-        help_spans.push(Span::styled("A", Style::default().fg(Color::Yellow)));
+        help_spans.push(Span::styled("A", palette.key_hint()));
         help_spans.push(Span::raw(format!(
             "\u{a0}{}  ",
             t(lang, Msg::ApplyRemaining)
         )));
     }
-    help_spans.push(Span::styled(" [", Style::default().fg(Color::DarkGray)));
+    help_spans.push(Span::styled(" [", Style::default().fg(palette.muted)));
     help_spans.push(Span::styled(
         format!(" {} ", t(lang, Msg::Continue)),
         confirm_style,
     ));
-    help_spans.push(Span::styled("]  ", Style::default().fg(Color::DarkGray)));
-    help_spans.push(Span::styled("Esc", Style::default().fg(Color::Yellow)));
+    help_spans.push(Span::styled("]  ", Style::default().fg(palette.muted)));
+    help_spans.push(Span::styled("Esc", palette.key_hint()));
     help_spans.push(Span::raw(format!("\u{a0}{}  ", t(lang, Msg::Back))));
-    help_spans.push(Span::styled("q", Style::default().fg(Color::Yellow)));
+    help_spans.push(Span::styled("q", palette.key_hint()));
     help_spans.push(Span::raw(format!("\u{a0}{}", t(lang, Msg::Quit))));
 
     let help_text = Line::from(help_spans);
 
     let help = Paragraph::new(help_text)
         .alignment(Alignment::Center)
-        .block(Block::default().borders(Borders::NONE))
         .wrap(Wrap { trim: true });
     f.render_widget(help, chunks[3]);
 }
@@ -439,6 +405,7 @@ struct AudioRow {
 }
 
 fn create_audio_track_item(
+    palette: super::theme::Palette,
     row: &AudioRow,
     is_cursor: bool,
     lang: crate::i18n::Language,
@@ -459,13 +426,13 @@ fn create_audio_track_item(
     };
 
     let style = if is_cursor {
-        Style::default().add_modifier(Modifier::BOLD)
+        palette.selected()
     } else if row.opus_kbps.is_some() {
-        Style::default().fg(Color::Cyan)
+        Style::default().fg(palette.accent)
     } else if row.selected {
-        Style::default().fg(Color::Green)
+        Style::default().fg(palette.success)
     } else {
-        Style::default().fg(Color::DarkGray)
+        Style::default().fg(palette.muted)
     };
 
     ListItem::new(format!("{prefix}{checkbox} {}{target}{extra}", row.name)).style(style)
@@ -481,6 +448,7 @@ struct SubtitleRow {
 }
 
 fn create_subtitle_track_item(
+    palette: super::theme::Palette,
     row: &SubtitleRow,
     is_cursor: bool,
     lang: crate::i18n::Language,
@@ -499,13 +467,13 @@ fn create_subtitle_track_item(
     };
 
     let style = if is_cursor {
-        Style::default().add_modifier(Modifier::BOLD)
+        palette.selected()
     } else if row.selected && row.dropped {
-        Style::default().fg(Color::Yellow)
+        Style::default().fg(palette.warning)
     } else if row.selected {
-        Style::default().fg(Color::Green)
+        Style::default().fg(palette.success)
     } else {
-        Style::default().fg(Color::DarkGray)
+        Style::default().fg(palette.muted)
     };
 
     ListItem::new(format!(

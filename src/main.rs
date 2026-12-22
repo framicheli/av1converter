@@ -19,7 +19,7 @@ use crossterm::{
     execute,
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
-use ratatui::{Terminal, backend::CrosstermBackend, widgets::Clear};
+use ratatui::{Terminal, backend::CrosstermBackend};
 use std::io::{self, IsTerminal, Write};
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -708,31 +708,7 @@ fn run_app(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, app: &mut App)
         app.process_client_events();
         app.tick_message();
 
-        terminal.draw(|f| {
-            f.render_widget(Clear, f.area());
-            if ui::terminal_too_small(app.current_screen, f.area()) {
-                ui::render_too_small(f, app.config.language, app.current_screen);
-            } else {
-                match app.current_screen {
-                    Screen::Home => ui::render_home(f, app),
-                    Screen::FileExplorer => ui::render_explorer(f, app),
-                    Screen::FileConfirm => ui::render_file_confirm(f, app),
-                    Screen::DiscDrives => ui::render_disc_drives(f, app),
-                    Screen::DiscTitles => ui::render_disc_titles(f, app),
-                    Screen::TrackConfig => ui::render_track_config(f, app),
-                    Screen::Queue => ui::render_queue(f, app),
-                    Screen::Finish => ui::render_finish(f, app),
-                    Screen::Configuration => ui::render_config_screen(f, app),
-                    Screen::Dependencies => ui::render_deps_screen(f, app),
-                }
-                if app.dv_dialog.is_some() && app.current_screen == Screen::TrackConfig {
-                    ui::render_dv_dialog(f, app);
-                }
-            }
-            if app.confirm_dialog.is_some() {
-                ui::render_confirm_dialog(f, app);
-            }
-        })?;
+        terminal.draw(|f| ui::render(f, app))?;
 
         if event::poll(Duration::from_millis(100))?
             && let Event::Key(key) = event::read()?

@@ -4,13 +4,14 @@ use crate::i18n::{Msg, t};
 use ratatui::{
     Frame,
     layout::{Alignment, Constraint, Direction, Layout},
-    style::{Color, Modifier, Style},
+    style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, Paragraph, Wrap},
+    widgets::{Clear, Paragraph, Wrap},
 };
 
 #[allow(clippy::too_many_lines)]
 pub fn render_confirm_dialog(f: &mut Frame, app: &App) {
+    let palette = app.palette;
     let Some((action, selected)) = &app.confirm_dialog else {
         return;
     };
@@ -82,22 +83,22 @@ pub fn render_confirm_dialog(f: &mut Frame, app: &App) {
         .split(area);
 
     // Dialog block
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(Color::Yellow))
+    let block = palette
+        .block(false)
+        .border_style(Style::default().fg(palette.warning))
         .title(title)
         .title_style(
             Style::default()
-                .fg(Color::Yellow)
+                .fg(palette.warning)
                 .add_modifier(Modifier::BOLD),
         );
     f.render_widget(block, area);
 
     if area.height < 7 {
         let controls = Line::from(vec![
-            Span::styled("y", Style::default().fg(Color::Red)),
+            Span::styled("y", Style::default().fg(palette.danger)),
             Span::raw(format!(" {}  ", t(lang, Msg::Yes))),
-            Span::styled("n", Style::default().fg(Color::Green)),
+            Span::styled("n", Style::default().fg(palette.success)),
             Span::raw(format!(" {}", t(lang, Msg::No))),
         ]);
         f.render_widget(
@@ -118,21 +119,15 @@ pub fn render_confirm_dialog(f: &mut Frame, app: &App) {
 
     // Buttons
     let yes_style = if *selected {
-        Style::default()
-            .fg(Color::Black)
-            .bg(Color::Red)
-            .add_modifier(Modifier::BOLD)
+        palette.selected_on(palette.danger)
     } else {
-        Style::default().fg(Color::Red)
+        Style::default().fg(palette.danger)
     };
 
     let no_style = if *selected {
-        Style::default().fg(Color::Green)
+        Style::default().fg(palette.success)
     } else {
-        Style::default()
-            .fg(Color::Black)
-            .bg(Color::Green)
-            .add_modifier(Modifier::BOLD)
+        palette.selected_on(palette.success)
     };
 
     let buttons = Line::from(vec![

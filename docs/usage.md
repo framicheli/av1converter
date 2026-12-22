@@ -38,6 +38,12 @@ Legacy aliases: --daemon is --start; --daemon-foreground is --start-foreground
 
 `--scan-discs` is a diagnostic: it prints what MakeMKV reported, so a disc that lists oddly can be seen rather than guessed at.
 
+## Terminal colors
+
+Each TUI checks its own terminal when it starts. Catppuccin Mocha uses RGB when `COLORTERM` is `truecolor` or `24bit`, or `TERM` ends in `-direct`. Otherwise a `TERM` containing `256color` selects the indexed palette. Other terminals, including `TERM=dumb`, keep their own foreground and background with basic ANSI accents. SSH alone does not determine color support.
+
+If the colors look different over SSH or in a terminal multiplexer, check `TERM` and `COLORTERM` in the session running `av1converter`. After correcting the terminal settings, reopen the TUI. The daemon does not need to restart.
+
 ## Workflow
 
 1. **Home menu** — Open a single file, a folder, or a folder recursively; rip a DVD or Blu-ray; or go to Configuration. Encodes and analysis use the saved configuration; edits on the Configuration screen take effect once saved.

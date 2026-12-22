@@ -4,15 +4,16 @@ use crate::i18n::{Msg, t};
 use ratatui::{
     Frame,
     layout::{Alignment, Constraint, Direction, Layout},
-    style::{Color, Modifier, Style},
+    style::Style,
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, Paragraph, Wrap},
+    widgets::{Clear, Paragraph, Wrap},
 };
 
 /// Modal asking how a Dolby Vision source should be converted:
 /// keep the DV metadata (AV1 profile 10) or produce true HDR10.
 #[allow(clippy::too_many_lines)]
 pub fn render_dv_dialog(f: &mut Frame, app: &App) {
+    let palette = app.palette;
     let Some(selected) = app.dv_dialog else {
         return;
     };
@@ -33,15 +34,10 @@ pub fn render_dv_dialog(f: &mut Frame, app: &App) {
     let area = centered_rect(90, 85, f.area());
     f.render_widget(Clear, area);
 
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(Color::Magenta))
+    let block = palette
+        .block(true)
         .title(format!(" {} ", t(lang, Msg::DvDialogTitle)))
-        .title_style(
-            Style::default()
-                .fg(Color::Magenta)
-                .add_modifier(Modifier::BOLD),
-        );
+        .title_style(palette.heading());
     f.render_widget(block, area);
 
     let profile_str = dv_profile.map_or_else(String::new, |p| format!("  [P{p}]"));
@@ -68,8 +64,8 @@ pub fn render_dv_dialog(f: &mut Frame, app: &App) {
     // File name + prompt
     let header = Paragraph::new(vec![
         Line::from(vec![
-            Span::styled(filename, Style::default().fg(Color::Cyan)),
-            Span::styled(profile_str, Style::default().fg(Color::Magenta)),
+            Span::styled(filename, Style::default().fg(palette.accent)),
+            Span::styled(profile_str, Style::default().fg(palette.accent)),
         ]),
         Line::raw(""),
         Line::from(Span::styled(t(lang, Msg::DvDialogPrompt), Style::default())),
@@ -92,24 +88,21 @@ pub fn render_dv_dialog(f: &mut Frame, app: &App) {
         };
 
         let label_style = if is_selected {
-            Style::default()
-                .fg(Color::Black)
-                .bg(Color::Magenta)
-                .add_modifier(Modifier::BOLD)
+            palette.selected()
         } else {
             Style::default()
         };
 
         let option = Paragraph::new(vec![
             Line::from(vec![
-                Span::styled(marker, Style::default().fg(Color::Magenta)),
-                Span::styled(format!("{}. ", i + 1), Style::default().fg(Color::Yellow)),
+                Span::styled(marker, Style::default().fg(palette.accent)),
+                Span::styled(format!("{}. ", i + 1), Style::default().fg(palette.warning)),
                 Span::styled(format!(" {} ", t(lang, *label)), label_style),
-                Span::styled(rec_tag, Style::default().fg(Color::Green)),
+                Span::styled(rec_tag, Style::default().fg(palette.success)),
             ]),
             Line::from(Span::styled(
                 format!("      {}", t(lang, *desc)),
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(palette.muted),
             )),
         ]);
         f.render_widget(option, chunks[1 + i]);
@@ -117,10 +110,10 @@ pub fn render_dv_dialog(f: &mut Frame, app: &App) {
 
     if is_p5 {
         let warning = Paragraph::new(Line::from(vec![
-            Span::styled("⚠ ", Style::default().fg(Color::Yellow)),
+            Span::styled("⚠ ", Style::new().fg(palette.warning)),
             Span::styled(
                 t(lang, Msg::DvP5Warning),
-                Style::default().fg(Color::Yellow),
+                Style::default().fg(palette.warning),
             ),
         ]))
         .wrap(Wrap { trim: true });
@@ -128,13 +121,13 @@ pub fn render_dv_dialog(f: &mut Frame, app: &App) {
     }
 
     let help = Line::from(vec![
-        Span::styled("↑↓/1-2", Style::default().fg(Color::Yellow)),
+        Span::styled("↑↓/1-2", palette.key_hint()),
         Span::raw(format!("\u{a0}{}  ", t(lang, Msg::Select))),
-        Span::styled("Enter", Style::default().fg(Color::Yellow)),
+        Span::styled("Enter", palette.key_hint()),
         Span::raw(format!("\u{a0}{}  ", t(lang, Msg::Confirm))),
-        Span::styled("Esc", Style::default().fg(Color::Yellow)),
+        Span::styled("Esc", palette.key_hint()),
         Span::raw(format!("\u{a0}{}  ", t(lang, Msg::UseRecommended))),
-        Span::styled("q", Style::default().fg(Color::Yellow)),
+        Span::styled("q", palette.key_hint()),
         Span::raw(format!("\u{a0}{}", t(lang, Msg::Quit))),
     ]);
     f.render_widget(Paragraph::new(help).alignment(Alignment::Center), chunks[4]);

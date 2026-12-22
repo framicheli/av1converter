@@ -1,4 +1,4 @@
-use super::common::{get_quality_description, get_vmaf_color};
+use super::common::get_quality_description;
 use crate::app::App;
 use crate::i18n::{Language, Msg, t};
 use crate::queue::JobStatus;
@@ -6,9 +6,9 @@ use crate::utils::{format_duration, format_file_size};
 use ratatui::{
     Frame,
     layout::{Alignment, Constraint, Direction, Layout},
-    style::{Color, Modifier, Style},
+    style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, List, ListItem, Paragraph, Wrap},
+    widgets::{List, ListItem, Paragraph, Wrap},
 };
 
 pub fn render_finish(f: &mut Frame, app: &mut App) {
@@ -24,6 +24,7 @@ pub fn render_finish(f: &mut Frame, app: &mut App) {
 
 #[allow(clippy::too_many_lines)]
 fn render_single_file_finish(f: &mut Frame, app: &App) {
+    let palette = app.palette;
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Min(5), Constraint::Length(3)])
@@ -35,12 +36,12 @@ fn render_single_file_finish(f: &mut Frame, app: &App) {
         return;
     };
     let (heading, heading_color) = match &job.status {
-        JobStatus::Error { .. } => (Msg::Error, Color::Red),
-        JobStatus::Skipped { .. } => (Msg::Skipped, Color::Yellow),
+        JobStatus::Error { .. } => (Msg::Error, palette.danger),
+        JobStatus::Skipped { .. } => (Msg::Skipped, palette.warning),
         JobStatus::DoneVmafFailed { .. } | JobStatus::QualityWarning { .. } => {
-            (Msg::QualityWarning, Color::Yellow)
+            (Msg::QualityWarning, palette.warning)
         }
-        _ => (Msg::ConversionComplete, Color::Green),
+        _ => (Msg::ConversionComplete, palette.success),
     };
     let elapsed_str = app.queue.elapsed_time().map_or_default(format_duration);
 
@@ -55,14 +56,9 @@ fn render_single_file_finish(f: &mut Frame, app: &App) {
         Line::from(vec![
             Span::styled(
                 format!("{}: ", t(lang, Msg::FileLabel)),
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(palette.muted),
             ),
-            Span::styled(
-                job.filename(),
-                Style::default()
-                    .fg(Color::Cyan)
-                    .add_modifier(Modifier::BOLD),
-            ),
+            Span::styled(job.filename(), palette.heading()),
         ]),
     ];
 
@@ -72,30 +68,30 @@ fn render_single_file_finish(f: &mut Frame, app: &App) {
             lines.push(Line::from(vec![
                 Span::styled(
                     format!("{}: ", t(lang, Msg::Status)),
-                    Style::default().fg(Color::DarkGray),
+                    Style::default().fg(palette.muted),
                 ),
-                Span::styled(t(lang, Msg::Success), Style::default().fg(Color::Green)),
+                Span::styled(t(lang, Msg::Success), Style::default().fg(palette.success)),
             ]));
         }
         JobStatus::DoneWithVmaf { score } => {
-            let vmaf_color = get_vmaf_color(*score);
+            let vmaf_color = palette.vmaf(*score);
             let quality_desc = get_quality_description(lang, *score);
             lines.push(Line::from(vec![
                 Span::styled(
                     format!("{}: ", t(lang, Msg::Status)),
-                    Style::default().fg(Color::DarkGray),
+                    Style::default().fg(palette.muted),
                 ),
-                Span::styled(t(lang, Msg::Success), Style::default().fg(Color::Green)),
+                Span::styled(t(lang, Msg::Success), Style::default().fg(palette.success)),
             ]));
             lines.push(Line::from(vec![
-                Span::styled("VMAF: ", Style::default().fg(Color::DarkGray)),
+                Span::styled("VMAF: ", Style::default().fg(palette.muted)),
                 Span::styled(
                     format!("{score:.1}"),
                     Style::default().fg(vmaf_color).add_modifier(Modifier::BOLD),
                 ),
                 Span::styled(
                     format!(" ({quality_desc})"),
-                    Style::default().fg(Color::DarkGray),
+                    Style::default().fg(palette.muted),
                 ),
             ]));
         }
@@ -104,19 +100,19 @@ fn render_single_file_finish(f: &mut Frame, app: &App) {
             min_score,
             threshold,
         } => {
-            let vmaf_color = get_vmaf_color(*vmaf);
+            let vmaf_color = palette.vmaf(*vmaf);
             lines.push(Line::from(vec![
                 Span::styled(
                     format!("{}: ", t(lang, Msg::Status)),
-                    Style::default().fg(Color::DarkGray),
+                    Style::default().fg(palette.muted),
                 ),
                 Span::styled(
                     t(lang, Msg::QualityWarning),
-                    Style::default().fg(Color::Yellow),
+                    Style::default().fg(palette.warning),
                 ),
             ]));
             lines.push(Line::from(vec![
-                Span::styled("VMAF: ", Style::default().fg(Color::DarkGray)),
+                Span::styled("VMAF: ", Style::default().fg(palette.muted)),
                 Span::styled(
                     format!("{vmaf:.1}"),
                     Style::default().fg(vmaf_color).add_modifier(Modifier::BOLD),
@@ -126,7 +122,7 @@ fn render_single_file_finish(f: &mut Frame, app: &App) {
                         " (min {min_score:.1}, {}: {threshold:.0})",
                         t(lang, Msg::ThresholdLabel)
                     ),
-                    Style::default().fg(Color::Red),
+                    Style::default().fg(palette.danger),
                 ),
             ]));
         }
@@ -134,11 +130,11 @@ fn render_single_file_finish(f: &mut Frame, app: &App) {
             lines.push(Line::from(vec![
                 Span::styled(
                     format!("{}: ", t(lang, Msg::Status)),
-                    Style::default().fg(Color::DarkGray),
+                    Style::default().fg(palette.muted),
                 ),
                 Span::styled(
                     format!("{}: {reason}", t(lang, Msg::QualityWarning)),
-                    Style::default().fg(Color::Yellow),
+                    Style::default().fg(palette.warning),
                 ),
             ]));
         }
@@ -146,11 +142,11 @@ fn render_single_file_finish(f: &mut Frame, app: &App) {
             lines.push(Line::from(vec![
                 Span::styled(
                     format!("{}: ", t(lang, Msg::Status)),
-                    Style::default().fg(Color::DarkGray),
+                    Style::default().fg(palette.muted),
                 ),
                 Span::styled(
                     format!("{}: {message}", t(lang, Msg::Error)),
-                    Style::default().fg(Color::Red),
+                    Style::default().fg(palette.danger),
                 ),
             ]));
         }
@@ -158,7 +154,7 @@ fn render_single_file_finish(f: &mut Frame, app: &App) {
             lines.push(Line::from(vec![
                 Span::styled(
                     format!("{}: ", t(lang, Msg::Status)),
-                    Style::default().fg(Color::DarkGray),
+                    Style::default().fg(palette.muted),
                 ),
                 Span::styled(
                     format!(
@@ -166,7 +162,7 @@ fn render_single_file_finish(f: &mut Frame, app: &App) {
                         t(lang, Msg::Skipped),
                         super::common::translate_reason(lang, reason)
                     ),
-                    Style::default().fg(Color::Yellow),
+                    Style::default().fg(palette.warning),
                 ),
             ]));
         }
@@ -178,7 +174,7 @@ fn render_single_file_finish(f: &mut Frame, app: &App) {
         lines.push(Line::from(vec![
             Span::styled(
                 format!("{}: ", t(lang, Msg::SourceLabel)),
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(palette.muted),
             ),
             Span::raw(format_file_size(source)),
         ]));
@@ -187,7 +183,7 @@ fn render_single_file_finish(f: &mut Frame, app: &App) {
         lines.push(Line::from(vec![
             Span::styled(
                 format!("{}: ", t(lang, Msg::OutputLabel)),
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(palette.muted),
             ),
             Span::raw(format_file_size(output)),
         ]));
@@ -214,12 +210,16 @@ fn render_single_file_finish(f: &mut Frame, app: &App) {
                         }
                     )
                 ),
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(palette.muted),
             ),
             Span::styled(
                 format!("{} ({:.1}%)", format_file_size(amount), percent.abs()),
                 Style::default()
-                    .fg(if grew { Color::Red } else { Color::Green })
+                    .fg(if grew {
+                        palette.danger
+                    } else {
+                        palette.success
+                    })
                     .add_modifier(Modifier::BOLD),
             ),
         ]));
@@ -229,18 +229,18 @@ fn render_single_file_finish(f: &mut Frame, app: &App) {
     if job.source_deleted {
         lines.push(Line::from(vec![Span::styled(
             t(lang, Msg::SourceFileDeleted),
-            Style::default().fg(Color::Yellow),
+            Style::default().fg(palette.warning),
         )]));
     } else if job.source_kept_vmaf.is_some() || job.source_kept_reason.is_some() {
         lines.push(Line::from(vec![Span::styled(
             source_kept_text(job, lang),
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(palette.muted),
         )]));
     }
 
     if let Some(crf) = job.crf {
         lines.push(Line::from(vec![
-            Span::styled("CRF: ", Style::default().fg(Color::DarkGray)),
+            Span::styled("CRF: ", Style::default().fg(palette.muted)),
             Span::raw(crf.to_string()),
         ]));
     }
@@ -249,7 +249,7 @@ fn render_single_file_finish(f: &mut Frame, app: &App) {
         lines.push(Line::from(vec![
             Span::styled(
                 format!("{}: ", t(lang, Msg::GroupVideo)),
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(palette.muted),
             ),
             Span::raw(picture),
         ]));
@@ -259,7 +259,7 @@ fn render_single_file_finish(f: &mut Frame, app: &App) {
         lines.push(Line::from(vec![
             Span::styled(
                 format!("{}: ", t(lang, Msg::TimeLabel)),
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(palette.muted),
             ),
             Span::raw(elapsed_str),
         ]));
@@ -270,34 +270,33 @@ fn render_single_file_finish(f: &mut Frame, app: &App) {
         .scroll((app.detail_scroll, 0))
         .wrap(Wrap { trim: true })
         .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(Color::DarkGray))
+            palette
+                .block(false)
                 .title(format!(" {} ", t(lang, Msg::ResultTitle))),
         );
     f.render_widget(summary, chunks[0]);
 
     // Help
     let help_text = Line::from(vec![
-        Span::styled("PgUp/PgDn", Style::default().fg(Color::Yellow)),
+        Span::styled("PgUp/PgDn", palette.key_hint()),
         Span::raw(format!("\u{a0}{}  ", t(lang, Msg::ScrollDetails))),
-        Span::styled("Enter", Style::default().fg(Color::Yellow)),
+        Span::styled("Enter", palette.key_hint()),
         Span::raw(format!("\u{a0}{}  ", t(lang, Msg::NewConversion))),
-        Span::styled("Esc", Style::default().fg(Color::Yellow)),
+        Span::styled("Esc", palette.key_hint()),
         Span::raw(format!("\u{a0}{}  ", t(lang, Msg::Back))),
-        Span::styled("q", Style::default().fg(Color::Yellow)),
+        Span::styled("q", palette.key_hint()),
         Span::raw(format!("\u{a0}{}", t(lang, Msg::Quit))),
     ]);
 
     let help = Paragraph::new(help_text)
         .alignment(Alignment::Center)
-        .block(Block::default().borders(Borders::NONE))
         .wrap(Wrap { trim: true });
     f.render_widget(help, chunks[1]);
 }
 
 #[allow(clippy::too_many_lines)]
 fn render_multi_file_finish(f: &mut Frame, app: &mut App) {
+    let palette = app.palette;
     let lang = app.config.language;
     let detail_height = f.area().height.saturating_sub(17).clamp(5, 12);
     let chunks = Layout::default()
@@ -315,7 +314,7 @@ fn render_multi_file_finish(f: &mut Frame, app: &mut App) {
     let (total_saved, saved_str) = app.queue.total_space_saved();
     let elapsed_str = app.queue.elapsed_time().map_or_default(format_duration);
     let (heading, heading_color) = if app.queue.error_count > 0 {
-        (Msg::Errors, Color::Red)
+        (Msg::Errors, palette.danger)
     } else if app.queue.skipped_count > 0
         || app.queue.jobs.iter().any(|job| {
             matches!(
@@ -324,9 +323,9 @@ fn render_multi_file_finish(f: &mut Frame, app: &mut App) {
             )
         })
     {
-        (Msg::Summary, Color::Yellow)
+        (Msg::Summary, palette.warning)
     } else {
-        (Msg::ConversionComplete, Color::Green)
+        (Msg::ConversionComplete, palette.success)
     };
 
     let mut summary_lines = vec![
@@ -338,14 +337,14 @@ fn render_multi_file_finish(f: &mut Frame, app: &mut App) {
         )]),
         Line::from(""),
         Line::from(vec![
-            Span::styled("✓ ", Style::default().fg(Color::Green)),
+            Span::styled("✓ ", Style::default().fg(palette.success)),
             Span::raw(format!(
                 "{}: {}",
                 t(lang, Msg::Converted),
                 app.queue.converted_count
             )),
             Span::raw("   "),
-            Span::styled("⊘ ", Style::default().fg(Color::Yellow)),
+            Span::styled("⊘ ", Style::new().fg(palette.warning)),
             Span::raw(format!(
                 "{}: {}",
                 t(lang, Msg::Skipped),
@@ -361,7 +360,7 @@ fn render_multi_file_finish(f: &mut Frame, app: &mut App) {
                 String::new()
             }),
             Span::raw("   "),
-            Span::styled("✗ ", Style::default().fg(Color::Red)),
+            Span::styled("✗ ", Style::default().fg(palette.danger)),
             Span::raw(format!(
                 "{}: {}",
                 t(lang, Msg::Errors),
@@ -385,12 +384,16 @@ fn render_multi_file_finish(f: &mut Frame, app: &mut App) {
                         }
                     )
                 ),
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(palette.muted),
             ),
             Span::styled(
                 saved_str.trim_start_matches('-').to_string(),
                 Style::default()
-                    .fg(if grew { Color::Red } else { Color::Green })
+                    .fg(if grew {
+                        palette.danger
+                    } else {
+                        palette.success
+                    })
                     .add_modifier(Modifier::BOLD),
             ),
         ]));
@@ -400,7 +403,7 @@ fn render_multi_file_finish(f: &mut Frame, app: &mut App) {
         summary_lines.push(Line::from(vec![
             Span::styled(
                 format!("{}: ", t(lang, Msg::TotalTime)),
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(palette.muted),
             ),
             Span::raw(elapsed_str),
         ]));
@@ -409,9 +412,8 @@ fn render_multi_file_finish(f: &mut Frame, app: &mut App) {
     let summary = Paragraph::new(summary_lines)
         .alignment(Alignment::Center)
         .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(Color::DarkGray))
+            palette
+                .block(false)
                 .title(format!(" {} ", t(lang, Msg::Summary))),
         );
     f.render_widget(summary, chunks[0]);
@@ -422,13 +424,12 @@ fn render_multi_file_finish(f: &mut Frame, app: &mut App) {
         .jobs
         .iter()
         .enumerate()
-        .map(|(i, job)| create_result_item(job, i == app.finish_cursor, lang))
+        .map(|(i, job)| create_result_item(palette, job, i == app.finish_cursor, lang))
         .collect();
 
     let list = List::new(items).block(
-        Block::default()
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(Color::DarkGray))
+        palette
+            .block(false)
             .title(format!(" {} ", t(lang, Msg::Results))),
     );
     app.finish_list_state.select(Some(app.finish_cursor));
@@ -439,9 +440,8 @@ fn render_multi_file_finish(f: &mut Frame, app: &mut App) {
             .wrap(Wrap { trim: true })
             .scroll((app.detail_scroll, 0))
             .block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .border_style(Style::default().fg(Color::DarkGray))
+                palette
+                    .block(false)
                     .title(format!(" {} ", t(lang, Msg::Status))),
             );
         f.render_widget(detail, chunks[2]);
@@ -449,21 +449,20 @@ fn render_multi_file_finish(f: &mut Frame, app: &mut App) {
 
     // Help
     let help_text = Line::from(vec![
-        Span::styled("↑↓", Style::default().fg(Color::Yellow)),
+        Span::styled("↑↓", palette.key_hint()),
         Span::raw(format!("\u{a0}{}  ", t(lang, Msg::Navigate))),
-        Span::styled("PgUp/PgDn", Style::default().fg(Color::Yellow)),
+        Span::styled("PgUp/PgDn", palette.key_hint()),
         Span::raw(format!("\u{a0}{}  ", t(lang, Msg::ScrollDetails))),
-        Span::styled("Enter", Style::default().fg(Color::Yellow)),
+        Span::styled("Enter", palette.key_hint()),
         Span::raw(format!("\u{a0}{}  ", t(lang, Msg::NewConversion))),
-        Span::styled("Esc", Style::default().fg(Color::Yellow)),
+        Span::styled("Esc", palette.key_hint()),
         Span::raw(format!("\u{a0}{}  ", t(lang, Msg::Back))),
-        Span::styled("q", Style::default().fg(Color::Yellow)),
+        Span::styled("q", palette.key_hint()),
         Span::raw(format!("\u{a0}{}", t(lang, Msg::Quit))),
     ]);
 
     let help = Paragraph::new(help_text)
         .alignment(Alignment::Center)
-        .block(Block::default().borders(Borders::NONE))
         .wrap(Wrap { trim: true });
     f.render_widget(help, chunks[3]);
 }
@@ -523,6 +522,7 @@ fn result_outcome(job: &crate::queue::EncodingJob, lang: Language) -> String {
 
 #[allow(clippy::too_many_lines)]
 fn create_result_item(
+    palette: super::theme::Palette,
     job: &crate::queue::EncodingJob,
     is_cursor: bool,
     lang: Language,
@@ -561,25 +561,25 @@ fn create_result_item(
     match &job.status {
         JobStatus::Done => {
             let mut spans = vec![
-                Span::styled(format!("{prefix}✓ "), Style::default().fg(Color::Green)),
+                Span::styled(format!("{prefix}✓ "), Style::default().fg(palette.success)),
                 Span::raw(name),
-                Span::styled(output_info, Style::default().fg(Color::DarkGray)),
+                Span::styled(output_info, Style::default().fg(palette.muted)),
             ];
             if !source_info.is_empty() {
                 spans.push(Span::styled(
                     source_info,
-                    Style::default().fg(Color::Yellow),
+                    Style::default().fg(palette.warning),
                 ));
             }
             ListItem::new(Line::from(spans)).style(Style::default().add_modifier(bold_mod))
         }
         JobStatus::DoneWithVmaf { score } => {
-            let vmaf_color = get_vmaf_color(*score);
+            let vmaf_color = palette.vmaf(*score);
             let quality_desc = get_quality_description(lang, *score);
             let mut spans = vec![
-                Span::styled(format!("{prefix}✓ "), Style::default().fg(Color::Green)),
+                Span::styled(format!("{prefix}✓ "), Style::default().fg(palette.success)),
                 Span::raw(name),
-                Span::styled(output_info, Style::default().fg(Color::DarkGray)),
+                Span::styled(output_info, Style::default().fg(palette.muted)),
                 Span::raw(" "),
                 Span::styled(
                     format!("VMAF: {score:.1}"),
@@ -587,13 +587,13 @@ fn create_result_item(
                 ),
                 Span::styled(
                     format!(" ({quality_desc})"),
-                    Style::default().fg(Color::DarkGray),
+                    Style::default().fg(palette.muted),
                 ),
             ];
             if !source_info.is_empty() {
                 spans.push(Span::styled(
                     source_info,
-                    Style::default().fg(Color::Yellow),
+                    Style::default().fg(palette.warning),
                 ));
             }
             ListItem::new(Line::from(spans)).style(Style::default().add_modifier(bold_mod))
@@ -602,26 +602,26 @@ fn create_result_item(
             "{prefix}⚠ {name} ({})",
             super::common::translate_reason(lang, reason)
         ))
-        .style(Style::default().fg(Color::Yellow).add_modifier(bold_mod)),
+        .style(Style::default().fg(palette.warning).add_modifier(bold_mod)),
         JobStatus::Skipped { reason } => ListItem::new(format!(
             "{prefix}⊘ {name} ({})",
             super::common::translate_reason(lang, reason)
         ))
-        .style(Style::default().fg(Color::Yellow).add_modifier(bold_mod)),
+        .style(Style::default().fg(palette.warning).add_modifier(bold_mod)),
         JobStatus::Error { .. } => {
             ListItem::new(format!("{prefix}✗ {name}: {}", t(lang, Msg::Error)))
-                .style(Style::default().fg(Color::Red).add_modifier(bold_mod))
+                .style(Style::default().fg(palette.danger).add_modifier(bold_mod))
         }
         JobStatus::QualityWarning {
             vmaf,
             min_score,
             threshold,
         } => {
-            let vmaf_color = get_vmaf_color(*vmaf);
+            let vmaf_color = palette.vmaf(*vmaf);
             let mut spans = vec![
-                Span::styled(format!("{prefix}⚠ "), Style::default().fg(Color::Yellow)),
+                Span::styled(format!("{prefix}⚠ "), Style::default().fg(palette.warning)),
                 Span::raw(name),
-                Span::styled(output_info, Style::default().fg(Color::DarkGray)),
+                Span::styled(output_info, Style::default().fg(palette.muted)),
                 Span::raw(" "),
                 Span::styled(
                     format!("VMAF: {vmaf:.1}"),
@@ -632,19 +632,19 @@ fn create_result_item(
                         " (min {min_score:.1}) < {threshold:.0} {}",
                         t(lang, Msg::ThresholdLabel)
                     ),
-                    Style::default().fg(Color::Red),
+                    Style::default().fg(palette.danger),
                 ),
             ];
             if !source_info.is_empty() {
                 spans.push(Span::styled(
                     source_info,
-                    Style::default().fg(Color::Yellow),
+                    Style::default().fg(palette.warning),
                 ));
             }
             ListItem::new(Line::from(spans)).style(Style::default().add_modifier(bold_mod))
         }
         _ => ListItem::new(format!("{prefix}? {name}"))
-            .style(Style::default().fg(Color::DarkGray).add_modifier(bold_mod)),
+            .style(Style::default().fg(palette.muted).add_modifier(bold_mod)),
     }
 }
 
