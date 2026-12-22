@@ -15,6 +15,7 @@
 
 ### Fixed
 
+- The queue shows `Enter Continue` only when the Finish summary is available.
 - `Esc` on Home returns to an active disc rip even before the first title reaches the queue.
 - Queue `Enter` skips already confirmed jobs when another job needs track confirmation. Use `t` to edit the highlighted job.
 - Quitting from Dependencies or the settings folder browser now warns about unsaved settings, even during a conversion.

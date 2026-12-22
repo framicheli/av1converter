@@ -131,6 +131,33 @@ mod tests {
     }
 
     #[test]
+    fn queue_offers_continue_only_when_finish_can_open() {
+        let mut app = crate::app::tests::empty_app();
+        app.navigate_to_queue();
+        let label = t(app.config.language, Msg::Continue);
+        let enter = crossterm::event::KeyCode::Enter;
+        for status in [None, Some(JobStatus::Ready), Some(JobStatus::Done)] {
+            let finished = matches!(status, Some(JobStatus::Done));
+            if let Some(status) = status {
+                let mut job = EncodingJob::new("movie.mkv".into());
+                job.status = status;
+                app.queue.jobs = vec![job];
+            }
+            let queue = rendered(120, 30, |f| super::render_queue(f, &mut app));
+            assert_eq!(queue.contains(label), finished);
+            crate::handle_key(&mut app, enter);
+            assert_eq!(
+                app.current_screen,
+                if finished {
+                    Screen::Finish
+                } else {
+                    Screen::Queue
+                }
+            );
+        }
+    }
+
+    #[test]
     fn compact_terminals_get_the_resize_screen() {
         assert!(terminal_too_small(Screen::Home, Rect::new(0, 0, 40, 14)));
         assert!(!terminal_too_small(Screen::Home, Rect::new(0, 0, 50, 18)));

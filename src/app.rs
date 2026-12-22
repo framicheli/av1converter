@@ -1052,8 +1052,12 @@ impl App {
         self.current_screen = Screen::Queue;
     }
 
+    pub fn can_navigate_to_finish(&self) -> bool {
+        !self.queue.jobs.is_empty() && !self.work_active() && self.queue.all_completed()
+    }
+
     pub fn navigate_to_finish(&mut self) {
-        if self.queue.jobs.is_empty() || self.work_active() || !self.queue.all_completed() {
+        if !self.can_navigate_to_finish() {
             return;
         }
         self.dismiss_stale_cancel_confirm();

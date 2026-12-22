@@ -146,7 +146,7 @@ A kept source says why: in the queue and Finish screens, and in the log.
 | Key | Where | Action |
 |-----|-------|--------|
 | `↑` / `k`, `↓` / `j` | Everywhere | Navigate |
-| `Enter` | Everywhere | Select / Confirm; on the queue, configure the highlighted job if it is waiting for tracks, otherwise the first waiting job, or open the summary once nothing is running |
+| `Enter` | Everywhere | Select / Confirm; on the queue, configure the highlighted waiting job or the first job waiting for tracks. `Enter Continue` opens the summary only when the queue is nonempty, all jobs have finished and no work is active |
 | `a` | Disc titles | Select every title, or clear them |
 | `Space` | Selection, disc titles, track config | Select the highlighted or open folder, toggle a disc title, toggle the highlighted track |
 | `Esc` | Everywhere | Go back; on the queue, cancel the disc rip, or else the analysis, or else the encode (asks first) |

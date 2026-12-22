@@ -323,7 +323,7 @@ pub fn render_queue(f: &mut Frame, app: &mut App) {
             "\u{a0}{}  ",
             t(lang, Msg::ConfirmTracks)
         )));
-    } else if !app.work_active() {
+    } else if app.can_navigate_to_finish() {
         help_spans.push(Span::styled("Enter", Style::default().fg(Color::Yellow)));
         help_spans.push(Span::raw(format!("\u{a0}{}  ", t(lang, Msg::Continue))));
     }
