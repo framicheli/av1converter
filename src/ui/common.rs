@@ -1,10 +1,11 @@
+use super::theme::Palette;
 use crate::app::MessageKind;
 use crate::i18n::{Language, Msg, t};
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::Line,
-    widgets::ListItem,
+    widgets::{Block, ListItem},
 };
 
 /// Rows `text` fills when word-wrapped to `width` cells. Words break at
@@ -82,18 +83,86 @@ pub fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
         .split(popup_layout[1])[1]
 }
 
-/// Get color for VMAF score/threshold
+/// The existing screens retain their original score colors until migrated.
 pub fn get_vmaf_color(score: f64) -> Color {
-    if score >= 95.0 {
-        Color::Cyan
-    } else if score >= 90.0 {
-        Color::Green
-    } else if score >= 85.0 {
-        Color::Yellow
-    } else if score >= 80.0 {
-        Color::Rgb(255, 165, 0)
-    } else {
-        Color::Red
+    Palette {
+        caution: Color::Rgb(255, 165, 0),
+        ..Palette::ANSI
+    }
+    .vmaf(score)
+}
+
+impl Palette {
+    pub fn vmaf(self, score: f64) -> Color {
+        if score >= 95.0 {
+            self.info
+        } else if score >= 90.0 {
+            self.success
+        } else if score >= 85.0 {
+            self.warning
+        } else if score >= 80.0 {
+            self.caution
+        } else {
+            self.danger
+        }
+    }
+
+    pub fn message(self, kind: MessageKind) -> Color {
+        match kind {
+            MessageKind::Info => self.info,
+            MessageKind::Success => self.success,
+            MessageKind::Warning => self.warning,
+            MessageKind::Error => self.danger,
+        }
+    }
+}
+
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "Screen migration follows palette tests")
+)]
+impl Palette {
+    pub fn paint_canvas(self, frame: &mut ratatui::Frame) {
+        frame.render_widget(
+            Block::default().style(Style::new().fg(self.text).bg(self.canvas)),
+            frame.area(),
+        );
+    }
+
+    /// Apply after clearing a popup so its empty cells also use the panel surface.
+    pub fn block(self, focused: bool) -> Block<'static> {
+        Block::bordered()
+            .style(Style::new().fg(self.text).bg(self.panel))
+            .border_style(if focused {
+                self.heading()
+            } else {
+                Style::new().fg(self.border)
+            })
+    }
+
+    pub fn heading(self) -> Style {
+        Style::new().fg(self.accent).add_modifier(Modifier::BOLD)
+    }
+
+    pub fn key_hint(self) -> Style {
+        Style::new().fg(self.warning).add_modifier(Modifier::BOLD)
+    }
+
+    pub fn disabled(self) -> Style {
+        Style::new().fg(self.muted).add_modifier(Modifier::DIM)
+    }
+
+    pub fn selected(self) -> Style {
+        let style = Style::new().add_modifier(Modifier::BOLD);
+        if self.canvas == Color::Reset {
+            style.add_modifier(Modifier::REVERSED)
+        } else {
+            style.fg(self.canvas).bg(self.accent)
+        }
+    }
+
+    pub fn progress(self) -> Style {
+        Style::new().fg(self.success).bg(self.panel)
     }
 }
 
@@ -109,12 +178,7 @@ pub fn render_margin_message(f: &mut ratatui::Frame, app: &crate::app::App) {
 }
 
 pub fn message_color(kind: MessageKind) -> Color {
-    match kind {
-        MessageKind::Info => Color::Cyan,
-        MessageKind::Success => Color::Green,
-        MessageKind::Warning => Color::Yellow,
-        MessageKind::Error => Color::Red,
-    }
+    Palette::ANSI.message(kind)
 }
 
 /// Fit `text` to terminal-cell width, replacing the dropped tail with "…".

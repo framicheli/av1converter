@@ -1,6 +1,6 @@
 # 4.0theme — Ratatui redesign plan
 
-Branch: `4.0theme` · Base: local `4.0` at `7493281` · Status: phase 0 complete · Next: phase 1 (visual vocabulary)
+Branch: `4.0theme` · Base: local `4.0` at `7493281` · Status: phases 0–1 complete · Next: phase 2 (screen integration)
 
 ## Goal and sequencing
 
@@ -41,14 +41,21 @@ Use one checklist so that layout work cannot outrun theme coverage. Make exactly
 
 ## 1. Build the visual vocabulary without changing navigation
 
-- [ ] Add `src/ui/theme.rs` and register it in `src/ui/mod.rs`. Define stable theme IDs, display names, cycling order and a pure ID-to-palette lookup. Keep serialization names independent of translated labels. Avoid process-global mutable state.
-- [ ] Define roles rather than per-screen colors: canvas, panel, border, focused border, primary text, muted text, accent, selected text/background, progress fill/track, information, success, warning, danger and disabled. Preserve the existing progress thresholds in `src/ui/common.rs`; give distinct thresholds explicit roles if needed.
-- [ ] Ship Catppuccin Mocha (proposed default), Catppuccin Latte, Tokyo Night, Dracula, Nord, Gruvbox, Monochrome and Terminal Default. Record palette variant, upstream source and any attribution requirements. Terminal Default inherits terminal foreground/background and uses basic ANSI accents. Monochrome relies on labels, borders and modifiers, not color.
-- [ ] Separate palette choice from terminal capability. Keep RGB for known truecolor sessions, provide indexed/basic fallbacks, and preserve explicit Terminal Default. Never infer color support solely from SSH. Test capability selection with injected inputs rather than changing global environment in parallel tests.
-- [ ] Add shared helpers in `src/ui/common.rs` for frame background, panels, headings, focus, selected rows, messages, progress and key hints. Apply base colors before children; reapply popup surfaces after `Clear`. Do not erase bold, reversed or disabled styles when patching cells.
-- [ ] Unit-test unique IDs, stable order, forward/backward wrapping and role mappings. Check contrast for normal and selected text on explicit RGB backgrounds (target at least 4.5:1). Check inherited backgrounds manually on light and dark terminals. Verify a selected error remains identifiable without hue.
+- [x] Add `src/ui/theme.rs` and register it in `src/ui/mod.rs`. Define stable theme IDs, display names, cycling order and a pure ID-to-palette lookup. Keep serialization names independent of translated labels. Avoid process-global mutable state.
+- [x] Define roles rather than per-screen colors: canvas, panel, border, focused border, primary text, muted text, accent, selected text/background, progress fill/track, information, success, warning, danger and disabled. Preserve the existing progress thresholds in `src/ui/common.rs`; give distinct thresholds explicit roles if needed.
+- [x] Define Catppuccin Mocha (default), Catppuccin Latte, Tokyo Night, Dracula, Nord, Gruvbox, Monochrome and Terminal Default. Record palette variant, upstream source and any attribution requirements. Terminal Default inherits terminal foreground/background and uses basic ANSI accents. Monochrome relies on labels, borders and modifiers, not color.
+- [x] Separate palette choice from terminal capability. Keep RGB for known truecolor sessions, provide indexed/basic fallbacks, and preserve explicit Terminal Default. Never infer color support solely from SSH. Test capability selection with injected inputs rather than changing global environment in parallel tests.
+- [x] Add shared helpers in `src/ui/common.rs` for frame background, panels, headings, focus, selected rows, messages, progress and key hints. Apply base colors before children; reapply popup surfaces after `Clear`. Do not erase bold, reversed or disabled styles when patching cells.
+- [x] Unit-test unique IDs, stable order, forward/backward wrapping and role mappings. Check contrast for normal and selected text on explicit RGB backgrounds (target at least 4.5:1). Verify a selected error remains identifiable without hue.
 
 **Exit:** render a small sample panel with every palette in `TestBackend`; assert representative cell styles and unchanged text. No input or job changes.
+
+### Phase 1 review
+
+- Color references: [Catppuccin community, Mocha and Latte](https://catppuccin.com/palette/), [Enkia, Tokyo Night (Night)](https://github.com/enkia/tokyo-night-vscode-theme), [Dracula team, Classic](https://draculatheme.com/contribute), [Arctic Ice Studio, Nord](https://www.nordtheme.com/docs/colors-and-palettes), [morhetz, Gruvbox Dark Medium](https://github.com/morhetz/gruvbox). These are adapted color combinations, not bundled themes. No upstream source files, logos, fonts or runtime dependencies are redistributed. Preserve upstream license notices if importing assets in future. Monochrome and Terminal Default use Ratatui terminal colors.
+- The six explicit palettes have independent RGB and xterm-256 swatches. Some status colors differ from upstream to meet 4.5:1 on both surfaces. The contrast test caught Latte's original indexed caution swatch at 3.70:1 on its panel; index 88 passes. Terminal Default and basic fallback preserve terminal surfaces, while Monochrome uses no color accents.
+- Formatting, pedantic Clippy, locked all-target check on Rust 1.100.0 and all 705 tests passed (691 unit, 14 integration). Five new tests cover serialized IDs, capabilities, roles, contrast and a `TestBackend` panel redrawn across all eight palettes. The active UI still uses its existing colors. In phase 2 remove the transitional `dead_code` expectations as consumers land and replace the legacy color wrappers with resolved palette methods.
+- [ ] After screen integration, manually verify inherited foreground/background on real light and dark terminals. The in-memory backend verifies Reset and Reverse, not the user's terminal colors.
 
 ## 2. Make every existing screen theme-aware
 

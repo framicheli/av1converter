@@ -8,6 +8,11 @@ mod file_confirm;
 mod finish;
 pub mod home;
 mod queue;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "Palette consumers land in phase 2")
+)]
+pub mod theme;
 mod track_config;
 
 pub use config_screen::{render_config_screen, render_deps_screen};
