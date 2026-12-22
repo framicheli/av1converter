@@ -81,6 +81,74 @@ mod tests {
     }
 
     #[test]
+    fn home_opens_settings_and_escape_returns_without_changes() {
+        use crossterm::event::KeyCode;
+
+        let (mut app, _sent, _events) = crate::app::tests::attached_app();
+        app.navigate_to_home();
+        let lang = app.config.language;
+        let home = rendered(50, 18, |f| super::render_home(f, &app));
+        for action in [
+            Msg::HomeOpenFile,
+            Msg::HomeOpenFolder,
+            Msg::HomeOpenFolderRecursive,
+            Msg::HomeRipDisc,
+            Msg::Configuration,
+            Msg::Quit,
+        ] {
+            assert!(home.contains(t(lang, action)), "{home}");
+        }
+        for _ in 0..4 {
+            crate::handle_key(&mut app, KeyCode::Down);
+        }
+        crate::handle_key(&mut app, KeyCode::Enter);
+        assert_eq!(app.current_screen, Screen::Configuration);
+        let settings = rendered(80, 24, |f| super::render_config_screen(f, &app));
+        for label in [Msg::CfgLanguage, Msg::Save, Msg::Back] {
+            assert!(settings.contains(t(lang, label)), "{settings}");
+        }
+        crate::handle_key(&mut app, KeyCode::Esc);
+        assert_eq!(app.current_screen, Screen::Home);
+        assert!(app.confirm_dialog.is_none());
+    }
+
+    #[test]
+    fn removing_a_rip_warns_about_deletion_and_defaults_to_no() {
+        use crossterm::event::KeyCode;
+
+        let (mut app, sent, _events) = crate::app::tests::attached_app();
+        let mut job = EncodingJob::new("disc_t01.mkv".into());
+        job.temporary = true;
+        job.status = JobStatus::Ready;
+        app.queue.jobs = vec![job];
+        app.session.ids = vec![1];
+        app.navigate_to_queue();
+        let queue = rendered(60, 21, |f| render_queue(f, &mut app));
+        assert!(queue.contains("disc_t01.mkv"));
+        assert!(queue.contains(t(app.config.language, Msg::StatusReady)));
+
+        crate::handle_key(&mut app, KeyCode::Delete);
+        assert!(matches!(
+            app.confirm_dialog,
+            Some((ConfirmAction::RemoveRip(0), false))
+        ));
+        let dialog = rendered(80, 24, |f| {
+            render_queue(f, &mut app);
+            render_confirm_dialog(f, &app);
+        });
+        for label in [Msg::RemoveRipPrompt, Msg::Yes, Msg::No] {
+            assert!(dialog.contains(t(app.config.language, label)), "{dialog}");
+        }
+        crate::handle_key(&mut app, KeyCode::Enter);
+        assert!(app.confirm_dialog.is_none());
+        assert_eq!(app.queue.jobs.len(), 1);
+        assert!(matches!(
+            sent.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Empty)
+        ));
+    }
+
+    #[test]
     fn home_returns_to_an_active_rip_before_the_first_job_arrives() {
         let mut app = crate::app::tests::empty_app();
         let esc = crossterm::event::KeyCode::Esc;

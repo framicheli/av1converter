@@ -1,6 +1,6 @@
 # 4.0theme — Ratatui redesign plan
 
-Branch: `4.0theme` · Base: local `4.0` at `7493281` · Status: planning only
+Branch: `4.0theme` · Base: local `4.0` at `7493281` · Status: phase 0 complete · Next: phase 1 (visual vocabulary)
 
 ## Goal and sequencing
 
@@ -19,19 +19,25 @@ Use one checklist so that layout work cannot outrun theme coverage. Make exactly
 
 ## 0. Establish the baseline and settle preference scope
 
-- [ ] Start with `git status -sb`. Record the Rust toolchain, `cargo test --all-targets` result and missing external tools. Separate pre-existing failures from regressions.
-- [ ] Inventory hardcoded colors, modifiers, border types, glyphs and status formatting in `src/ui/` and any render helpers outside it. Review `src/main.rs` draw order and input dispatch, `src/app.rs` navigation and daemon events, and existing render tests in `src/ui/mod.rs` and `config_screen.rs`.
-- [ ] Capture repeatable `TestBackend` fixtures for Home, Queue, Settings and a destructive confirmation. Use synthetic paths and jobs, never personal filenames, logs or credentials. Record the current keys, enabled actions and visible warning text, not just screenshots.
-- [ ] **Confirm storage scope before coding.** Recommended: appearance belongs to the TUI user's config directory, not the shared daemon. Two users connected to one daemon may need different contrast and font settings. Two terminals sharing one user directory share saved defaults on next launch, not live previews. Over SSH this means the account running the TUI.
+- [x] Start with `git status -sb`. Record the Rust toolchain, `cargo test --all-targets` result and missing external tools. Separate pre-existing failures from regressions.
+- [x] Inventory hardcoded colors, modifiers, border types, glyphs and status formatting in `src/ui/` and any render helpers outside it. Review `src/main.rs` draw order and input dispatch, `src/app.rs` navigation and daemon events, and existing render tests in `src/ui/mod.rs` and `config_screen.rs`.
+- [x] Capture repeatable `TestBackend` fixtures for Home, Queue, Settings and a destructive confirmation. Use synthetic paths and jobs, never personal filenames, logs or credentials. Record the current keys, enabled actions and visible warning text, not just screenshots.
+- [x] **Storage scope: client-only.** Two terminals sharing one user directory share saved defaults on next launch, not live previews. Over SSH this means the account running the TUI.
 
 ### Storage decision and boundaries
 
-The existing Settings path serializes `AppConfig` into `SettingsSet`; `App::load_daemon_settings` replaces both draft and saved config. Adding colors there by default would make a visual choice a shared daemon setting. Choose **one** path before phase 2:
+`save_config` sends `AppConfig` through `SettingsSet`; `App::load_daemon_settings` replaces both draft and saved config. Appearance must survive those replies and must not affect other users. Store it separately in `appearance.toml` beside the TUI user's `config.toml`. Classify local rows explicitly in `CONFIG_ITEMS` and test their own serialized paths. Keep `AppConfig` and `SERIALIZED_SETTING_PATHS` coverage intact for daemon settings. No new daemon field, request or permission is needed.
 
-1. **Recommended, client-only:** agree on a separate UI preference model and `appearance.toml` beside the user's config. Keep UI rows in `CONFIG_ITEMS`, explicitly classified as local, with their own serialization coverage. Preserve the existing `AppConfig`/`SERIALIZED_SETTING_PATHS` coverage for daemon settings. Confirm this separate preference category against the repository's setting checklist before implementation. Never send local preferences to the daemon.
-2. **If shared appearance is desired instead:** use the repository's existing setting path throughout: `AppConfig`, `SERIALIZED_SETTING_PATHS` in `src/config/settings.rs`, `CONFIG_ITEMS` and the existing daemon validation/save flow. Document who is affected, test older config files and attached clients, and omit the extra file and split-save logic. Never persist both sources of truth.
+### Phase 0 review — baseline at `7493281`
 
-The remaining steps assume the first option. No changes to encoding, verification, source deletion, daemon access, queue recovery or API permissions are part of this redesign.
+- Clean branch. Rust and Cargo 1.100.0 (declared Rust minimum 1.100). FFmpeg, FFprobe and the `libvmaf` filter are present. `makemkvcon` is absent; no physical disc test. Before changes `cargo test --all-targets` passed 684 unit and 14 integration tests, none ignored.
+- Styling audit: `rg -o --no-filename 'Color::\w+|Modifier::\w+|Borders::\w+' src/ui | sort | uniq -c` includes tests. 291 color references, dominated by Yellow (124) and DarkGray (68); 41 bold and 6 dim modifiers; 30 full and 10 absent borders, no explicit border type. No Ratatui color or modifier references elsewhere in `src`. The single RGB orange belongs to the VMAF scale (thresholds 95/90/85/80) in `common.rs`, separate from message severity. Preserve both meanings.
+- Queue builds three gauges (encoding/search/rip) separately from its status rows. Queue, Finish, Explorer, Home and Dependencies embed symbols such as `▶`, `✓` and `✗` in text. Separate glyphs from localized labels; do not infer state from the paint color.
+- Draw order in `main.rs`: process client events and tick notices, clear, draw resize warning or screen, then Track Config's Dolby Vision overlay when applicable, then confirmation even on undersized terminals. Keep confirmation input ahead of Dolby Vision and screen keys. Preserve compact input restrictions and text editing's `q` exception.
+- `src/ui/mod.rs` fixtures use synthetic attached sessions. At 50×18 Home shows six menu actions; Down × 4 then Enter opens Settings. At 80×24 Language, Save and Back are visible; clean Esc returns home. Settings requests access and values on entry; `h`/`l` adjust, `s` saves, dirty Esc asks before discarding. Existing `config_screen.rs` tests cover host locks and serialized rows.
+- At 60×21 a ready temporary job shows its filename and status. Delete (also `x`) opens a confirmation, not an immediate request. At 80×24 the overlay warns “Remove this job? Its ripped disc file will be deleted.” Enter defaults to No and sends nothing. Existing queue tests cover Continue on finished work only; Home's conditional Esc returns to active work. Preserve both distinct actions.
+
+**Phase 0 verification:** formatting, strict pedantic Clippy, locked all-target check on Rust 1.100.0 and all 700 tests (686 unit + 14 integration) passed. Two regression tests added; no production changes. Live terminal and hardware checks remain manual.
 
 ## 1. Build the visual vocabulary without changing navigation
 
@@ -75,8 +81,8 @@ The remaining steps assume the first option. No changes to encoding, verificatio
 ## 4. Redesign Home and Queue as a dashboard
 
 - [ ] Sketch compact and wide layouts using real `App` and snapshot fields. Review the compact version first. Do not add decorative tabs, fake metrics or shortcuts without working destinations. Keep Home as the entry point and Queue as the detailed work view.
-- [ ] `home.rs`: retain existing actions and focus order. Show connection state and a concise work summary when available. Preserve the exact condition for showing Continue, including the base branch fix at `7493281`. Never hide a reconnect, unreadable-queue or unsaved-settings warning behind the summary.
-- [ ] `queue.rs`: prioritize current stage, filename, progress and actionable messages. Show speed, ETA and media details only when provided and meaningful for that stage. Use an explicit unknown state rather than a misleading zero. Do not confuse selected and active jobs or imply that all work is sequential.
+- [ ] `home.rs`: retain existing actions and focus order. Show connection state and a concise work summary when available. Preserve the conditional Esc shortcut back to the queue. Never hide a reconnect, unreadable-queue or unsaved-settings warning behind the summary.
+- [ ] `queue.rs`: preserve the Continue eligibility fix at `7493281`. Prioritize current stage, filename, progress and actionable messages. Show speed, ETA and media details only when provided and meaningful for that stage. Use an explicit unknown state rather than a misleading zero. Do not confuse selected and active jobs or imply that all work is sequential.
 - [ ] Give the remaining height to a scrollable queue with clear selection, status text and per-job progress. Keep the selected job visible while events arrive. Reserve the footer for currently valid actions. Drop optional columns before truncating status or hiding controls.
 - [ ] Use available width for a secondary detail pane only when both panes fit their content. Collapse to stacked/compact rows on resize. Truncate filenames by terminal display width, preserving distinguishing suffixes where possible. Test long translated labels, wide characters and combining marks.
 - [ ] Test empty, waiting for configuration, analyzing, ripping, encoding, verifying, failed, cancelled, completed and disconnected states using existing fixtures. Exercise selection while jobs disappear, confirmation over active work, and resize while progress updates. Keep the current daemon request paths and confirmations intact.
