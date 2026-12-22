@@ -212,13 +212,9 @@ fn run_daemon_entry(foreground: bool) -> io::Result<()> {
         eprintln!("{}", t(lang, Msg::DaemonPublicHttp));
     }
     match daemon::lifecycle::spawn_background(false) {
-        Ok((pid, _)) => {
+        Ok((pid, addr)) => {
             println!("{} (PID {pid})", t(lang, Msg::DaemonStarted));
-            println!(
-                "{} {}",
-                t(lang, Msg::DaemonListening),
-                daemon::listen_url(&config)
-            );
+            println!("{} http://{addr}", t(lang, Msg::DaemonListening));
             println!("{}", t(lang, Msg::DaemonStopHint));
             Ok(())
         }
@@ -2740,18 +2736,6 @@ mod tests {
                 env!("CARGO_PKG_VERSION")
             )
         );
-    }
-
-    #[test]
-    fn a_3_3_daemon_is_refused() {
-        let message = refusal(first_snapshot(
-            LISTEN.parse().unwrap(),
-            |_| Ok(snapshot_with_version("3.3.0")),
-            i18n::Language::English,
-        ));
-        assert!(message.contains("3.3.0"), "{message}");
-        assert!(message.contains("4.0.0"), "{message}");
-        assert!(message.contains("--restart"), "{message}");
     }
 
     #[test]

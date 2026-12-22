@@ -193,7 +193,7 @@ pub struct DaemonState {
     /// Cancel flag of the running probe. The prober installs a fresh one for
     /// each file it starts.
     pub analysis_cancel: Arc<AtomicBool>,
-    /// Whether the web server listens outside loopback; fixed at startup.
+    /// Whether the HTTP server listens outside loopback; fixed at startup.
     pub bound_publicly: bool,
     /// What this `FFmpeg` build can do, as checked at startup.
     pub deps: Capabilities,

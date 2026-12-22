@@ -2711,7 +2711,7 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
         },
         Msg::DaemonListening => match lang {
             En => "Daemon listening on",
-            It => "Demone in ascolto su",
+            It => "Daemon in ascolto su",
             Es => "Daemon escuchando en",
             Fr => "Daemon à l'écoute sur",
             De => "Daemon lauscht auf",
@@ -2750,7 +2750,7 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
                 "No strong access token was set, so one has been generated and saved to the config. The daemon reads it from there."
             }
             It => {
-                "Non era impostato un token di accesso sicuro: ne è stato generato uno e salvato nella configurazione. Il demone lo legge da lì."
+                "Non era impostato un token di accesso sicuro: ne è stato generato uno e salvato nella configurazione. Il daemon lo legge da lì."
             }
             Es => {
                 "No había un token de acceso seguro, así que se ha generado uno y guardado en la configuración. El daemon lo lee desde ahí."
@@ -3614,7 +3614,7 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
         },
         Msg::DepOpus => match lang {
             En => "Opus audio transcoding",
-            It => "Trascondifica audio Opus",
+            It => "Transcodifica audio Opus",
             Es => "Transcodificación de audio Opus",
             Fr => "Transcodification audio Opus",
             De => "Opus-Audio-Transkodierung",
@@ -4100,8 +4100,7 @@ mod tests {
         }
     }
 
-    /// No message points to a browser: the web UI is gone and no URL carries
-    /// the token.
+    /// No message points to a browser.
     #[test]
     fn no_message_points_to_a_browser() {
         const BROWSER_WORDS: &[&str] = &[

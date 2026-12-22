@@ -12,7 +12,7 @@ use tracing::warn;
 /// Maximum accepted request body size (settings JSON is well under this).
 const MAX_BODY: u64 = 1024 * 1024;
 
-/// Bind the web server, failing early (e.g. port already in use).
+/// Bind the HTTP server, failing early (e.g. port already in use).
 pub fn bind(listen: &str) -> Result<Server, AppError> {
     Server::http(listen)
         .map_err(|e| AppError::CommandExecution(format!("Failed to bind web server: {e}")))

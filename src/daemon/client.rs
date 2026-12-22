@@ -196,7 +196,6 @@ pub struct RemoteSnapshot {
     pub elapsed_secs: Option<u64>,
     pub encoding_active: bool,
     /// Path of the queue file that could not be read and was kept, if any.
-    /// Missing on snapshots from daemons before 4.0.0.
     pub unreadable_queue: Option<String>,
     pub disc: RemoteDisc,
 }

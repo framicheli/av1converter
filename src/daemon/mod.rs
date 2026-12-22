@@ -72,7 +72,7 @@ fn abort_startup(shutdown: &Arc<AtomicBool>) {
     crate::utils::child::kill_all();
 }
 
-/// Run the headless daemon: web server + encoding orchestrator.
+/// Run the headless daemon: HTTP server + encoding orchestrator.
 /// Blocks until SIGINT/SIGTERM.
 #[allow(clippy::too_many_lines)]
 pub fn run_daemon(mut config: AppConfig, migrate: bool) -> Result<(), AppError> {
