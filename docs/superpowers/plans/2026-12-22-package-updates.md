@@ -23,10 +23,12 @@ Check for wrong tags, missing credentials, repeat publication, unsupported Rust 
 
 **Files:** `packaging/aur/PKGBUILD`, `.github/workflows/release.yml`, `docs/installation.md`.
 
-- [ ] Reproduce the stale `pkgver=3.0.0` against `Cargo.toml`. Replace the stale pin with a template and render from the release's `vX.Y.Z` tag, checking it against the tagged manifest. Set `pkgrel=1` for new versions.
+- [x] Reproduce the stale `pkgver=3.0.0` against `Cargo.toml`. Replace the stale pin with a template and render from the release's `vX.Y.Z` tag, checking it against the tagged manifest. Set `pkgrel=1` for new versions.
 - [ ] Run `makepkg --printsrcinfo` unprivileged on Arch, assert both versions and the exact source tag. Reject malformed or mismatched tags. Test a second sample version without editing the template.
-- [ ] Publish only `PKGBUILD` and `.SRCINFO` to `aur@aur.archlinux.org:av1converter.git` after release or explicit retry. Verify the SSH host key. Skip clearly if `AUR_SSH_PRIVATE_KEY` is absent. Never force-push or overwrite a newer or equal version. Test against a local fixture only.
-- [ ] Document AUR account/key setup and first publication. Check workflow and shell syntax. Commit locally.
+- [x] Publish only `PKGBUILD` and `.SRCINFO` to `aur@aur.archlinux.org:av1converter.git` after release or explicit retry. Verify the SSH host key. Skip clearly if `AUR_SSH_PRIVATE_KEY` is absent. Never force-push or overwrite a newer or equal version. Test against a local fixture only.
+- [x] Document AUR account/key setup and first publication. Check workflow and shell syntax. Commit locally.
+
+Local verification: Arch's `makepkg` generated metadata on macOS for 4.0.0 and 5.12.17. Release and retry tests used local Git fixtures with publication disabled. The Arch container run remains unverified.
 
 ### Task 2: Build and refresh the Nix pin
 

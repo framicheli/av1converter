@@ -32,13 +32,17 @@ The formula lives in [framicheli/homebrew-tap](https://github.com/framicheli/hom
 
 ## Arch Linux (AUR)
 
-After the package is published to the AUR:
+Once the package is available in the AUR, install it with:
 
 ```bash
 git clone https://aur.archlinux.org/av1converter.git
 cd av1converter
 makepkg -si
 ```
+
+For maintainers: register a dedicated SSH public key on the AUR account that will maintain `av1converter`. Store the matching private key as the GitHub Actions secret `AUR_SSH_PRIVATE_KEY`. Without it, the release workflow skips AUR publication.
+
+After a GitHub release, the workflow generates `PKGBUILD` and `.SRCINFO` from the tagged version in `Cargo.toml`. The first push creates the AUR package if the name is available. To retry, run **Release** from `main` for the same published version. This also retries Homebrew and crates.io. The AUR step leaves equal or newer versions alone.
 
 ## Debian, Ubuntu, and Fedora
 

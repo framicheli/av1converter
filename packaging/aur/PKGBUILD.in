@@ -1,5 +1,5 @@
 pkgname=av1converter
-pkgver=3.0.0
+pkgver=@VERSION@
 pkgrel=1
 pkgdesc='Batch-convert video files to AV1 using FFmpeg'
 arch=('x86_64' 'aarch64')
