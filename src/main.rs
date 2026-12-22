@@ -2202,6 +2202,7 @@ mod tests {
         let file = disc::staging::staged_rip(&root, u32::MAX);
         let (mut app, _sent, _events) = app::tests::attached_app();
         app.config.disc.staging_directory = Some(root.to_string_lossy().into_owned());
+        app.saved_config = app.config.clone();
         app.queue.jobs[0].path.clone_from(&file);
         app.queue.jobs[0].temporary = true;
         app.encoding_active = true;

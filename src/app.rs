@@ -340,8 +340,7 @@ impl App {
 
     /// Leaving a busy daemon does not cancel its work.
     pub fn request_exit(&mut self) {
-        let unsaved = self.current_screen == Screen::Configuration && self.config_is_dirty();
-        if self.work_active() && !unsaved {
+        if self.work_active() && !self.config_is_dirty() {
             self.should_quit = true;
         } else {
             self.confirm_dialog = Some((ConfirmAction::ExitApp, false));
@@ -3179,14 +3178,21 @@ pub(crate) mod tests {
 
     #[test]
     fn quitting_during_work_still_asks_about_unsaved_settings() {
-        let (mut app, sent, _) = attached_app();
-        app.current_screen = Screen::Configuration;
-        app.encoding_active = true;
-        app.config.quality.vmaf_enabled = !app.config.quality.vmaf_enabled;
-        app.request_exit();
-        assert!(!app.should_quit);
-        assert_eq!(app.confirm_dialog, Some((ConfirmAction::ExitApp, false)));
-        assert!(sent.try_recv().is_err());
+        for screen in [
+            Screen::Configuration,
+            Screen::Dependencies,
+            Screen::FileExplorer,
+        ] {
+            let (mut app, sent, _) = attached_app();
+            app.current_screen = screen;
+            app.selection_mode = SelectionMode::SettingFolder;
+            app.encoding_active = true;
+            app.config.quality.vmaf_enabled = !app.config.quality.vmaf_enabled;
+            app.request_exit();
+            assert!(!app.should_quit);
+            assert_eq!(app.confirm_dialog, Some((ConfirmAction::ExitApp, false)));
+            assert!(sent.try_recv().is_err());
+        }
     }
 
     #[test]

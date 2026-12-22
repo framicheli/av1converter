@@ -53,7 +53,7 @@ cargo install av1converter     # or brew, nix, AUR, .deb/.rpm: see Installation
 av1converter                   # open the terminal UI
 ```
 
-Opening the terminal UI (TUI) starts or joins the daemon. All terminals share its queue. Analysis, disc rips and conversions continue after you close the last terminal. On Linux and macOS, you can also [start the daemon at login](docs/daemon.md#starting-at-login). To manage it without opening the TUI:
+Opening the terminal UI (TUI) starts or joins the daemon. All terminals share its queue. Analysis, disc rips and conversions continue after you close the last terminal. The TUI warns before quitting with unsaved settings. On Linux and macOS, you can also [start the daemon at login](docs/daemon.md#starting-at-login). To manage it without opening the TUI:
 
 ```bash
 av1converter --start           # start in the background on Linux, macOS or Windows

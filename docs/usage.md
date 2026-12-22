@@ -172,7 +172,7 @@ A kept source says why: in the queue and Finish screens, and in the log.
 | `1` / `2` | Dolby Vision dialog | Pick an option; `↑`/`↓` or `Tab` then `Enter` also work. `Esc` keeps the current choice, or applies the recommended one when there is none yet |
 | `y` / `n` | Confirmation dialogs | Answer yes / no |
 | `←` / `h`, `→` / `l`, `Enter` | Confirmation dialogs | Highlight Yes or No, then answer with the highlighted one (No unless changed) |
-| `q`, `Ctrl+C` | Everywhere | Close this client. Active work continues without a prompt unless you have unsaved settings. Idle clients ask for confirmation. `q` is ignored while editing text. |
+| `q`, `Ctrl+C` | Everywhere | Close this client. Active work continues without a prompt unless you have unsaved settings, including while viewing Dependencies or browsing for a settings folder. Idle clients ask for confirmation. `q` is ignored while editing text. |
 
 ## Encoding presets
 

@@ -1,5 +1,5 @@
 use super::common::centered_rect;
-use crate::app::{App, ConfirmAction, Screen};
+use crate::app::{App, ConfirmAction};
 use crate::i18n::{Msg, t};
 use ratatui::{
     Frame,
@@ -29,7 +29,7 @@ pub fn render_confirm_dialog(f: &mut Frame, app: &App) {
             format!(" {} ", t(lang, Msg::ExitAppTitle)),
             t(
                 lang,
-                if app.current_screen == Screen::Configuration && app.config_is_dirty() {
+                if app.config_is_dirty() {
                     Msg::ExitAppUnsavedPrompt
                 } else {
                     Msg::ExitAppPrompt
