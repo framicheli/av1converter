@@ -119,7 +119,7 @@ See [docs/installation.md](docs/installation.md) for details and for uninstallin
 
 ## Usage
 
-Run `av1converter` to open the TUI: pick a file, a folder or a disc, confirm the tracks for each file, and watch the queue encode and verify. Run `av1converter --help` for the daemon and maintenance options.
+Run `av1converter` to open the TUI: pick a file, a folder or a disc, confirm the tracks for each file, and watch the queue encode and verify. In the queue, `Enter` opens a job waiting for track confirmation and `t` edits the highlighted job. Run `av1converter --help` for the daemon and maintenance options.
 
 - [Usage guide](docs/usage.md) — workflow, encode and remux modes, Dolby Vision, audio, key bindings, presets
 - [Daemon](docs/daemon.md) — background service, login autostart, attaching the TUI, security

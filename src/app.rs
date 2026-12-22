@@ -930,7 +930,8 @@ impl App {
         self.current_screen = Screen::FileExplorer;
     }
 
-    pub fn navigate_to_track_config(&mut self) {
+    pub fn navigate_to_track_config(&mut self, index: usize) {
+        self.queue.config_job_index = index;
         self.reset_track_config_cursor();
         self.current_screen = Screen::TrackConfig;
     }
@@ -1648,12 +1649,14 @@ impl App {
             .any(|job| matches!(job.status, JobStatus::AwaitingConfig))
     }
 
-    /// Open track configuration for the highlighted job, or the first that still needs it.
+    /// Prefer the highlighted job only if it still needs confirmation.
     pub fn configure_next_job(&mut self) {
-        let cursor = self.queue_cursor;
         let index = self
-            .is_track_configurable(cursor)
-            .then_some(cursor)
+            .queue
+            .jobs
+            .get(self.queue_cursor)
+            .filter(|job| matches!(job.status, JobStatus::AwaitingConfig))
+            .map(|_| self.queue_cursor)
             .or_else(|| {
                 self.queue
                     .jobs
@@ -1663,8 +1666,7 @@ impl App {
         let Some(index) = index else {
             return;
         };
-        self.queue.config_job_index = index;
-        self.navigate_to_track_config();
+        self.navigate_to_track_config(index);
     }
 
     /// Whether the job at `index` can leave the queue: waiting or finished,

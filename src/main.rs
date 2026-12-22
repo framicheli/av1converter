@@ -1256,11 +1256,9 @@ fn handle_queue_key(app: &mut App, key: KeyCode) {
         // tracks; Enter opens it.
         KeyCode::Enter if app.has_jobs_awaiting_config() => app.configure_next_job(),
         KeyCode::Char('t') if app.is_track_configurable(app.queue_cursor) => {
-            app.configure_next_job();
+            app.navigate_to_track_config(app.queue_cursor);
         }
-        KeyCode::Enter if !app.work_active() => {
-            app.navigate_to_finish();
-        }
+        KeyCode::Enter => app.navigate_to_finish(),
         _ => {}
     }
 }
@@ -1818,6 +1816,21 @@ mod tests {
             job.status = crate::queue::JobStatus::Ready;
         }
         (app, sent, events)
+    }
+
+    #[test]
+    fn queue_enter_skips_ready_jobs_but_t_edits_them() {
+        let (mut app, _, _) = attached_on_ready_queue();
+        app.encoding_active = false;
+        app.queue.jobs[1].status = crate::queue::JobStatus::AwaitingConfig;
+        handle_key(&mut app, KeyCode::Enter);
+        assert_eq!(app.current_screen, Screen::TrackConfig);
+        assert_eq!(app.queue.config_job_index, 1);
+
+        app.navigate_to_queue();
+        handle_key(&mut app, KeyCode::Char('t'));
+        assert_eq!(app.current_screen, Screen::TrackConfig);
+        assert_eq!(app.queue.config_job_index, 0);
     }
 
     #[test]

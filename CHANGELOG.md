@@ -15,6 +15,7 @@
 
 ### Fixed
 
+- Queue `Enter` skips already confirmed jobs when another job needs track confirmation. Use `t` to edit the highlighted job.
 - Quitting from Dependencies or the settings folder browser now warns about unsaved settings, even during a conversion.
 - The Nix package and development shell now use Rust 1.100 from the pinned `nixpkgs` instead of its older default compiler.
 - `x` and `Delete` remove finished and cancelled jobs from the queue while another file is encoding.
