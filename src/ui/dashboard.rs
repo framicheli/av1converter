@@ -1,4 +1,4 @@
-//! Shared Home and Queue components. All data comes from the attached session.
+//! Shared screen layout and display helpers. All data comes from the attached session.
 
 use super::common::{truncate_end, wrapped_rows};
 use super::theme::Palette;
@@ -7,11 +7,155 @@ use crate::i18n::{Language, Msg, t};
 use crate::queue::{EncodingJob, JobStatus};
 use ratatui::{
     Frame,
-    layout::Rect,
+    layout::{Constraint, Layout, Margin, Rect},
     style::{Color, Style},
     text::{Line, Span},
-    widgets::{Paragraph, Wrap},
+    widgets::{Block, Clear, List, ListItem, ListState, Paragraph, Wrap},
 };
+
+/// Keep the connection, warnings and complete shortcut rows outside scrolling panels.
+/// A long message gives up rows to the `content_rows` the screen needs.
+pub(super) fn page(
+    f: &mut Frame,
+    app: &App,
+    title: Msg,
+    keys: &[(&'static str, Msg)],
+    content_rows: u16,
+) -> Rect {
+    let area = f
+        .area()
+        .inner(Margin::new(1, u16::from(f.area().height >= 24)));
+    let help = shortcuts(app, area.width, &usable(app, keys));
+    let footer_rows = u16::try_from(help.len()).unwrap_or_default();
+    let spare = area.height.saturating_sub(1 + footer_rows + content_rows);
+    let notices = notice_rows(app, area.width);
+    let notice_rows = notices.min(spare.max(1 + u16::from(app.config_is_dirty())));
+    let [header, notices, content, footer] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(notice_rows),
+        Constraint::Min(3),
+        Constraint::Length(footer_rows),
+    ])
+    .areas(area);
+    f.render_widget(heading(app, title, area.width), header);
+    notice(f, app, notices);
+    f.render_widget(Paragraph::new(help), footer);
+    content
+}
+
+/// While the daemon is unreachable only navigation, going back and quitting work.
+pub(super) fn usable(app: &App, keys: &[(&'static str, Msg)]) -> Vec<(&'static str, Msg)> {
+    keys.iter()
+        .filter(|(key, _)| {
+            !app.daemon_blocked() || matches!(*key, "↑↓" | "←→" | "Tab" | "Esc" | "q")
+        })
+        .copied()
+        .collect()
+}
+
+/// Clear and frame a centered dialog, returning its content area. The dialog is
+/// clamped to the frame, so callers place their controls before optional text.
+pub(super) fn dialog(f: &mut Frame, panel: Block<'static>, width: u16, rows: u16) -> Rect {
+    let area = f.area().centered(
+        Constraint::Length(width.min(f.area().width)),
+        Constraint::Length(rows.saturating_add(2).min(f.area().height)),
+    );
+    f.render_widget(Clear, area);
+    let inner = panel.inner(area);
+    f.render_widget(panel, area);
+    inner
+}
+
+/// Draw a scrolling list of one-line rows, formatting only the visible ones.
+/// `row` receives the index and the width inside the panel.
+pub(super) fn rows(
+    f: &mut Frame,
+    area: Rect,
+    panel: Block<'static>,
+    highlight: Style,
+    state: &mut ListState,
+    count: usize,
+    row: impl Fn(usize, u16) -> ListItem<'static>,
+) {
+    let inner = panel.inner(area);
+    if count == 0 || inner.is_empty() {
+        f.render_widget(panel, area);
+        return;
+    }
+    let height = usize::from(inner.height);
+    let cursor = state.selected().unwrap_or(0).min(count - 1);
+    let top = state
+        .offset()
+        .min(cursor)
+        .min(count.saturating_sub(height))
+        .max((cursor + 1).saturating_sub(height));
+    *state.offset_mut() = top;
+    let items = (top..count.min(top + height)).map(|i| row(i, inner.width));
+    let list = List::new(items).block(panel).highlight_style(highlight);
+    let mut visible = ListState::default().with_selected(Some(cursor - top));
+    f.render_stateful_widget(list, area, &mut visible);
+}
+
+/// Draw wrapped text and return the scroll offset, limited to the last full page.
+pub(super) fn scrolled(
+    f: &mut Frame,
+    area: Rect,
+    panel: Block<'static>,
+    lines: Vec<Line<'static>>,
+    scroll: u16,
+) -> u16 {
+    let inner = panel.inner(area);
+    let rows = lines.iter().fold(0u16, |rows, line| {
+        rows.saturating_add(wrapped_rows(&line.to_string(), inner.width).max(1))
+    });
+    let scroll = scroll.min(rows.saturating_sub(inner.height));
+    f.render_widget(
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: true })
+            .scroll((scroll, 0))
+            .block(panel),
+        area,
+    );
+    scroll
+}
+
+/// Center a state such as scanning, an empty list or a failure in a panel.
+pub(super) fn state_panel(f: &mut Frame, area: Rect, panel: Block<'static>, text: &str, c: Color) {
+    let inner = panel.inner(area);
+    f.render_widget(panel, area);
+    let height = wrapped_rows(text, inner.width);
+    f.render_widget(
+        Paragraph::new(text.to_owned())
+            .centered()
+            .style(Style::new().fg(c))
+            .wrap(Wrap { trim: true }),
+        inner.centered_vertically(Constraint::Length(height)),
+    );
+}
+
+/// The selected row's details sit below the list unless both panels fit side by side.
+pub(super) fn list_and_detail(area: Rect, detail_rows: u16) -> [Rect; 2] {
+    if area.width >= 106 {
+        Layout::horizontal([
+            Constraint::Fill(1),
+            Constraint::Length(area.width.min(160) * 2 / 5),
+        ])
+        .spacing(1)
+        .areas(area)
+    } else {
+        let height = detail_rows.min(area.height.saturating_sub(3));
+        Layout::vertical([Constraint::Min(3), Constraint::Length(height)]).areas(area)
+    }
+}
+
+/// Align metadata on the right without letting a long name push it off screen.
+pub(super) fn file_row(prefix: &str, name: &str, metadata: &str, width: u16) -> String {
+    let room =
+        usize::from(width).saturating_sub(Span::raw(prefix).width() + Span::raw(metadata).width());
+    let name = filename(name, room.saturating_sub(1));
+    let pad = " ".repeat(room.saturating_sub(Span::raw(&name).width()));
+    format!("{prefix}{name}{pad}{metadata}")
+}
 
 /// Elide the middle, keeping episode numbers and extensions. Never split a grapheme.
 pub(super) fn filename(name: &str, width: usize) -> String {

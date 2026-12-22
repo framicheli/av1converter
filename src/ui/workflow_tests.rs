@@ -1,0 +1,605 @@
+use crate::analyzer::{DvMode, HdrType, VideoMetadata};
+use crate::app::{App, ConfirmAction, DiscState, Entry, Screen, SelectionMode, TrackFocus};
+use crate::daemon::client::ClientEvent;
+use crate::i18n::{Language, Msg, t};
+use crate::queue::{EncodingJob, JobStatus};
+use crate::tracks::{AudioTrack, SubtitleTrack};
+use crossterm::event::KeyCode;
+use ratatui::text::Span;
+use ratatui::{Terminal, backend::TestBackend};
+
+/// The screen as text, without the blank second cell of wide characters.
+fn draw(app: &mut App, width: u16, height: u16) -> String {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    terminal.draw(|f| super::render(f, app)).unwrap();
+    let buffer = terminal.backend().buffer();
+    let mut text = String::new();
+    for y in 0..height {
+        let mut x = 0;
+        while x < width {
+            let symbol = buffer[(x, y)].symbol();
+            text.push_str(symbol);
+            x += u16::try_from(Span::raw(symbol).width().max(1)).unwrap();
+        }
+        text.push('\n');
+    }
+    text
+}
+
+/// Whether `text` is shown in full, even when wrapped inside a panel.
+fn shows(screen: &str, text: &str) -> bool {
+    let squash = |s: &str| {
+        s.chars()
+            .filter(|c| !c.is_whitespace() && !"│─┌┐└┘".contains(*c))
+            .collect::<String>()
+    };
+    squash(screen).contains(&squash(text))
+}
+
+#[track_caller]
+fn assert_shows(app: &App, screen: &str, labels: &[Msg]) {
+    let lang = app.config.language;
+    for &label in labels {
+        assert!(
+            shows(screen, t(lang, label)),
+            "{lang:?} {label:?}\n{screen}"
+        );
+    }
+}
+
+fn metadata(hdr_type: HdrType) -> VideoMetadata {
+    VideoMetadata {
+        width: 3840,
+        height: 2160,
+        hdr_type,
+        dv_profile: (hdr_type == HdrType::DolbyVision).then_some(5),
+        dv_bl_compat: None,
+        hdr10_static: None,
+        hdr10_plus: true,
+        codec_name: "hevc".into(),
+        frame_rate_num: 24,
+        frame_rate_den: 1,
+        duration_secs: 60.0,
+    }
+}
+
+fn long_name() -> String {
+    format!("{}-S02E09.mkv", "電影 Season ".repeat(20))
+}
+
+/// A Dolby Vision file with a track of each kind, and a second waiting file.
+fn track_config() -> App {
+    let mut app = crate::app::tests::empty_app();
+    app.clear_message();
+    let mut job = EncodingJob::new(long_name().into());
+    job.status = JobStatus::AwaitingConfig;
+    job.metadata = Some(metadata(HdrType::DolbyVision));
+    job.output_path = Some("film_av1.webm".into());
+    job.audio_tracks = vec![AudioTrack {
+        index: 1,
+        language: Some("eng".into()),
+        codec: "dts".into(),
+        channels: Some(6),
+        channel_layout: None,
+        title: Some("Director commentary with the whole cast and crew".into()),
+        bitrate: None,
+        sample_rate: None,
+    }];
+    job.subtitle_tracks = vec![SubtitleTrack {
+        index: 2,
+        language: Some("ita".into()),
+        codec: "hdmv_pgs_subtitle".into(),
+        title: None,
+        forced: true,
+        external: None,
+        external_stream: 0,
+    }];
+    job.track_selection.audio_indices = vec![1];
+    job.track_selection.subtitle_indices = vec![2];
+    let mut other = EncodingJob::new("other.mkv".into());
+    other.status = JobStatus::AwaitingConfig;
+    app.queue.jobs = vec![job, other];
+    app.session.ids = vec![1, 2];
+    app.opus_deps = false;
+    app.current_screen = Screen::TrackConfig;
+    app
+}
+
+#[test]
+fn source_screens_keep_names_and_actions_visible_in_every_language() {
+    let mut app = crate::app::tests::empty_app();
+    app.clear_message();
+    app.current_dir = format!("/{}/Season 2", "archive/".repeat(20)).into();
+    app.dir_entries = vec![
+        Entry {
+            path: "..".into(),
+            is_dir: true,
+            size: None,
+        },
+        Entry {
+            path: long_name().into(),
+            is_dir: false,
+            size: Some(3 << 30),
+        },
+    ];
+    app.explorer_index = 1;
+    app.explorer_list_state.select(Some(1));
+    app.selected_files.push(long_name().into());
+    let mut job = EncodingJob::new(long_name().into());
+    job.source_size = Some(3 << 30);
+    app.queue.jobs.push(job);
+    for lang in Language::ALL {
+        app.config.language = lang;
+        for (mode, title) in [
+            (SelectionMode::File, Msg::SelectVideoFile),
+            (SelectionMode::Folder, Msg::SelectFolder),
+            (SelectionMode::FolderRecursive, Msg::SelectFolderRecursive),
+            (SelectionMode::DiscFolder, Msg::DiscSelectFolder),
+        ] {
+            app.current_screen = Screen::FileExplorer;
+            let chooses_files = mode == SelectionMode::File;
+            app.selection_mode = mode;
+            let text = draw(&mut app, 60, 21);
+            assert_shows(&app, &text, &[title, Msg::Back, Msg::Quit]);
+            for part in ["Season 2 ", "S02E09.mkv", "3.00 GiB", "> "] {
+                assert!(text.contains(part), "{lang:?} {part}\n{text}");
+            }
+            let count = t(lang, Msg::SelectedCount).replace("{n}", "1");
+            assert_eq!(text.contains(&count), chooses_files, "{text}");
+        }
+        app.current_screen = Screen::FileConfirm;
+        let text = draw(&mut app, 60, 21);
+        assert_shows(&app, &text, &[Msg::ConfirmSelection, Msg::Proceed]);
+        assert!(text.contains("S02E09.mkv"), "{text}");
+        assert!(text.contains("3.00 GiB"), "{text}");
+    }
+}
+
+#[test]
+fn an_unreadable_folder_keeps_its_error_above_the_list() {
+    let (mut app, _sent, events) = crate::app::tests::attached_app();
+    app.current_screen = Screen::FileExplorer;
+    app.set_message("Permission denied: /srv/private");
+    let text = draw(&mut app, 60, 21);
+    assert!(text.contains("Permission denied: /srv/private"));
+    assert!(text.contains("Enter"));
+
+    events
+        .send(ClientEvent::Unreachable("offline".into()))
+        .unwrap();
+    app.process_client_events();
+    let text = draw(&mut app, 60, 21);
+    assert_shows(
+        &app,
+        &text,
+        &[Msg::Disconnected, Msg::DaemonUnreachableRetrying, Msg::Back],
+    );
+    assert!(!text.contains("Enter"), "{text}");
+    assert!(!text.contains("Space"), "{text}");
+}
+
+#[test]
+fn disc_states_say_what_is_happening_and_long_track_lists_stop_at_the_end() {
+    let mut app = crate::app::tests::empty_app();
+    app.clear_message();
+    app.current_screen = Screen::DiscDrives;
+    app.disc_state = DiscState::Ready;
+    app.disc_drives = vec![crate::disc::DiscDrive {
+        id: 0,
+        name: "A drive with a very long model name BD-RE BH16NS55".into(),
+        disc_label: None,
+    }];
+    let text = draw(&mut app, 60, 21);
+    assert_shows(&app, &text, &[Msg::DiscDriveEmpty, Msg::DiscOpenFolder]);
+
+    app.current_screen = Screen::DiscTitles;
+    app.disc_titles = vec![crate::disc::DiscTitle {
+        id: 1,
+        name: "title01.mkv".into(),
+        duration: std::time::Duration::from_hours(1),
+        size_bytes: 1 << 30,
+        chapters: 12,
+        tracks: (0..30).map(|n| format!("track-{n}")).collect(),
+    }];
+    app.disc_selected = vec![1];
+    app.detail_scroll = u16::MAX;
+    let text = draw(&mut app, 60, 21);
+    assert!(text.contains("> [x] title01.mkv"), "{text}");
+    assert!(text.contains("1 selected"), "{text}");
+    assert!(text.contains("track-29"), "{text}");
+    assert_eq!(app.detail_scroll, 25);
+
+    for (state, expected) in [
+        (DiscState::Scanning, "◐ "),
+        (DiscState::Cancelling, "◐ "),
+        (
+            DiscState::Failed("MakeMKV licence expired".into()),
+            "✗ MakeMKV licence expired",
+        ),
+    ] {
+        app.disc_state = state;
+        let text = draw(&mut app, 60, 21);
+        assert!(text.contains(expected), "{text}");
+        assert!(!text.contains("title01.mkv"), "{text}");
+    }
+}
+
+#[test]
+fn track_warnings_and_controls_fit_the_minimum_size_in_every_language() {
+    let mut app = track_config();
+    app.queue.jobs[0].dv_mode = Some(DvMode::ToHdr10);
+    app.queue.jobs[0].track_selection.set_audio_opus(1, true);
+    app.set_message(&"a long daemon notice ".repeat(30));
+    for lang in Language::ALL {
+        app.config.language = lang;
+        app.saved_config.language = lang;
+        for focus in [TrackFocus::Audio, TrackFocus::Subtitle, TrackFocus::Confirm] {
+            let confirm = focus == TrackFocus::Confirm;
+            app.track_focus = focus;
+            let text = draw(&mut app, 80, 24);
+            assert_shows(
+                &app,
+                &text,
+                &[
+                    Msg::Hdr10PlusDroppedHint,
+                    Msg::OpusUnavailable,
+                    Msg::DvConvertedTag,
+                    Msg::ApplyRemaining,
+                    Msg::DvModeHelp,
+                    Msg::Back,
+                    Msg::Quit,
+                ],
+            );
+            for part in [
+                "S02E09.mkv",
+                "film_av1.webm",
+                "[~] 1: eng",
+                "OPUS 384k",
+                "[x] 2: ita",
+                "(1/2)",
+            ] {
+                assert!(text.contains(part), "{lang:?} {part}\n{text}");
+            }
+            let forced = format!("[{}]", t(lang, Msg::ForcedTag));
+            assert_eq!(text.matches(&forced).count(), 1, "{text}");
+            // The reason is shortened from its end, after "not included".
+            let dropped: String = t(lang, Msg::SubtitleNotIncluded).chars().take(12).collect();
+            assert!(shows(&text, &format!("⚠ {dropped}")), "{text}");
+            let button = format!("> [ {} ]", t(lang, Msg::Continue));
+            assert_eq!(text.contains(&button), confirm, "{text}");
+            assert_eq!(text.matches("> [").count(), 1, "{text}");
+        }
+    }
+}
+
+#[test]
+fn a_locked_job_says_so_and_offers_only_navigation() {
+    let mut app = track_config();
+    app.queue.jobs[0].status = JobStatus::Encoding { progress: 4.0 };
+    let text = draw(&mut app, 80, 24);
+    assert_shows(
+        &app,
+        &text,
+        &[Msg::TracksLocked, Msg::SwitchFile, Msg::Back],
+    );
+    for absent in ["Space", "Enter", "Tab", "> ["] {
+        assert!(!text.contains(absent), "{absent}\n{text}");
+    }
+}
+
+#[test]
+fn the_dolby_vision_dialog_shows_every_consequence_at_the_minimum_size() {
+    let mut app = track_config();
+    app.dv_dialog = Some(1);
+    for lang in Language::ALL {
+        app.config.language = lang;
+        app.queue.jobs[0].dv_mode = None;
+        let text = draw(&mut app, 80, 24);
+        assert_shows(
+            &app,
+            &text,
+            &[
+                Msg::DvDialogPrompt,
+                Msg::DvOptionKeep,
+                Msg::DvOptionKeepDesc,
+                Msg::DvOptionHdr10,
+                Msg::DvOptionHdr10Desc,
+                Msg::DvP5Warning,
+                Msg::DvRecommended,
+                Msg::UseRecommended,
+            ],
+        );
+        assert!(text.contains("> 2. "), "{text}");
+        assert!(text.contains("S02E09.mkv  [P5]"), "{text}");
+        // With an earlier choice, Esc keeps it rather than the recommendation.
+        app.queue.jobs[0].dv_mode = Some(DvMode::KeepDolbyVision);
+        let text = draw(&mut app, 80, 24);
+        assert!(!shows(&text, t(lang, Msg::UseRecommended)), "{text}");
+    }
+    crate::handle_key(&mut app, KeyCode::Esc);
+    assert_eq!(app.queue.jobs[0].dv_mode, Some(DvMode::KeepDolbyVision));
+}
+
+#[test]
+fn every_confirmation_shows_its_whole_prompt_with_no_selected() {
+    let mut app = crate::app::tests::empty_app();
+    app.clear_message();
+    app.navigate_to_home();
+    for lang in Language::ALL {
+        app.config.language = lang;
+        app.saved_config.language = lang;
+        for (action, title, prompt) in [
+            (
+                ConfirmAction::ExitApp,
+                Msg::ExitAppTitle,
+                Msg::ExitAppPrompt,
+            ),
+            (
+                ConfirmAction::CancelEncoding,
+                Msg::CancelEncodingTitle,
+                Msg::CancelEncodingPrompt,
+            ),
+            (
+                ConfirmAction::CancelDisc,
+                Msg::CancelDiscTitle,
+                Msg::CancelDiscPrompt,
+            ),
+            (
+                ConfirmAction::CancelAnalysis,
+                Msg::CancelAnalysisTitle,
+                Msg::CancelAnalysisPrompt,
+            ),
+            (
+                ConfirmAction::DiscardConfigChanges,
+                Msg::DiscardConfigTitle,
+                Msg::DiscardConfigPrompt,
+            ),
+            (
+                ConfirmAction::NewConversion,
+                Msg::NewConversion,
+                Msg::FinishResetPrompt,
+            ),
+            (
+                ConfirmAction::ClearFinishedRips,
+                Msg::ClearFinished,
+                Msg::ClearFinishedRipPrompt,
+            ),
+            (
+                ConfirmAction::RemoveRip(0),
+                Msg::RemoveFromQueue,
+                Msg::RemoveRipPrompt,
+            ),
+        ] {
+            app.confirm_dialog = Some((action, false));
+            for (width, height) in [(50, 18), (40, 12), (80, 24)] {
+                let text = draw(&mut app, width, height);
+                assert_shows(&app, &text, &[title, prompt, Msg::Yes]);
+                let no = format!("[ {} ]", t(lang, Msg::No));
+                assert!(text.contains(&no), "{width}x{height}\n{text}");
+            }
+        }
+    }
+}
+
+#[test]
+fn results_never_imply_success_and_say_what_happened_to_each_source() {
+    let mut app = crate::app::tests::empty_app();
+    app.clear_message();
+    app.current_screen = Screen::Finish;
+    for (status, deleted) in [
+        (JobStatus::DoneWithVmaf { score: 97.0 }, true),
+        (
+            JobStatus::QualityWarning {
+                vmaf: 96.0,
+                min_score: 71.5,
+                threshold: 90.0,
+            },
+            false,
+        ),
+        (
+            JobStatus::DoneVmafFailed {
+                reason: "libvmaf crashed".into(),
+            },
+            false,
+        ),
+        (
+            JobStatus::Error {
+                message: format!("first line\n{}last line", "diagnostic\n".repeat(20)),
+            },
+            false,
+        ),
+    ] {
+        let mut job = EncodingJob::new(long_name().into());
+        job.status = status;
+        job.source_deleted = deleted;
+        job.source_size = Some(4 << 30);
+        job.output_size = Some(1 << 30);
+        app.queue.jobs.push(job);
+    }
+    app.queue.converted_count = 3;
+    app.queue.error_count = 1;
+    let jobs = app.queue.jobs.clone();
+    for lang in Language::ALL {
+        app.config.language = lang;
+        app.queue.jobs.clone_from(&jobs);
+        app.finish_cursor = 0;
+        app.detail_scroll = 0;
+        let text = draw(&mut app, 70, 24);
+        assert!(!text.contains(t(lang, Msg::ConversionComplete)), "{text}");
+        assert_shows(
+            &app,
+            &text,
+            &[
+                Msg::SourceFileDeleted,
+                Msg::SourceDeletedTag,
+                Msg::NewConversion,
+                Msg::Quit,
+            ],
+        );
+        assert!(text.contains("S02E09.mkv"), "{text}");
+        for (cursor, labels, detail) in [
+            (1, [Msg::QualityWarning, Msg::SourceKept], "71.5"),
+            (
+                2,
+                [Msg::VerificationFailed, Msg::SourceKept],
+                "libvmaf crashed",
+            ),
+            (3, [Msg::Error, Msg::Errors], "first line"),
+        ] {
+            app.finish_cursor = cursor;
+            let text = draw(&mut app, 70, 24);
+            assert_shows(&app, &text, &labels);
+            assert!(text.contains(detail), "{text}");
+        }
+        app.detail_scroll = u16::MAX;
+        assert!(draw(&mut app, 70, 24).contains("last line"));
+
+        // The same outcomes for a single file.
+        app.queue.jobs = vec![jobs[2].clone()];
+        app.finish_cursor = 0;
+        app.detail_scroll = 0;
+        let text = draw(&mut app, 70, 24);
+        assert_shows(&app, &text, &[Msg::VerificationFailed, Msg::SourceKept]);
+        assert!(!text.contains(t(lang, Msg::ConversionComplete)), "{text}");
+        assert!(
+            !text.contains(&format!("✓ {}", t(lang, Msg::Success))),
+            "{text}"
+        );
+    }
+    app.config.language = Language::English;
+    app.queue.jobs = vec![jobs[0].clone()];
+    assert!(draw(&mut app, 70, 24).contains("✓ Conversion Complete!"));
+    // Another client can add work while the results are open.
+    app.queue.jobs[0].status = JobStatus::Encoding { progress: 100.0 };
+    let text = draw(&mut app, 70, 24);
+    assert!(!text.contains("Complete"), "{text}");
+}
+
+#[test]
+fn settings_name_the_section_and_keep_an_edited_value_on_screen() {
+    use super::config_screen::{ConfigField, visible_config_items};
+    let mut app = crate::app::tests::empty_app();
+    app.clear_message();
+    app.current_screen = Screen::Configuration;
+    let select = |app: &mut App, field| {
+        app.config_selected = visible_config_items(&app.config)
+            .iter()
+            .position(|item| item.field == field)
+            .unwrap();
+    };
+    for lang in Language::ALL {
+        app.config.language = lang;
+        for (field, section, warning) in [
+            (
+                ConfigField::DeleteSource,
+                Msg::GroupQuality,
+                Msg::DeleteSourceWarning,
+            ),
+            (
+                ConfigField::DaemonPort,
+                Msg::GroupDaemon,
+                Msg::RestartRequired,
+            ),
+        ] {
+            select(&mut app, field);
+            let text = draw(&mut app, 80, 24);
+            assert_shows(&app, &text, &[warning, Msg::Save]);
+            let title = format!("{} · {} ", t(lang, Msg::Settings), t(lang, section));
+            assert!(text.contains(&title), "{text}");
+        }
+    }
+    app.config.language = Language::English;
+    select(&mut app, ConfigField::OutputDirectory);
+    app.config_edit_buffer = Some(format!("/{}end", "nested/".repeat(30)));
+    app.config_edit_cursor = 214;
+    let text = draw(&mut app, 80, 24);
+    assert!(text.contains("end|"), "{text}");
+    assert!(!text.contains("q Quit"), "q is typed while editing\n{text}");
+}
+
+#[test]
+fn a_long_install_command_wraps_instead_of_leaving_the_screen() {
+    let mut app = crate::app::tests::empty_app();
+    app.clear_message();
+    app.current_screen = Screen::Dependencies;
+    let command =
+        "sudo apt install ffmpeg libsvtav1enc-dev libvmaf-dev libopus-dev && echo finished";
+    app.deps_report = vec![crate::utils::DependencyReport {
+        key: "ffmpeg",
+        installed: false,
+        command: Some(command),
+    }];
+    let text = draw(&mut app, 60, 21);
+    assert!(shows(&text, command), "{text}");
+    assert!(text.contains("y Copy"), "{text}");
+    app.deps_report[0].command = None;
+    assert!(!draw(&mut app, 60, 21).contains("y Copy"));
+}
+
+/// Walks every screen from the file explorer to the results with keys only.
+#[test]
+fn escape_steps_back_at_every_stage_without_changing_the_queue() {
+    let (mut app, sent, _events) = crate::app::tests::attached_app();
+    app.clear_message();
+    app.queue.jobs.clear();
+    app.session.ids.clear();
+    app.encoding_active = false;
+    app.navigate_to_home();
+
+    crate::handle_key(&mut app, KeyCode::Enter);
+    assert_eq!(app.current_screen, Screen::FileExplorer);
+    app.dir_entries = vec![
+        Entry {
+            path: "/v/a.mkv".into(),
+            is_dir: false,
+            size: Some(1),
+        },
+        Entry {
+            path: "/v/b.mkv".into(),
+            is_dir: false,
+            size: Some(1),
+        },
+    ];
+    for key in [KeyCode::Char(' '), KeyCode::Down, KeyCode::Char(' ')] {
+        crate::handle_key(&mut app, key);
+    }
+    assert!(draw(&mut app, 60, 21).contains("2 selected"));
+    crate::handle_key(&mut app, KeyCode::Enter);
+    assert_eq!(app.current_screen, Screen::FileConfirm);
+    assert!(draw(&mut app, 60, 21).contains("2 files selected"));
+    crate::handle_key(&mut app, KeyCode::Esc);
+    assert_ne!(app.current_screen, Screen::FileConfirm);
+    assert!(app.queue.jobs.is_empty());
+
+    let mut ready = track_config();
+    app.queue.jobs = std::mem::take(&mut ready.queue.jobs);
+    app.session.ids = vec![1, 2];
+    app.navigate_to_queue();
+    crate::handle_key(&mut app, KeyCode::Enter);
+    assert_eq!(app.current_screen, Screen::TrackConfig);
+    app.dv_dialog = Some(1);
+    crate::handle_key(&mut app, KeyCode::Esc);
+    assert_eq!(app.dv_dialog, None);
+    assert_eq!(app.current_screen, Screen::TrackConfig);
+    crate::handle_key(&mut app, KeyCode::Esc);
+    assert_eq!(app.current_screen, Screen::Queue);
+    assert!(matches!(
+        app.queue.jobs[0].status,
+        JobStatus::AwaitingConfig
+    ));
+
+    for job in &mut app.queue.jobs {
+        job.status = JobStatus::Done;
+    }
+    while sent.try_recv().is_ok() {}
+    crate::handle_key(&mut app, KeyCode::Enter);
+    assert_eq!(app.current_screen, Screen::Finish);
+    crate::handle_key(&mut app, KeyCode::Enter);
+    assert!(draw(&mut app, 70, 24).contains("[ No ]"));
+    crate::handle_key(&mut app, KeyCode::Enter);
+    assert_eq!(app.current_screen, Screen::Finish);
+    crate::handle_key(&mut app, KeyCode::Esc);
+    assert_eq!(app.current_screen, Screen::Queue);
+    assert_eq!(app.queue.jobs.len(), 2);
+    assert!(sent.try_recv().is_err(), "going back must not send work");
+}

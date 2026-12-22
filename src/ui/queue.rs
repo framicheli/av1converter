@@ -6,7 +6,7 @@ use crate::queue::{EncodingJob, JobStatus};
 use crate::utils::{format_duration, format_file_size};
 use ratatui::{
     Frame,
-    layout::{Constraint, Layout, Margin, Rect},
+    layout::{Constraint, Layout, Rect},
     style::Style,
     text::{Line, Span},
     widgets::{Gauge, List, ListItem, ListState, Padding, Paragraph, Wrap},
@@ -15,47 +15,28 @@ use std::fmt::Write;
 
 /// The top strip follows the daemon. Only the detail pane follows the cursor.
 pub fn render_queue(f: &mut Frame, app: &mut App) {
-    let area = f
-        .area()
-        .inner(Margin::new(1, u16::from(f.area().height >= 24)));
-    let width = area.width;
-    let activity = dashboard::activity(app, width);
-    let summary = session_summary(app, width);
     let selected = app.queue.jobs.get(app.queue_cursor);
-    let wide = width >= 106 && selected.is_some();
-    let help = queue_help(app, width, selected);
-    let [header, notice, live, stats, body, footer] = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Length(dashboard::notice_rows(app, width)),
+    let keys = queue_help(app, selected);
+    let area = dashboard::page(f, app, Msg::ConversionQueue, &keys, 8);
+    let activity = dashboard::activity(app, area.width);
+    let summary = session_summary(app, area.width);
+    let [live, stats, body] = Layout::vertical([
         Constraint::Length(u16::try_from(activity.len()).unwrap_or_default()),
         Constraint::Length(u16::from(summary.is_some())),
         Constraint::Min(3),
-        Constraint::Length(u16::try_from(help.len()).unwrap_or_default()),
     ])
     .areas(area);
-    f.render_widget(dashboard::heading(app, Msg::ConversionQueue, width), header);
-    dashboard::notice(f, app, notice);
     f.render_widget(Paragraph::new(activity), live);
     if let Some(summary) = summary {
         f.render_widget(summary, stats);
     }
     let list_area = if let Some(job) = selected {
-        let [list, detail] = if wide {
-            Layout::horizontal([
-                Constraint::Fill(1),
-                Constraint::Length(width.min(160) * 2 / 5),
-            ])
-            .spacing(1)
-            .areas(body)
+        let rows = if matches!(job.status, JobStatus::Error { .. }) {
+            9
         } else {
-            let rows = if matches!(job.status, JobStatus::Error { .. }) {
-                9
-            } else {
-                6
-            };
-            let height = rows.min(body.height.saturating_sub(3));
-            Layout::vertical([Constraint::Min(3), Constraint::Length(height)]).areas(body)
+            6
         };
+        let [list, detail] = dashboard::list_and_detail(body, rows);
         let scroll = render_detail(f, app, detail, job);
         app.detail_scroll = scroll;
         list
@@ -63,7 +44,6 @@ pub fn render_queue(f: &mut Frame, app: &mut App) {
         body
     };
     render_files(f, app, list_area);
-    f.render_widget(Paragraph::new(help), footer);
 }
 
 /// Elapsed time and ETA describe the whole encode session, not a selected file.
@@ -366,7 +346,7 @@ fn media_info(job: &EncodingJob, lang: Language, available: u16) -> Vec<String> 
     info
 }
 
-fn queue_help(app: &App, width: u16, selected: Option<&EncodingJob>) -> Vec<Line<'static>> {
+fn queue_help(app: &App, selected: Option<&EncodingJob>) -> Vec<(&'static str, Msg)> {
     let mut keys = Vec::new();
     if app.queue.jobs.len() > 1 {
         keys.push(("↑↓", Msg::Navigate));
@@ -415,7 +395,7 @@ fn queue_help(app: &App, width: u16, selected: Option<&EncodingJob>) -> Vec<Line
         }
     }
     keys.push(("q", Msg::Quit));
-    dashboard::shortcuts(app, width, &keys)
+    keys
 }
 
 #[cfg(test)]

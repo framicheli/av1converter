@@ -1,4 +1,4 @@
-use super::common::wrapped_rows;
+use super::dashboard;
 use crate::app::{App, Entry, SelectionMode};
 use crate::disc::is_iso;
 use crate::i18n::{Msg, t};
@@ -6,184 +6,69 @@ use crate::queue::is_video_file;
 use crate::utils::format_file_size;
 use ratatui::{
     Frame,
-    layout::{Alignment, Constraint, Direction, Layout},
     style::{Modifier, Style},
-    text::{Line, Span},
-    widgets::{List, ListItem, Paragraph, Wrap},
+    text::Line,
+    widgets::ListItem,
 };
 
-#[allow(clippy::too_many_lines)]
 pub fn render_explorer(f: &mut Frame, app: &mut App) {
     let palette = app.palette;
     let lang = app.config.language;
-    // Notice text width: the frame minus the 1-cell margins and the borders.
-    let notice_rows = app.message.as_deref().map_or(0, |msg| {
-        wrapped_rows(msg, f.area().width.saturating_sub(4)).min(4) + 2
-    });
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(3),
-            Constraint::Length(notice_rows),
-            Constraint::Min(5),
-            Constraint::Length(3),
-        ])
-        .margin(1)
-        .split(f.area());
-
-    // Current path, truncated from the start: the current folder, at the end
-    // of the path, stays visible on a narrow terminal.
-    let path_text = app.current_dir.to_string_lossy();
-    let available_width = chunks[0].width.saturating_sub(2) as usize; // minus borders
-    let path = Paragraph::new(truncate_path_start(&path_text, available_width))
-        .style(Style::default().fg(palette.accent))
-        .alignment(Alignment::Left)
-        .block(
-            palette
-                .block(false)
-                .title(format!(" {} ", t(lang, Msg::CurrentDirectory))),
-        );
-    f.render_widget(path, chunks[0]);
-
-    // Message (if any)
-    if let Some(ref msg) = app.message {
-        let message = Paragraph::new(msg.as_str())
-            .style(Style::default().fg(palette.message(app.message_kind)))
-            .alignment(Alignment::Center)
-            .wrap(Wrap { trim: true })
-            .block(
-                palette
-                    .block(false)
-                    .border_style(Style::default().fg(palette.message(app.message_kind)))
-                    .title(format!(" {} ", t(lang, Msg::Notice))),
-            );
-        f.render_widget(message, chunks[1]);
-    }
-
-    // File list
-    let items: Vec<ListItem> = app
-        .dir_entries
-        .iter()
-        .enumerate()
-        .map(|(i, entry)| {
-            let is_toggled = app.selected_files.contains(&entry.path);
-            create_entry_item(
-                palette,
-                entry,
-                i,
-                app.explorer_index,
-                &app.selection_mode,
-                is_toggled,
-            )
-        })
-        .collect();
-
     let title = match app.selection_mode {
-        SelectionMode::File => t(lang, Msg::SelectVideoFile),
-        SelectionMode::FolderRecursive => t(lang, Msg::SelectFolderRecursive),
-        SelectionMode::Folder | SelectionMode::SettingFolder => t(lang, Msg::SelectFolder),
-        SelectionMode::DiscFolder => t(lang, Msg::DiscSelectFolder),
+        SelectionMode::File => Msg::SelectVideoFile,
+        SelectionMode::FolderRecursive => Msg::SelectFolderRecursive,
+        SelectionMode::Folder | SelectionMode::SettingFolder => Msg::SelectFolder,
+        SelectionMode::DiscFolder => Msg::DiscSelectFolder,
     };
+    let area = dashboard::page(f, app, title, &explorer_keys(app), 8);
 
-    let list = List::new(items)
-        .block(palette.block(false).title(format!(" {title} ")))
-        .highlight_style(palette.selected());
-    f.render_stateful_widget(list, chunks[2], &mut app.explorer_list_state);
+    // The end of the path names the open folder, so shorten it from the start.
+    let label = t(lang, Msg::CurrentDirectory);
+    let room = usize::from(area.width).saturating_sub(Line::raw(label).width() + 6);
+    let path = truncate_path_start(&app.current_dir.to_string_lossy(), room);
+    let mut panel = palette.block(true).title(format!(" {label}: {path} "));
+    if app.selection_mode == SelectionMode::File && !app.selected_files.is_empty() {
+        let count =
+            t(lang, Msg::SelectedCount).replace("{n}", &app.selected_files.len().to_string());
+        panel = panel.title_bottom(Line::styled(format!(" ✓ {count} "), palette.heading()));
+    }
+    let mut state = app.explorer_list_state;
+    dashboard::rows(
+        f,
+        area,
+        panel,
+        palette.selected(),
+        &mut state,
+        app.dir_entries.len(),
+        |i, width| create_entry_item(app, &app.dir_entries[i], i == app.explorer_index, width),
+    );
+    app.explorer_list_state = state;
+}
 
-    // Help
-    let help_text = if app.folder_scan_active() {
-        Line::from(vec![
-            Span::styled("Esc", palette.key_hint()),
-            Span::raw(format!("\u{a0}{}", t(lang, Msg::Cancel))),
-        ])
-    } else {
-        match app.selection_mode {
-            SelectionMode::File => {
-                let mut spans = vec![
-                    Span::styled("↑↓", palette.key_hint()),
-                    Span::raw(format!("\u{a0}{}  ", t(lang, Msg::Navigate))),
-                    Span::styled("Space", palette.key_hint()),
-                    Span::raw(format!("\u{a0}{}  ", t(lang, Msg::Toggle))),
-                    Span::styled("Enter", palette.key_hint()),
-                    Span::raw(format!("\u{a0}{}  ", t(lang, Msg::Proceed))),
-                    Span::styled("Esc", palette.key_hint()),
-                    Span::raw(format!("\u{a0}{}  ", t(lang, Msg::Back))),
-                    Span::styled("q", palette.key_hint()),
-                    Span::raw(format!("\u{a0}{}", t(lang, Msg::Quit))),
-                ];
-                if !app.selected_files.is_empty() {
-                    spans.push(Span::raw("  "));
-                    spans.push(Span::styled(
-                        format!(
-                            "[{}]",
-                            t(lang, Msg::SelectedCount)
-                                .replace("{n}", &app.selected_files.len().to_string())
-                        ),
-                        palette.heading(),
-                    ));
-                }
-                Line::from(spans)
-            }
-            SelectionMode::Folder
-            | SelectionMode::FolderRecursive
-            | SelectionMode::SettingFolder => {
-                let subfolder_selected = app
-                    .dir_entries
-                    .get(app.explorer_index)
-                    .is_some_and(|entry| entry.is_dir && !entry.is_parent());
-                let space_action = if subfolder_selected {
-                    Msg::SelectThisFolder
-                } else {
-                    Msg::SelectCurrentFolder
-                };
-                Line::from(vec![
-                    Span::styled("↑↓", palette.key_hint()),
-                    Span::raw(format!("\u{a0}{}  ", t(lang, Msg::Navigate))),
-                    Span::styled("Enter", palette.key_hint()),
-                    Span::raw(format!("\u{a0}{}  ", t(lang, Msg::OpenFolderAction))),
-                    Span::styled("Space", palette.key_hint()),
-                    Span::raw(format!("\u{a0}{}  ", t(lang, space_action))),
-                    Span::styled("Esc", palette.key_hint()),
-                    Span::raw(format!("\u{a0}{}  ", t(lang, Msg::Back))),
-                    Span::styled("q", palette.key_hint()),
-                    Span::raw(format!("\u{a0}{}", t(lang, Msg::Quit))),
-                ])
-            }
-            SelectionMode::DiscFolder => {
-                let image_selected = app
-                    .dir_entries
-                    .get(app.explorer_index)
-                    .is_some_and(|entry| is_iso(&entry.path));
-                let enter_action = if image_selected {
-                    Msg::DiscScanThisImage
-                } else {
-                    Msg::OpenFolderAction
-                };
-                let scan_action = if image_selected {
-                    Msg::DiscScanThisImage
-                } else {
-                    Msg::DiscScanThisFolder
-                };
-                Line::from(vec![
-                    Span::styled("↑↓", palette.key_hint()),
-                    Span::raw(format!("\u{a0}{}  ", t(lang, Msg::Navigate))),
-                    Span::styled("Enter", palette.key_hint()),
-                    Span::raw(format!("\u{a0}{}  ", t(lang, enter_action))),
-                    Span::styled("Space", palette.key_hint()),
-                    Span::raw(format!("\u{a0}{}  ", t(lang, scan_action))),
-                    Span::styled("Esc", palette.key_hint()),
-                    Span::raw(format!("\u{a0}{}  ", t(lang, Msg::Back))),
-                    Span::styled("q", palette.key_hint()),
-                    Span::raw(format!("\u{a0}{}", t(lang, Msg::Quit))),
-                ])
-            }
+/// The actions the current mode and highlighted entry accept.
+fn explorer_keys(app: &App) -> Vec<(&'static str, Msg)> {
+    if app.folder_scan_active() {
+        return vec![("Esc", Msg::Cancel), ("q", Msg::Quit)];
+    }
+    let entry = app.dir_entries.get(app.explorer_index);
+    let (enter, space) = match app.selection_mode {
+        SelectionMode::File => (Msg::Proceed, Msg::Toggle),
+        SelectionMode::DiscFolder if entry.is_some_and(|entry| is_iso(&entry.path)) => {
+            (Msg::DiscScanThisImage, Msg::DiscScanThisImage)
         }
+        SelectionMode::DiscFolder => (Msg::OpenFolderAction, Msg::DiscScanThisFolder),
+        _ if entry.is_some_and(|entry| entry.is_dir && !entry.is_parent()) => {
+            (Msg::OpenFolderAction, Msg::SelectThisFolder)
+        }
+        _ => (Msg::OpenFolderAction, Msg::SelectCurrentFolder),
     };
-
-    let help = Paragraph::new(help_text)
-        .alignment(Alignment::Center)
-        .wrap(Wrap { trim: true });
-    f.render_widget(help, chunks[3]);
+    vec![
+        ("↑↓", Msg::Navigate),
+        ("Enter", enter),
+        ("Space", space),
+        ("Esc", Msg::Back),
+        ("q", Msg::Quit),
+    ]
 }
 
 /// Fit a path to terminal-cell width, preserving its trailing component.
@@ -205,67 +90,39 @@ pub(crate) fn truncate_path_start(path: &str, max_width: usize) -> String {
     format!("…{}", &path[start..])
 }
 
-fn create_entry_item(
-    palette: super::theme::Palette,
-    entry: &Entry,
-    index: usize,
-    selected: usize,
-    mode: &SelectionMode,
-    is_toggled: bool,
-) -> ListItem<'static> {
-    let is_selected = index == selected;
-    let is_parent = entry.is_parent();
-    let is_dir = entry.is_dir;
-    let is_video = !is_dir && is_video_file(&entry.path);
-    let is_disc_image = !is_dir && is_iso(&entry.path);
-
-    let name = if is_parent {
+fn create_entry_item(app: &App, entry: &Entry, cursor: bool, width: u16) -> ListItem<'static> {
+    let palette = app.palette;
+    let is_video = !entry.is_dir && is_video_file(&entry.path);
+    let (icon, color) = if entry.is_parent() {
+        ("↑", palette.warning)
+    } else if entry.is_dir {
+        ("▶", palette.info)
+    } else if app.selected_files.contains(&entry.path) {
+        ("✓", palette.accent)
+    } else if is_video {
+        ("▷", palette.success)
+    } else if is_iso(&entry.path) {
+        ("◉", palette.accent)
+    } else {
+        (" ", palette.text)
+    };
+    let name = if entry.is_parent() {
         "..".to_string()
     } else {
         entry.name()
     };
-
-    // Cached file size.
-    let metadata_str = entry
+    let size = entry
         .size
         .filter(|_| is_video)
-        .map_or_default(|size| format!("  [{}]", format_file_size(size)));
+        .map_or_default(|size| format!(" {}", format_file_size(size)));
 
-    let (icon, color) = if is_parent {
-        ("↑ ", palette.warning)
-    } else if is_dir {
-        ("▶ ", palette.info)
-    } else if is_toggled {
-        ("✓ ", palette.accent)
-    } else if is_video {
-        ("▷ ", palette.success)
-    } else if is_disc_image {
-        ("◉ ", palette.accent)
-    } else {
-        ("  ", palette.text)
-    };
-
-    let style = if is_selected {
-        Style::default().fg(color).add_modifier(Modifier::BOLD)
-    } else {
-        Style::default().fg(color)
-    };
-
-    // Dim non-selectable items in folder mode
-    let style = match mode {
-        SelectionMode::Folder
-        | SelectionMode::FolderRecursive
-        | SelectionMode::DiscFolder
-        | SelectionMode::SettingFolder
-            if is_video =>
-        {
-            style.add_modifier(Modifier::DIM)
-        }
-        _ => style,
-    };
-
-    let prefix = if is_selected { "> " } else { "  " };
-    ListItem::new(format!("{prefix}{icon}{name}{metadata_str}")).style(style)
+    // Files cannot be chosen while picking a folder.
+    let mut style = Style::new().fg(color);
+    if is_video && app.selection_mode != SelectionMode::File {
+        style = style.add_modifier(Modifier::DIM);
+    }
+    let prefix = format!("{} {icon} ", if cursor { ">" } else { " " });
+    ListItem::new(dashboard::file_row(&prefix, &name, &size, width)).style(style)
 }
 
 #[cfg(test)]

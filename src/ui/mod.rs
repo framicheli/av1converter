@@ -85,6 +85,9 @@ fn render_too_small(f: &mut ratatui::Frame, app: &crate::app::App) {
 }
 
 #[cfg(test)]
+mod workflow_tests;
+
+#[cfg(test)]
 mod tests {
     use super::{
         render_confirm_dialog, render_disc_drives, render_dv_dialog, render_explorer, render_queue,

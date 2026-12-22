@@ -1,6 +1,6 @@
 # 4.0theme — Ratatui redesign plan
 
-Branch: `4.0theme` · Base: local `4.0` at `7493281` · Status: phases 0–4 complete · Next: phase 5 (remaining screens)
+Branch: `4.0theme` · Base: local `4.0` at `7493281` · Status: phases 0–5 complete · Next: phase 6 (appearance refinements)
 
 ## Goal and sequencing
 
@@ -121,13 +121,23 @@ Use one checklist so that layout work cannot outrun theme coverage. Make exactly
 
 | Task | Files under `src/ui/` | Acceptance checks |
 | --- | --- | --- |
-| [ ] Source selection | `explorer.rs`, `disc.rs`, `file_confirm.rs` | Long paths, inaccessible folders, empty drives, title selection, multi-file counts and cancellation remain clear. Preserve browse limits. |
-| [ ] Track selection | `track_config.rs`, `dv_dialog.rs` | Focus, selected tracks, unavailable choices and apply-to-remaining are distinct. Dolby Vision warnings and consequences remain readable. |
-| [ ] Settings polish | `config_screen.rs` | Section navigation, dynamic rows, inline cursor, scrolling, read-only host hints, dependency failures and preview work together. |
-| [ ] Confirmations and results | `confirm_dialog.rs`, `finish.rs` | Keep safe default choices, exact action wording, verification failures, source retention/deletion outcomes and per-job errors visible. Never imply success just because progress reached 100%. |
+| [x] Source selection | `explorer.rs`, `disc.rs`, `file_confirm.rs` | Long paths, inaccessible folders, empty drives, title selection, multi-file counts and cancellation remain clear. Preserve browse limits. |
+| [x] Track selection | `track_config.rs`, `dv_dialog.rs` | Focus, selected tracks, unavailable choices and apply-to-remaining are distinct. Dolby Vision warnings and consequences remain readable. |
+| [x] Settings polish | `config_screen.rs` | Section navigation, dynamic rows, inline cursor, scrolling, read-only host hints, dependency failures and preview work together. |
+| [x] Confirmations and results | `confirm_dialog.rs`, `finish.rs` | Keep safe default choices, exact action wording, verification failures, source retention/deletion outcomes and per-job errors visible. Never imply success just because progress reached 100%. |
 
-- [ ] Reuse the same panel, focus, footer and overlay helpers. Avoid extra borders when they cost a required row. Preserve translations and use text plus a symbol or modifier for important states.
-- [ ] Run keyboard workflows from source selection through confirmation, queue and results with synthetic data. Test Esc/back at each stage. Never use valuable source files for visual checks.
+- [x] Reuse the same panel, focus, footer and overlay helpers. Avoid extra borders when they cost a required row. Preserve translations and use text plus a symbol or modifier for important states.
+- [x] Run keyboard workflows from source selection through confirmation, queue and results with synthetic data. Test Esc/back at each stage. Never use valuable source files for visual checks.
+
+### Phase 5 review
+
+- All screens except Home share `dashboard::page` for the header, notices and footer. Lists format only visible rows, details scroll no further than their last line, and dialogs size themselves to their text. The full-screen borders around titles are gone.
+- Footers list only the actions the current row, focus and connection accept. No key bindings, requests or daemon behavior changed.
+- Results come from one renderer for single and multiple files. The overall heading is a success only when every job is Done; an unfinished or unverified job names its stage. A failed verification states that the source was kept and never invents a reason.
+- Settings headings now follow the visible rows. Previously Picture had no heading and Rate factors lost its heading with hardware encoders.
+- At 80×24 a Track configuration notice yields rows to the file details, both track panels and Continue. A long "not included" subtitle reason can be shortened from its end.
+- Eleven workflow tests cover all six languages at minimum sizes, long and wide-character names, blocked and locked states, every confirmation, each result outcome and Esc at each stage from file selection to results. Physical terminal and disc checks are still pending.
+- Formatting, pedantic Clippy, locked all-target check on Rust 1.100.0 and all 738 tests passed (724 unit, 14 integration). Updated the README, usage guide and changelog.
 
 ## 6. Add optional appearance refinements
 

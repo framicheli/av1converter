@@ -2,7 +2,6 @@ use super::theme::Palette;
 use crate::app::MessageKind;
 use crate::i18n::{Language, Msg, t};
 use ratatui::{
-    layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::Line,
     widgets::{Block, ListItem},
@@ -58,29 +57,6 @@ pub fn translate_reason(lang: Language, reason: &str) -> String {
         "Cancelled" => t(lang, Msg::Cancelled).to_string(),
         other => other.to_string(),
     }
-}
-
-/// Create a centered rectangle within a given area
-pub fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
-    let percent_x = percent_x.min(100);
-    let percent_y = percent_y.min(100);
-    let popup_layout = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Percentage((100 - percent_y) / 2),
-            Constraint::Percentage(percent_y),
-            Constraint::Percentage((100 - percent_y) / 2),
-        ])
-        .split(r);
-
-    Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Percentage((100 - percent_x) / 2),
-            Constraint::Percentage(percent_x),
-            Constraint::Percentage((100 - percent_x) / 2),
-        ])
-        .split(popup_layout[1])[1]
 }
 
 impl Palette {
@@ -153,17 +129,6 @@ impl Palette {
 
     pub fn progress(self) -> Style {
         Style::new().fg(self.success).bg(self.panel)
-    }
-}
-
-/// Draws `app.message` on one line across the frame's top margin row.
-pub fn render_margin_message(f: &mut ratatui::Frame, app: &crate::app::App) {
-    if let Some(msg) = app.message.as_deref() {
-        let area = f.area();
-        let row = Rect::new(area.x + 1, area.y, area.width.saturating_sub(2), 1);
-        let line = ratatui::widgets::Paragraph::new(truncate_end(msg, usize::from(row.width)))
-            .style(Style::default().fg(app.palette.message(app.message_kind)));
-        f.render_widget(line, row);
     }
 }
 

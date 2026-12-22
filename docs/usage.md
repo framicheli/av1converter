@@ -58,7 +58,7 @@ If the colors look different over SSH or in a terminal multiplexer, check `TERM`
 4. **Analysis** — Each file is probed for its streams, resolution and HDR format.
 5. **Track configuration** — Select audio and subtitle tracks to include (see [Subtitle files](#subtitle-files)), and switch the per-file mode (encode or demux/remux) with `r`. Encoding starts as soon as the first file is confirmed. Configure the others while it runs, or apply your choices to all waiting files with `A`. `Esc` returns to the queue and leaves unconfirmed jobs waiting.
 6. **Encoding and VMAF verification** — Watch progress in the queue or press `a` to add more files, folders or a disc. If a rip, analysis and encode run together, use `Esc` to cancel the rip, `A` for analysis or `E` for encoding. Each asks for confirmation. Cancelling analysis leaves files already analysed in the queue. The daemon can [delete the source](#source-deletion) only if both the mean and minimum sampled-frame VMAF scores pass.
-7. **Finish** — Review conversions, skipped files and space saved. Press `Esc` to return to the queue. Press `Enter` and confirm to return home and clear finished jobs from the shared queue. If any of those jobs still have staged rips, the TUI asks separately before deleting those files.
+7. **Finish** — Review conversions, skipped files and space saved. Select a file to see its errors, scores and whether its source was deleted or kept. Press `Esc` to return to the queue. Press `Enter` and confirm to return home and clear finished jobs from the shared queue. If any of those jobs still have staged rips, the TUI asks separately before deleting those files.
 
 When analysis or encoding finishes, the TUI can switch automatically between Queue, Track configuration and Finish. Other screens stay open.
 
@@ -70,7 +70,9 @@ Home shows connection status, a queue summary and the encoder and VMAF settings.
 - **Files** lists each job’s stage. Long filenames are shortened in the middle to keep extensions and episode numbers visible. Move with `↑` / `↓` or `k` / `j` without changing the running job.
 - **Selected file** shows the highlighted file’s progress, available media information or result. Use `PgUp` / `PgDn` for long errors. The pane sits beside the list at 108 columns or more and below it on narrower terminals.
 
-The footer shows the available actions. `Enter` confirms pending tracks or opens the summary once all jobs have finished and work has stopped.
+The footer shows the available actions. Other screens use the same layout: connection status and messages at the top, keys that apply to the current row at the bottom. While the daemon is unreachable, only navigation, `Esc` and `q` are offered. Disc titles and Finish also place details beside the list at 108 columns or more. Track configuration places audio and subtitles side by side at 120 columns or more.
+
+On the queue, `Enter` confirms pending tracks or opens the summary once all jobs have finished and work has stopped.
 
 ### Subtitle files
 

@@ -145,7 +145,6 @@ pub enum Msg {
 
     // ── Explorer ─────────────────────────────────────────────────────────────
     CurrentDirectory,
-    Notice,
     SelectVideoFile,
     SelectFolder,
     SelectedCount,
@@ -194,7 +193,6 @@ pub enum Msg {
     AnalyzingFilesTitle,
     Encoding,
     ConversionQueue,
-    Status,
     Waiting,
     Complete,
     StatusAnalyzing,
@@ -1153,14 +1151,6 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
             De => "Aktueller Ordner",
             Zh => "当前目录",
         },
-        Msg::Notice => match lang {
-            En => "Notice",
-            It => "Avviso",
-            Es => "Aviso",
-            Fr => "Avis",
-            De => "Hinweis",
-            Zh => "提示",
-        },
         Msg::SelectVideoFile => match lang {
             En => "Select Video File",
             It => "Seleziona file video",
@@ -1495,13 +1485,6 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
             Fr => "File de conversion",
             De => "Konvertierungswarteschlange",
             Zh => "转换队列",
-        },
-        Msg::Status => match lang {
-            En | De => "Status",
-            It => "Stato",
-            Es => "Estado",
-            Fr => "État",
-            Zh => "状态",
         },
         Msg::Waiting => match lang {
             En => "Waiting...",
@@ -3941,7 +3924,6 @@ mod tests {
         Msg::VmafEnabledOpen,
         Msg::DepsNotAvailable,
         Msg::CurrentDirectory,
-        Msg::Notice,
         Msg::SelectVideoFile,
         Msg::SelectFolder,
         Msg::SelectedCount,
@@ -3982,7 +3964,6 @@ mod tests {
         Msg::AnalyzingFilesTitle,
         Msg::Encoding,
         Msg::ConversionQueue,
-        Msg::Status,
         Msg::Waiting,
         Msg::Complete,
         Msg::StatusAnalyzing,

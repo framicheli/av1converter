@@ -1,476 +1,283 @@
-use super::common::get_quality_description;
+use super::common::{get_quality_description, translate_reason, wrapped_rows};
+use super::dashboard::{self, filename, stage};
 use crate::app::App;
 use crate::i18n::{Language, Msg, t};
-use crate::queue::JobStatus;
+use crate::queue::{EncodingJob, JobStatus};
 use crate::utils::{format_duration, format_file_size};
 use ratatui::{
     Frame,
-    layout::{Alignment, Constraint, Direction, Layout},
-    style::{Modifier, Style},
+    layout::{Constraint, Layout},
+    style::{Color, Style},
     text::{Line, Span},
-    widgets::{List, ListItem, Paragraph, Wrap},
+    widgets::{ListItem, Padding, Paragraph, Wrap},
 };
 
+/// Outcome and totals, then the results list and the selected file's details.
+/// A single file needs no list.
 pub fn render_finish(f: &mut Frame, app: &mut App) {
-    let is_single_file = app.queue.jobs.len() == 1;
-
-    if is_single_file {
-        render_single_file_finish(f, app);
-    } else {
-        render_multi_file_finish(f, app);
-    }
-    super::common::render_margin_message(f, app);
-}
-
-#[allow(clippy::too_many_lines)]
-fn render_single_file_finish(f: &mut Frame, app: &App) {
     let palette = app.palette;
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Min(5), Constraint::Length(3)])
-        .margin(1)
-        .split(f.area());
-
     let lang = app.config.language;
-    let Some(job) = app.queue.jobs.first() else {
+    let count = app.queue.jobs.len();
+    let mut keys = Vec::new();
+    if count > 1 {
+        keys.push(("↑↓", Msg::Navigate));
+    }
+    keys.extend([
+        ("PgUp/PgDn", Msg::ScrollDetails),
+        ("Enter", Msg::NewConversion),
+        ("Esc", Msg::Back),
+        ("q", Msg::Quit),
+    ]);
+    let area = dashboard::page(f, app, Msg::ResultTitle, &keys, 8);
+
+    let summary = summary(app);
+    let rows = summary
+        .iter()
+        .map(|line| wrapped_rows(&line.to_string(), area.width))
+        .sum();
+    let [top, body] = Layout::vertical([Constraint::Length(rows), Constraint::Min(5)]).areas(area);
+    f.render_widget(
+        Paragraph::new(summary).centered().wrap(Wrap { trim: true }),
+        top,
+    );
+
+    let detail = if count > 1 {
+        let [list, detail] = dashboard::list_and_detail(body, 9);
+        let mut state = app.finish_list_state;
+        state.select(Some(app.finish_cursor));
+        dashboard::rows(
+            f,
+            list,
+            palette
+                .block(true)
+                .padding(Padding::horizontal(1))
+                .title(format!(" {} · {count} ", t(lang, Msg::Results))),
+            palette.selected(),
+            &mut state,
+            count,
+            |i, width| result_row(app, &app.queue.jobs[i], i == app.finish_cursor, width),
+        );
+        app.finish_list_state = state;
+        detail
+    } else {
+        body
+    };
+    let Some(job) = app
+        .queue
+        .jobs
+        .get(app.finish_cursor.min(count.saturating_sub(1)))
+    else {
         return;
     };
-    let (heading, heading_color) = match &job.status {
-        JobStatus::Error { .. } => (Msg::Error, palette.danger),
-        JobStatus::Skipped { .. } => (Msg::Skipped, palette.warning),
-        JobStatus::DoneVmafFailed { .. } | JobStatus::QualityWarning { .. } => {
-            (Msg::QualityWarning, palette.warning)
-        }
-        _ => (Msg::ConversionComplete, palette.success),
-    };
-    let elapsed_str = app.queue.elapsed_time().map_or_default(format_duration);
-
-    let mut lines = vec![
-        Line::from(vec![Span::styled(
-            t(lang, heading),
-            Style::default()
-                .fg(heading_color)
-                .add_modifier(Modifier::BOLD),
-        )]),
-        Line::from(""),
-        Line::from(vec![
-            Span::styled(
-                format!("{}: ", t(lang, Msg::FileLabel)),
-                Style::default().fg(palette.muted),
-            ),
-            Span::styled(job.filename(), palette.heading()),
-        ]),
-    ];
-
-    // Status
-    match &job.status {
-        JobStatus::Done => {
-            lines.push(Line::from(vec![
-                Span::styled(
-                    format!("{}: ", t(lang, Msg::Status)),
-                    Style::default().fg(palette.muted),
-                ),
-                Span::styled(t(lang, Msg::Success), Style::default().fg(palette.success)),
-            ]));
-        }
-        JobStatus::DoneWithVmaf { score } => {
-            let vmaf_color = palette.vmaf(*score);
-            let quality_desc = get_quality_description(lang, *score);
-            lines.push(Line::from(vec![
-                Span::styled(
-                    format!("{}: ", t(lang, Msg::Status)),
-                    Style::default().fg(palette.muted),
-                ),
-                Span::styled(t(lang, Msg::Success), Style::default().fg(palette.success)),
-            ]));
-            lines.push(Line::from(vec![
-                Span::styled("VMAF: ", Style::default().fg(palette.muted)),
-                Span::styled(
-                    format!("{score:.1}"),
-                    Style::default().fg(vmaf_color).add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    format!(" ({quality_desc})"),
-                    Style::default().fg(palette.muted),
-                ),
-            ]));
-        }
-        JobStatus::QualityWarning {
-            vmaf,
-            min_score,
-            threshold,
-        } => {
-            let vmaf_color = palette.vmaf(*vmaf);
-            lines.push(Line::from(vec![
-                Span::styled(
-                    format!("{}: ", t(lang, Msg::Status)),
-                    Style::default().fg(palette.muted),
-                ),
-                Span::styled(
-                    t(lang, Msg::QualityWarning),
-                    Style::default().fg(palette.warning),
-                ),
-            ]));
-            lines.push(Line::from(vec![
-                Span::styled("VMAF: ", Style::default().fg(palette.muted)),
-                Span::styled(
-                    format!("{vmaf:.1}"),
-                    Style::default().fg(vmaf_color).add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    format!(
-                        " (min {min_score:.1}, {}: {threshold:.0})",
-                        t(lang, Msg::ThresholdLabel)
-                    ),
-                    Style::default().fg(palette.danger),
-                ),
-            ]));
-        }
-        JobStatus::DoneVmafFailed { reason } => {
-            lines.push(Line::from(vec![
-                Span::styled(
-                    format!("{}: ", t(lang, Msg::Status)),
-                    Style::default().fg(palette.muted),
-                ),
-                Span::styled(
-                    format!("{}: {reason}", t(lang, Msg::QualityWarning)),
-                    Style::default().fg(palette.warning),
-                ),
-            ]));
-        }
-        JobStatus::Error { message } => {
-            lines.push(Line::from(vec![
-                Span::styled(
-                    format!("{}: ", t(lang, Msg::Status)),
-                    Style::default().fg(palette.muted),
-                ),
-                Span::styled(
-                    format!("{}: {message}", t(lang, Msg::Error)),
-                    Style::default().fg(palette.danger),
-                ),
-            ]));
-        }
-        JobStatus::Skipped { reason } => {
-            lines.push(Line::from(vec![
-                Span::styled(
-                    format!("{}: ", t(lang, Msg::Status)),
-                    Style::default().fg(palette.muted),
-                ),
-                Span::styled(
-                    format!(
-                        "{}: {}",
-                        t(lang, Msg::Skipped),
-                        super::common::translate_reason(lang, reason)
-                    ),
-                    Style::default().fg(palette.warning),
-                ),
-            ]));
-        }
-        _ => {}
-    }
-
-    // Size info
-    if let Some(source) = job.source_size {
-        lines.push(Line::from(vec![
-            Span::styled(
-                format!("{}: ", t(lang, Msg::SourceLabel)),
-                Style::default().fg(palette.muted),
-            ),
-            Span::raw(format_file_size(source)),
-        ]));
-    }
-    if let Some(output) = job.output_size {
-        lines.push(Line::from(vec![
-            Span::styled(
-                format!("{}: ", t(lang, Msg::OutputLabel)),
-                Style::default().fg(palette.muted),
-            ),
-            Span::raw(format_file_size(output)),
-        ]));
-    }
-    if let Some((saved, percent)) = job.size_reduction() {
-        let grew = percent < 0.0;
-        let amount = if grew {
-            job.output_size
-                .zip(job.source_size)
-                .map_or(0, |(output, source)| output.saturating_sub(source))
-        } else {
-            saved
-        };
-        lines.push(Line::from(vec![
-            Span::styled(
-                format!(
-                    "{}: ",
-                    t(
-                        lang,
-                        if grew {
-                            Msg::SizeIncrease
-                        } else {
-                            Msg::ReductionLabel
-                        }
-                    )
-                ),
-                Style::default().fg(palette.muted),
-            ),
-            Span::styled(
-                format!("{} ({:.1}%)", format_file_size(amount), percent.abs()),
-                Style::default()
-                    .fg(if grew {
-                        palette.danger
-                    } else {
-                        palette.success
-                    })
-                    .add_modifier(Modifier::BOLD),
-            ),
-        ]));
-    }
-
-    // Source deletion status
-    if job.source_deleted {
-        lines.push(Line::from(vec![Span::styled(
-            t(lang, Msg::SourceFileDeleted),
-            Style::default().fg(palette.warning),
-        )]));
-    } else if job.source_kept_vmaf.is_some() || job.source_kept_reason.is_some() {
-        lines.push(Line::from(vec![Span::styled(
-            source_kept_text(job, lang),
-            Style::default().fg(palette.muted),
-        )]));
-    }
-
-    if let Some(crf) = job.crf {
-        lines.push(Line::from(vec![
-            Span::styled("CRF: ", Style::default().fg(palette.muted)),
-            Span::raw(crf.to_string()),
-        ]));
-    }
-
-    if let Some(picture) = job.picture.and_then(|picture| picture.summary(lang)) {
-        lines.push(Line::from(vec![
-            Span::styled(
-                format!("{}: ", t(lang, Msg::GroupVideo)),
-                Style::default().fg(palette.muted),
-            ),
-            Span::raw(picture),
-        ]));
-    }
-
-    if !elapsed_str.is_empty() {
-        lines.push(Line::from(vec![
-            Span::styled(
-                format!("{}: ", t(lang, Msg::TimeLabel)),
-                Style::default().fg(palette.muted),
-            ),
-            Span::raw(elapsed_str),
-        ]));
-    }
-
-    let summary = Paragraph::new(lines)
-        .alignment(Alignment::Center)
-        .scroll((app.detail_scroll, 0))
-        .wrap(Wrap { trim: true })
-        .block(
-            palette
-                .block(false)
-                .title(format!(" {} ", t(lang, Msg::ResultTitle))),
-        );
-    f.render_widget(summary, chunks[0]);
-
-    // Help
-    let help_text = Line::from(vec![
-        Span::styled("PgUp/PgDn", palette.key_hint()),
-        Span::raw(format!("\u{a0}{}  ", t(lang, Msg::ScrollDetails))),
-        Span::styled("Enter", palette.key_hint()),
-        Span::raw(format!("\u{a0}{}  ", t(lang, Msg::NewConversion))),
-        Span::styled("Esc", palette.key_hint()),
-        Span::raw(format!("\u{a0}{}  ", t(lang, Msg::Back))),
-        Span::styled("q", palette.key_hint()),
-        Span::raw(format!("\u{a0}{}", t(lang, Msg::Quit))),
-    ]);
-
-    let help = Paragraph::new(help_text)
-        .alignment(Alignment::Center)
-        .wrap(Wrap { trim: true });
-    f.render_widget(help, chunks[1]);
+    let panel = palette
+        .block(count == 1)
+        .padding(Padding::horizontal(1))
+        .title(format!(" {} ", t(lang, Msg::SelectedFile)));
+    let width = usize::from(panel.inner(detail).width);
+    let lines = result_lines(app, job, width);
+    app.detail_scroll = dashboard::scrolled(f, detail, panel, lines, app.detail_scroll);
 }
 
-#[allow(clippy::too_many_lines)]
-fn render_multi_file_finish(f: &mut Frame, app: &mut App) {
-    let palette = app.palette;
+/// The overall outcome is a success only when every job finished cleanly.
+fn summary(app: &App) -> Vec<Line<'static>> {
+    let p = app.palette;
     let lang = app.config.language;
-    let detail_height = f.area().height.saturating_sub(17).clamp(5, 12);
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(7),
-            Constraint::Min(5),
-            Constraint::Length(detail_height),
-            Constraint::Length(3),
-        ])
-        .margin(1)
-        .split(f.area());
-
-    // Summary with space saved
-    let (total_saved, saved_str) = app.queue.total_space_saved();
-    let elapsed_str = app.queue.elapsed_time().map_or_default(format_duration);
-    let (heading, heading_color) = if app.queue.error_count > 0 {
-        (Msg::Errors, palette.danger)
-    } else if app.queue.skipped_count > 0
-        || app.queue.jobs.iter().any(|job| {
+    let q = &app.queue;
+    let warnings = q
+        .jobs
+        .iter()
+        .filter(|job| {
             matches!(
                 job.status,
                 JobStatus::QualityWarning { .. } | JobStatus::DoneVmafFailed { .. }
             )
         })
-    {
-        (Msg::Summary, palette.warning)
+        .count();
+    let clean =
+        |job: &EncodingJob| matches!(job.status, JobStatus::Done | JobStatus::DoneWithVmaf { .. });
+    let (icon, heading, color) = if !q.jobs.is_empty() && q.jobs.iter().all(clean) {
+        ("✓", t(lang, Msg::ConversionComplete), p.success)
+    } else if let [job] = q.jobs.as_slice() {
+        stage(&job.status, lang, p)
+    } else if q.error_count > 0 {
+        ("✗", t(lang, Msg::Errors), p.danger)
     } else {
-        (Msg::ConversionComplete, palette.success)
+        ("⚠", t(lang, Msg::Summary), p.warning)
     };
-
-    let mut summary_lines = vec![
-        Line::from(vec![Span::styled(
-            t(lang, heading),
-            Style::default()
-                .fg(heading_color)
-                .add_modifier(Modifier::BOLD),
-        )]),
-        Line::from(""),
-        Line::from(vec![
-            Span::styled("✓ ", Style::default().fg(palette.success)),
-            Span::raw(format!(
-                "{}: {}",
-                t(lang, Msg::Converted),
-                app.queue.converted_count
-            )),
-            Span::raw("   "),
-            Span::styled("⊘ ", Style::new().fg(palette.warning)),
-            Span::raw(format!(
-                "{}: {}",
-                t(lang, Msg::Skipped),
-                app.queue.skipped_count - app.queue.cancelled_count
-            )),
-            Span::raw(if app.queue.cancelled_count > 0 {
-                format!(
-                    "   {}: {}",
-                    t(lang, Msg::Cancelled),
-                    app.queue.cancelled_count
-                )
-            } else {
-                String::new()
-            }),
-            Span::raw("   "),
-            Span::styled("✗ ", Style::default().fg(palette.danger)),
-            Span::raw(format!(
-                "{}: {}",
-                t(lang, Msg::Errors),
-                app.queue.error_count
-            )),
-        ]),
-    ];
-
-    if total_saved != 0 {
-        let grew = total_saved < 0;
-        summary_lines.push(Line::from(vec![
-            Span::styled(
-                format!(
-                    "{}: ",
-                    t(
-                        lang,
-                        if grew {
-                            Msg::TotalSpaceIncreased
-                        } else {
-                            Msg::TotalSpaceSaved
-                        }
-                    )
-                ),
-                Style::default().fg(palette.muted),
-            ),
-            Span::styled(
-                saved_str.trim_start_matches('-').to_string(),
-                Style::default()
-                    .fg(if grew {
-                        palette.danger
-                    } else {
-                        palette.success
-                    })
-                    .add_modifier(Modifier::BOLD),
-            ),
-        ]));
+    let mut lines = vec![Line::styled(
+        format!("{icon} {heading}"),
+        p.heading().fg(color),
+    )];
+    if q.jobs.len() == 1 {
+        return lines;
     }
 
-    if !elapsed_str.is_empty() {
-        summary_lines.push(Line::from(vec![
-            Span::styled(
-                format!("{}: ", t(lang, Msg::TotalTime)),
-                Style::default().fg(palette.muted),
-            ),
-            Span::raw(elapsed_str),
-        ]));
+    // Non-breaking spaces keep each count with its label when the row wraps.
+    let mut counts = Line::default();
+    for (icon, label, count, color) in [
+        ("✓", Msg::Converted, q.converted_count, p.success),
+        ("⚠", Msg::QualityWarning, warnings, p.warning),
+        (
+            "⊘",
+            Msg::Skipped,
+            q.skipped_count.saturating_sub(q.cancelled_count),
+            p.warning,
+        ),
+        ("⊘", Msg::Cancelled, q.cancelled_count, p.warning),
+        ("✗", Msg::Errors, q.error_count, p.danger),
+    ] {
+        if count > 0 || label == Msg::Converted {
+            if !counts.spans.is_empty() {
+                counts.push_span("   ");
+            }
+            let text = format!("{icon} {}: {count}", t(lang, label)).replace(' ', "\u{a0}");
+            counts.push_span(Span::styled(text, Style::new().fg(color)));
+        }
     }
+    lines.push(counts);
 
-    let summary = Paragraph::new(summary_lines)
-        .alignment(Alignment::Center)
-        .block(
-            palette
-                .block(false)
-                .title(format!(" {} ", t(lang, Msg::Summary))),
+    let (saved, amount) = q.total_space_saved();
+    let mut totals = Line::default();
+    if saved != 0 {
+        let (label, color) = if saved < 0 {
+            (Msg::TotalSpaceIncreased, p.danger)
+        } else {
+            (Msg::TotalSpaceSaved, p.success)
+        };
+        totals.push_span(Span::styled(
+            format!("{}: {}", t(lang, label), amount.trim_start_matches('-'))
+                .replace(' ', "\u{a0}"),
+            Style::new().fg(color),
+        ));
+    }
+    if let Some(elapsed) = q.elapsed_time() {
+        if !totals.spans.is_empty() {
+            totals.push_span("   ");
+        }
+        totals.push_span(
+            format!("{}: {}", t(lang, Msg::TotalTime), format_duration(elapsed))
+                .replace(' ', "\u{a0}"),
         );
-    f.render_widget(summary, chunks[0]);
-
-    // File list with size reduction
-    let items: Vec<ListItem> = app
-        .queue
-        .jobs
-        .iter()
-        .enumerate()
-        .map(|(i, job)| create_result_item(palette, job, i == app.finish_cursor, lang))
-        .collect();
-
-    let list = List::new(items).block(
-        palette
-            .block(false)
-            .title(format!(" {} ", t(lang, Msg::Results))),
-    );
-    app.finish_list_state.select(Some(app.finish_cursor));
-    f.render_stateful_widget(list, chunks[1], &mut app.finish_list_state);
-
-    if let Some(job) = app.queue.jobs.get(app.finish_cursor) {
-        let detail = Paragraph::new(result_detail(job, lang))
-            .wrap(Wrap { trim: true })
-            .scroll((app.detail_scroll, 0))
-            .block(
-                palette
-                    .block(false)
-                    .title(format!(" {} ", t(lang, Msg::Status))),
-            );
-        f.render_widget(detail, chunks[2]);
     }
+    if !totals.spans.is_empty() {
+        lines.push(totals);
+    }
+    lines
+}
 
-    // Help
-    let help_text = Line::from(vec![
-        Span::styled("↑↓", palette.key_hint()),
-        Span::raw(format!("\u{a0}{}  ", t(lang, Msg::Navigate))),
-        Span::styled("PgUp/PgDn", palette.key_hint()),
-        Span::raw(format!("\u{a0}{}  ", t(lang, Msg::ScrollDetails))),
-        Span::styled("Enter", palette.key_hint()),
-        Span::raw(format!("\u{a0}{}  ", t(lang, Msg::NewConversion))),
-        Span::styled("Esc", palette.key_hint()),
-        Span::raw(format!("\u{a0}{}  ", t(lang, Msg::Back))),
-        Span::styled("q", palette.key_hint()),
-        Span::raw(format!("\u{a0}{}", t(lang, Msg::Quit))),
-    ]);
+/// Everything known about one result. Failures and what happened to the source
+/// come before sizes so they stay visible without scrolling.
+fn result_lines(app: &App, job: &EncodingJob, width: usize) -> Vec<Line<'static>> {
+    let p = app.palette;
+    let lang = app.config.language;
+    let (icon, label, color) = stage(&job.status, lang, p);
+    let mut lines = vec![
+        Line::styled(filename(&job.filename(), width), p.heading()),
+        Line::styled(format!("{icon} {label}"), Style::new().fg(color)),
+    ];
+    let field = |label: &str, value: String, color: Color| {
+        Line::from(vec![
+            Span::styled(format!("{label}: "), Style::new().fg(p.muted)),
+            Span::styled(value, Style::new().fg(color)),
+        ])
+    };
+    match &job.status {
+        JobStatus::DoneWithVmaf { score } => lines.push(field(
+            "VMAF",
+            format!("{score:.1} ({})", get_quality_description(lang, *score)),
+            p.vmaf(*score),
+        )),
+        JobStatus::QualityWarning {
+            vmaf,
+            min_score,
+            threshold,
+        } => lines.push(field(
+            "VMAF",
+            format!(
+                "{vmaf:.1} (min {min_score:.1}) · {}: {threshold}",
+                t(lang, Msg::ThresholdLabel)
+            ),
+            p.warning,
+        )),
+        JobStatus::DoneVmafFailed { reason: text }
+        | JobStatus::Skipped { reason: text }
+        | JobStatus::Error { message: text } => {
+            let text = translate_reason(lang, text);
+            if text != label {
+                lines.extend(
+                    text.lines()
+                        .map(|line| Line::styled(line.to_owned(), Style::new().fg(color))),
+                );
+            }
+        }
+        _ => {}
+    }
+    if let Some((text, deleted)) = source_outcome(job, lang) {
+        lines.push(Line::styled(
+            text,
+            Style::new().fg(if deleted { p.warning } else { p.info }),
+        ));
+    }
+    for (label, bytes) in [
+        (Msg::SourceLabel, job.source_size),
+        (Msg::OutputLabel, job.output_size),
+    ] {
+        if let Some(bytes) = bytes {
+            lines.push(field(t(lang, label), format_file_size(bytes), p.text));
+        }
+    }
+    if let Some((saved, percent)) = job.size_reduction() {
+        let (label, bytes, color) = if percent < 0.0 {
+            let grown = job
+                .output_size
+                .zip(job.source_size)
+                .map_or(0, |(output, source)| output.saturating_sub(source));
+            (Msg::SizeIncrease, grown, p.danger)
+        } else {
+            (Msg::ReductionLabel, saved, p.success)
+        };
+        let value = format!("{} ({:.1}%)", format_file_size(bytes), percent.abs());
+        lines.push(field(t(lang, label), value, color));
+    }
+    if let Some(crf) = job.crf {
+        lines.push(field("CRF", crf.to_string(), p.text));
+    }
+    if let Some(picture) = job.picture.and_then(|picture| picture.summary(lang)) {
+        lines.push(field(t(lang, Msg::GroupVideo), picture, p.text));
+    }
+    if app.queue.jobs.len() == 1
+        && let Some(elapsed) = app.queue.elapsed_time()
+    {
+        lines.push(field(
+            t(lang, Msg::TimeLabel),
+            format_duration(elapsed),
+            p.text,
+        ));
+    }
+    lines
+}
 
-    let help = Paragraph::new(help_text)
-        .alignment(Alignment::Center)
-        .wrap(Wrap { trim: true });
-    f.render_widget(help, chunks[3]);
+/// What happened to the source and whether it was deleted. A finished encode
+/// whose verification failed always says that its source is still there.
+fn source_outcome(job: &EncodingJob, lang: Language) -> Option<(String, bool)> {
+    if job.source_deleted {
+        Some((format!("⚠ {}", t(lang, Msg::SourceFileDeleted)), true))
+    } else if job.source_kept_vmaf.is_some() || job.source_kept_reason.is_some() {
+        Some((source_kept_text(job, lang), false))
+    } else if matches!(
+        job.status,
+        JobStatus::QualityWarning { .. } | JobStatus::DoneVmafFailed { .. }
+    ) {
+        Some((t(lang, Msg::SourceKept).to_owned(), false))
+    } else {
+        None
+    }
 }
 
 /// "Source kept" with the reason: the VMAF score that failed the job's
 /// threshold (the mean, or the minimum when only the minimum is below it), or
 /// the recorded keep reason of a job that met the threshold.
-fn source_kept_text(job: &crate::queue::EncodingJob, lang: Language) -> String {
+fn source_kept_text(job: &EncodingJob, lang: Language) -> String {
     let kept = t(lang, Msg::SourceKept);
     if let Some(reason) = job.source_kept_reason {
         return format!("{kept} ({})", t(lang, reason.msg()));
@@ -492,165 +299,61 @@ fn source_kept_text(job: &crate::queue::EncodingJob, lang: Language) -> String {
     }
 }
 
-/// The result line under the multi-file list: the outcome, then the CRF of
-/// the encode and the crop and deinterlace it applied.
-fn result_detail(job: &crate::queue::EncodingJob, lang: Language) -> String {
-    std::iter::once(result_outcome(job, lang))
-        .chain(job.crf.map(|crf| format!("CRF {crf}")))
-        .chain(job.picture.and_then(|picture| picture.summary(lang)))
-        .collect::<Vec<_>>()
-        .join(" · ")
-}
-
-fn result_outcome(job: &crate::queue::EncodingJob, lang: Language) -> String {
-    match &job.status {
-        JobStatus::Done => t(lang, Msg::Success).to_string(),
-        JobStatus::DoneWithVmaf { score } => format!("VMAF {score:.1}"),
-        JobStatus::DoneVmafFailed { reason } => reason.clone(),
-        JobStatus::Skipped { reason } => super::common::translate_reason(lang, reason),
-        JobStatus::Error { message } => message.clone(),
-        JobStatus::QualityWarning {
-            vmaf,
-            min_score,
-            threshold,
-        } => {
-            format!("VMAF {vmaf:.1} (min {min_score:.1}) < {threshold:.0}")
+/// The stage of an unsuccessful job is always shown. The source outcome, score
+/// and size change follow in that order while the name keeps enough room.
+fn result_row(app: &App, job: &EncodingJob, cursor: bool, width: u16) -> ListItem<'static> {
+    let p = app.palette;
+    let lang = app.config.language;
+    let (icon, label, color) = stage(&job.status, lang, p);
+    let prefix = format!("{} {icon} ", if cursor { ">" } else { " " });
+    let mut room = usize::from(width).saturating_sub(Span::raw(&prefix).width());
+    let mut columns = Vec::new();
+    let mut push = |text: String, color: Color, required: bool| {
+        let text = format!("  {text}");
+        let cells = Span::raw(&text).width();
+        if required || room >= cells + 20 {
+            room = room.saturating_sub(cells);
+            columns.push(Span::styled(text, Style::new().fg(color)));
         }
-        _ => t(lang, Msg::Unknown).to_string(),
+    };
+    if !matches!(job.status, JobStatus::Done | JobStatus::DoneWithVmaf { .. }) {
+        push(label.to_owned(), color, true);
     }
-}
-
-#[allow(clippy::too_many_lines)]
-fn create_result_item(
-    palette: super::theme::Palette,
-    job: &crate::queue::EncodingJob,
-    is_cursor: bool,
-    lang: Language,
-) -> ListItem<'static> {
-    let name = job.filename();
-    let prefix = if is_cursor { "> " } else { "  " };
-    let bold_mod = if is_cursor {
-        Modifier::BOLD
-    } else {
-        Modifier::empty()
-    };
-
-    // Output size and compression ratio
-    let output_info = match (job.output_size, job.size_reduction()) {
-        // A negative percentage means the output grew; the sign is always
-        // printed.
-        (Some(output), Some((_, percent))) => {
-            format!(" → {} ({:+.1}%)", format_file_size(output), -percent)
-        }
-        (Some(output), None) => format!(" → {}", format_file_size(output)),
-        _ => String::new(),
-    };
-
-    // Source deletion info
-    let source_info = if job.source_deleted {
-        format!(" [{}]", t(lang, Msg::SourceDeletedTag))
-    } else if job.source_kept_vmaf.is_some() || job.source_kept_reason.is_some() {
-        format!(" [{}]", t(lang, Msg::SourceKeptTag))
-    } else {
-        String::new()
-    };
-
-    // `ListItem`/`Line::style` replace the style instead of patching it, and
-    // `bold_mod` is folded into each arm's single outermost `.style()` call
-    // below.
-    match &job.status {
-        JobStatus::Done => {
-            let mut spans = vec![
-                Span::styled(format!("{prefix}✓ "), Style::default().fg(palette.success)),
-                Span::raw(name),
-                Span::styled(output_info, Style::default().fg(palette.muted)),
-            ];
-            if !source_info.is_empty() {
-                spans.push(Span::styled(
-                    source_info,
-                    Style::default().fg(palette.warning),
-                ));
-            }
-            ListItem::new(Line::from(spans)).style(Style::default().add_modifier(bold_mod))
-        }
+    if let Some((_, deleted)) = source_outcome(job, lang) {
+        let (tag, color) = if deleted {
+            (Msg::SourceDeletedTag, p.warning)
+        } else {
+            (Msg::SourceKeptTag, p.info)
+        };
+        push(t(lang, tag).to_owned(), color, false);
+    }
+    match job.status {
         JobStatus::DoneWithVmaf { score } => {
-            let vmaf_color = palette.vmaf(*score);
-            let quality_desc = get_quality_description(lang, *score);
-            let mut spans = vec![
-                Span::styled(format!("{prefix}✓ "), Style::default().fg(palette.success)),
-                Span::raw(name),
-                Span::styled(output_info, Style::default().fg(palette.muted)),
-                Span::raw(" "),
-                Span::styled(
-                    format!("VMAF: {score:.1}"),
-                    Style::default().fg(vmaf_color).add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    format!(" ({quality_desc})"),
-                    Style::default().fg(palette.muted),
-                ),
-            ];
-            if !source_info.is_empty() {
-                spans.push(Span::styled(
-                    source_info,
-                    Style::default().fg(palette.warning),
-                ));
-            }
-            ListItem::new(Line::from(spans)).style(Style::default().add_modifier(bold_mod))
+            push(format!("VMAF {score:.1}"), p.vmaf(score), false);
         }
-        JobStatus::DoneVmafFailed { reason } => ListItem::new(format!(
-            "{prefix}⚠ {name} ({})",
-            super::common::translate_reason(lang, reason)
-        ))
-        .style(Style::default().fg(palette.warning).add_modifier(bold_mod)),
-        JobStatus::Skipped { reason } => ListItem::new(format!(
-            "{prefix}⊘ {name} ({})",
-            super::common::translate_reason(lang, reason)
-        ))
-        .style(Style::default().fg(palette.warning).add_modifier(bold_mod)),
-        JobStatus::Error { .. } => {
-            ListItem::new(format!("{prefix}✗ {name}: {}", t(lang, Msg::Error)))
-                .style(Style::default().fg(palette.danger).add_modifier(bold_mod))
+        JobStatus::QualityWarning { vmaf, .. } => {
+            push(format!("VMAF {vmaf:.1}"), p.warning, false);
         }
-        JobStatus::QualityWarning {
-            vmaf,
-            min_score,
-            threshold,
-        } => {
-            let vmaf_color = palette.vmaf(*vmaf);
-            let mut spans = vec![
-                Span::styled(format!("{prefix}⚠ "), Style::default().fg(palette.warning)),
-                Span::raw(name),
-                Span::styled(output_info, Style::default().fg(palette.muted)),
-                Span::raw(" "),
-                Span::styled(
-                    format!("VMAF: {vmaf:.1}"),
-                    Style::default().fg(vmaf_color).add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    format!(
-                        " (min {min_score:.1}) < {threshold:.0} {}",
-                        t(lang, Msg::ThresholdLabel)
-                    ),
-                    Style::default().fg(palette.danger),
-                ),
-            ];
-            if !source_info.is_empty() {
-                spans.push(Span::styled(
-                    source_info,
-                    Style::default().fg(palette.warning),
-                ));
-            }
-            ListItem::new(Line::from(spans)).style(Style::default().add_modifier(bold_mod))
-        }
-        _ => ListItem::new(format!("{prefix}? {name}"))
-            .style(Style::default().fg(palette.muted).add_modifier(bold_mod)),
+        _ => {}
     }
+    // A positive percentage means the output grew.
+    if let Some((_, percent)) = job.size_reduction() {
+        push(format!("{:+.1}%", -percent), p.muted, false);
+    }
+    let name = filename(&job.filename(), room);
+    let pad = " ".repeat(room.saturating_sub(Span::raw(&name).width()));
+    let mut line = Line::from(vec![
+        Span::styled(prefix, Style::new().fg(color)),
+        Span::raw(name),
+        Span::raw(pad),
+    ]);
+    line.extend(columns);
+    ListItem::new(line)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{result_detail, source_kept_text};
+    use super::source_kept_text;
     use crate::encoder::KeepReason;
     use crate::i18n::Language;
     use crate::queue::{EncodingJob, JobStatus};
@@ -684,26 +387,30 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_result_line_names_the_crf_of_the_encode() {
-        let mut job = job_with(JobStatus::DoneWithVmaf { score: 97.0 });
-        job.crf = Some(28);
-        assert_eq!(result_detail(&job, Language::English), "VMAF 97.0 · CRF 28");
-        job.set_picture(crate::analyzer::picture::PictureFilter {
-            crop: None,
-            fields: crate::analyzer::picture::FieldTreatment::InverseTelecine,
-        });
-        assert_eq!(
-            result_detail(&job, Language::English),
-            "VMAF 97.0 · CRF 28 · inverse telecined"
-        );
+    fn detail(job: &EncodingJob) -> String {
+        let mut app = crate::app::tests::empty_app();
+        app.config.language = Language::English;
+        super::result_lines(&app, job, 60)
+            .iter()
+            .map(ToString::to_string)
+            .chain([String::new()])
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     #[test]
-    fn the_result_line_names_the_crop_and_deinterlace() {
+    fn the_details_name_the_crf_and_picture_changes_of_the_encode() {
         use crate::analyzer::picture::{Crop, FieldTreatment, PictureFilter};
         let mut job = job_with(JobStatus::DoneWithVmaf { score: 97.0 });
-        assert_eq!(result_detail(&job, Language::English), "VMAF 97.0");
+        assert!(!detail(&job).contains("CRF"));
+        assert!(!detail(&job).contains("Picture"));
+        job.crf = Some(28);
+        job.set_picture(PictureFilter {
+            crop: None,
+            fields: FieldTreatment::InverseTelecine,
+        });
+        assert!(detail(&job).contains("VMAF: 97.0"));
+        assert!(detail(&job).contains("CRF: 28\nPicture: inverse telecined\n"));
         job.set_picture(PictureFilter {
             crop: Some(Crop {
                 width: 720,
@@ -715,10 +422,22 @@ mod tests {
                 top_field_first: false,
             },
         });
-        assert_eq!(
-            result_detail(&job, Language::English),
-            "VMAF 97.0 · cropped to 720×432, deinterlaced"
-        );
+        assert!(detail(&job).contains("Picture: cropped to 720×432, deinterlaced\n"));
+    }
+
+    #[test]
+    fn a_failed_verification_says_the_source_is_kept_without_inventing_a_reason() {
+        let failed = job_with(JobStatus::DoneVmafFailed {
+            reason: "libvmaf crashed".into(),
+        });
+        let text = detail(&failed);
+        assert!(text.contains("⚠ Verification failed\nlibvmaf crashed\nSource kept\n"));
+        assert!(!text.contains("Success"));
+
+        let mut deleted = job_with(JobStatus::DoneWithVmaf { score: 97.0 });
+        assert!(!detail(&deleted).contains("Source"));
+        deleted.source_deleted = true;
+        assert!(detail(&deleted).contains("⚠ Source file deleted\n"));
     }
 
     #[test]

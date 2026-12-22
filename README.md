@@ -123,7 +123,7 @@ Open **Configuration → Appearance → Theme** to try [eight terminal themes](d
 
 Run `av1converter` to open the TUI: pick a file, a folder or a disc, confirm the tracks for each file, and watch the queue encode and verify. Run `av1converter --help` for the daemon and maintenance options.
 
-Home shows the daemon connection and a live work summary. The [queue dashboard](docs/usage.md#queue-dashboard) keeps active work in view while you inspect a different file with `↑` / `↓`.
+Home shows the daemon connection and a live work summary. The [queue dashboard](docs/usage.md#queue-dashboard) keeps active work in view while you inspect a different file with `↑` / `↓`. Every other screen follows the same layout, with the keys you can use listed at the bottom.
 
 From Home, `Esc` returns to the queue while jobs are listed or work is active. In the queue, `Enter` opens a job waiting for track confirmation and `t` edits the highlighted job. When all jobs have finished, `Enter Continue` opens the summary.
 

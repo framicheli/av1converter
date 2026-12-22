@@ -11,6 +11,8 @@
 ### Changed
 
 - Home and Queue now show connection status and concurrent work. The queue keeps active jobs visible above the list while you inspect another file, with details alongside the list on wide terminals or below it on smaller screens.
+- File and disc selection, Track configuration, Settings, dialogs and Finish use the same layout as the dashboard. Warnings and long names stay readable on small terminals, and the footer lists only keys that work for the current row.
+- Finish puts failures and what happened to the source before file sizes, and shows the highlighted file's details beside the list on wide terminals.
 - The terminal UI defaults to Catppuccin Mocha across screens and dialogs on truecolor and 256-color terminals. Basic terminals keep their own foreground and background colors.
 - All terminal sessions share the daemon’s queue. Leaving track configuration keeps the job waiting, and closing a terminal leaves staged rips intact.
 - Building from source now requires Rust 1.100.
@@ -18,6 +20,11 @@
 
 ### Fixed
 
+- Finish no longer reports success for a job that is still running, and says that the source was kept when verification fails.
+- Settings always shows the Picture and Rate factors headings, whichever encoder is selected.
+- The Dolby Vision dialog no longer offers `Esc Use recommended` when `Esc` keeps an earlier choice.
+- Forced subtitles are marked once, in the interface language, in Track configuration.
+- Scrolling the details of a disc title or result stops at the last line.
 - The queue shows `Enter Continue` only when the Finish summary is available.
 - `Esc` on Home returns to an active disc rip even before the first title reaches the queue.
 - Queue `Enter` skips already confirmed jobs when another job needs track confirmation. Use `t` to edit the highlighted job.

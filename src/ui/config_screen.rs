@@ -1,12 +1,13 @@
 use super::common::wrapped_rows;
+use super::dashboard;
 use super::theme::Theme;
 use crate::app::App;
 use crate::config::{AppConfig, AudioMode, CrfMode, EncodingPreset, QualityPreset};
 use crate::i18n::{Msg, t};
 use ratatui::{
     Frame,
-    layout::{Alignment, Constraint, Direction, Layout},
-    style::{Modifier, Style},
+    layout::{Constraint, Layout},
+    style::Style,
     text::{Line, Span},
     widgets::{List, ListItem, ListState, Paragraph, Wrap},
 };
@@ -773,232 +774,164 @@ fn dep_label(key: &str) -> Msg {
 pub fn render_deps_screen(f: &mut Frame, app: &App) {
     let palette = app.palette;
     let lang = app.config.language;
-
-    let help_text = Line::from(vec![
-        Span::styled("y", palette.key_hint()),
-        Span::raw(format!("\u{a0}{}  ", t(lang, Msg::DepCopyCommand))),
-        Span::styled("Esc", palette.key_hint()),
-        Span::raw(format!("\u{a0}{}", t(lang, Msg::Back))),
-    ]);
-
-    let notice = app.message.as_ref().map(|msg| {
-        Line::from(Span::styled(
-            msg.clone(),
-            Style::default()
-                .fg(palette.message(app.message_kind))
-                .add_modifier(Modifier::BOLD),
-        ))
-    });
-
-    let footer_width = f.area().width.saturating_sub(2);
-    let notice_rows = notice.as_ref().map_or(0, |line| {
-        wrapped_rows(&line.to_string(), footer_width).min(4)
-    });
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(3),
-            Constraint::Min(5),
-            Constraint::Length(notice_rows),
-            Constraint::Length(wrapped_rows(&help_text.to_string(), footer_width)),
-        ])
-        .margin(1)
-        .split(f.area());
-
-    let title = Paragraph::new(t(lang, Msg::DepsTitle))
-        .style(palette.heading())
-        .alignment(Alignment::Center)
-        .block(palette.block(false));
-    f.render_widget(title, chunks[0]);
-
-    let items: Vec<ListItem> = app
+    let mut keys = vec![("↑↓", Msg::Navigate)];
+    if app
         .deps_report
-        .iter()
-        .enumerate()
-        .map(|(i, dep)| {
-            let prefix = if i == app.deps_selected { "> " } else { "  " };
-            let (mark, mark_color, status, status_color) = if dep.installed {
-                ("✓", palette.success, Msg::DepInstalled, palette.success)
-            } else {
-                ("✗", palette.danger, Msg::DepMissing, palette.danger)
-            };
-            let first = Line::from(vec![
-                Span::styled(format!("{prefix}{mark} "), Style::default().fg(mark_color)),
-                Span::raw(format!("{:<34}", t(lang, dep_label(dep.key)))),
-                Span::styled(t(lang, status), Style::default().fg(status_color)),
-            ]);
-            let mut lines = vec![first];
-            if !dep.installed {
-                let hint = match dep.command {
-                    Some(cmd) => {
-                        Span::styled(format!("   → {cmd}"), Style::default().fg(palette.muted))
-                    }
-                    None => Span::styled(
-                        format!("   → {}", t(lang, Msg::DepNoCommand)),
-                        Style::default().fg(palette.warning),
-                    ),
-                };
-                lines.push(Line::from(hint));
-            }
-            ListItem::new(lines)
-        })
-        .collect();
-
-    let mut list_state = ListState::default();
-    list_state.select(Some(app.deps_selected));
-    let list = List::new(items).block(
-        palette
-            .block(false)
-            .title(format!(" {} ", t(lang, Msg::DepsTitle))),
-    );
-    f.render_stateful_widget(list, chunks[1], &mut list_state);
-
-    if let Some(notice) = notice {
-        f.render_widget(Paragraph::new(notice).wrap(Wrap { trim: true }), chunks[2]);
+        .get(app.deps_selected)
+        .is_some_and(|dep| dep.command.is_some())
+    {
+        keys.push(("y", Msg::DepCopyCommand));
     }
-    f.render_widget(
-        Paragraph::new(help_text).wrap(Wrap { trim: true }),
-        chunks[3],
-    );
+    keys.extend([("Esc", Msg::Back), ("q", Msg::Quit)]);
+    let area = dashboard::page(f, app, Msg::DepsTitle, &keys, 8);
+    let missing = app.deps_report.iter().filter(|dep| !dep.installed).count();
+    let mut panel = palette.block(true);
+    if missing > 0 {
+        panel = panel.title(Line::styled(
+            format!(" ✗ {}: {missing} ", t(lang, Msg::DepMissing)),
+            Style::new().fg(palette.danger),
+        ));
+    }
+    let width = panel.inner(area).width;
+    let items = app.deps_report.iter().enumerate().map(|(i, dep)| {
+        let (mark, status, color) = if dep.installed {
+            ("✓", Msg::DepInstalled, palette.success)
+        } else {
+            ("✗", Msg::DepMissing, palette.danger)
+        };
+        let cursor = if i == app.deps_selected { ">" } else { " " };
+        let row = dashboard::file_row(
+            &format!("{cursor} {mark} "),
+            t(lang, dep_label(dep.key)),
+            &format!(" {}", t(lang, status)),
+            width,
+        );
+        let style = if i == app.deps_selected {
+            palette.selected()
+        } else {
+            Style::new().fg(color)
+        };
+        let mut lines = vec![Line::styled(row, style)];
+        if !dep.installed {
+            let (hint, color) = dep.command.map_or_else(
+                || (t(lang, Msg::DepNoCommand), palette.warning),
+                |command| (command, palette.text),
+            );
+            lines.extend(
+                wrap_words(hint, usize::from(width).saturating_sub(6))
+                    .into_iter()
+                    .enumerate()
+                    .map(|(n, text)| {
+                        let mark = if n == 0 { "→" } else { " " };
+                        Line::styled(format!("    {mark} {text}"), Style::new().fg(color))
+                    }),
+            );
+        }
+        ListItem::new(lines)
+    });
+    let mut state = ListState::default().with_selected(Some(app.deps_selected));
+    f.render_stateful_widget(List::new(items).block(panel), area, &mut state);
 }
 
-#[allow(clippy::too_many_lines)]
+/// Break text at spaces so a long install command stays readable in full.
+fn wrap_words(text: &str, width: usize) -> Vec<String> {
+    let mut lines = vec![String::new()];
+    for word in text.split(' ') {
+        let line = lines.last_mut().unwrap();
+        if line.is_empty() {
+            line.push_str(word);
+        } else if Line::raw(line.as_str()).width() + 1 + Line::raw(word).width() <= width {
+            line.push(' ');
+            line.push_str(word);
+        } else {
+            lines.push(word.to_owned());
+        }
+    }
+    lines
+}
+
+/// The actions the highlighted row accepts, or those of the inline editor.
+fn config_keys(app: &App, item: Option<&ConfigItem>) -> Vec<(&'static str, Msg)> {
+    if app.config_edit_buffer.is_some() {
+        return vec![
+            ("←→", Msg::Navigate),
+            ("Enter", Msg::Confirm),
+            ("Esc", Msg::Cancel),
+        ];
+    }
+    let mut keys = vec![("↑↓", Msg::Navigate)];
+    if let Some(item) = item
+        && !(app.host_settings_read_only() && is_host_field(item.field))
+    {
+        if item.kind == ConfigItemKind::Text {
+            keys.push(("Enter", Msg::EditText));
+        } else {
+            keys.push(("←→", Msg::Adjust));
+        }
+        if matches!(
+            item.field,
+            ConfigField::OutputDirectory
+                | ConfigField::DaemonBrowseRoot
+                | ConfigField::DiscStagingDirectory
+        ) {
+            keys.push(("b", Msg::Browse));
+        }
+    }
+    keys.extend([
+        ("d", Msg::DepsTitle),
+        ("s", Msg::Save),
+        ("Esc", Msg::Back),
+        ("q", Msg::Quit),
+    ]);
+    keys
+}
+
 pub fn render_config_screen(f: &mut Frame, app: &App) {
     let palette = app.palette;
     let lang = app.config.language;
+    let item = visible_config_items(&app.config)
+        .get(app.config_selected)
+        .copied();
+    let area = dashboard::page(f, app, Msg::Configuration, &config_keys(app, item), 8);
 
-    let help_text = if app.config_edit_buffer.is_some() {
-        Line::from(vec![
-            Span::styled("←→", palette.key_hint()),
-            Span::raw(format!("\u{a0}{}  ", t(lang, Msg::Navigate))),
-            Span::styled("Enter", palette.key_hint()),
-            Span::raw(format!("\u{a0}{}  ", t(lang, Msg::Confirm))),
-            Span::styled("Esc", palette.key_hint()),
-            Span::raw(format!("\u{a0}{}", t(lang, Msg::Cancel))),
-        ])
-    } else {
-        let selected_item = visible_config_items(&app.config)
-            .get(app.config_selected)
-            .copied();
-        let selected = selected_item.map(|item| item.kind);
-        let mut spans = vec![
-            Span::styled("↑↓", palette.key_hint()),
-            Span::raw(format!("\u{a0}{}  ", t(lang, Msg::Navigate))),
-            Span::styled("←→", palette.key_hint()),
-            Span::raw(format!("\u{a0}{}  ", t(lang, Msg::Adjust))),
-        ];
-        if selected == Some(ConfigItemKind::Text) {
-            spans.push(Span::styled("Enter", palette.key_hint()));
-            spans.push(Span::raw(format!("\u{a0}{}  ", t(lang, Msg::EditText))));
-        }
-        if selected_item.is_some_and(|item| {
-            matches!(
-                item.field,
-                ConfigField::OutputDirectory
-                    | ConfigField::DaemonBrowseRoot
-                    | ConfigField::DiscStagingDirectory
-            )
-        }) {
-            spans.push(Span::styled("b", palette.key_hint()));
-            spans.push(Span::raw(format!("\u{a0}{}  ", t(lang, Msg::Browse))));
-        }
-        spans.extend([
-            Span::styled("d", palette.key_hint()),
-            Span::raw(format!("\u{a0}{}  ", t(lang, Msg::DepsTitle))),
-            Span::styled("s", palette.key_hint()),
-            Span::raw(format!("\u{a0}{}  ", t(lang, Msg::Save))),
-            Span::styled("Esc", palette.key_hint()),
-            Span::raw(format!("\u{a0}{}  ", t(lang, Msg::Back))),
-            Span::styled("q", palette.key_hint()),
-            Span::raw(format!("\u{a0}{}", t(lang, Msg::Quit))),
-        ]);
-        Line::from(spans)
-    };
-
-    let notice = if let Some(ref msg) = app.message {
-        Some(Line::from(Span::styled(
-            msg.clone(),
-            Style::default()
-                .fg(palette.message(app.message_kind))
-                .add_modifier(Modifier::BOLD),
-        )))
-    } else {
-        selected_config_hint(app).map(|hint| {
-            Line::from(Span::styled(
-                t(lang, hint),
-                Style::default().fg(palette.warning),
-            ))
-        })
-    };
-
-    // Footer text width: the frame minus the 1-cell margins.
-    let footer_width = f.area().width.saturating_sub(2);
-    let notice_rows = notice.as_ref().map_or(0, |line| {
-        wrapped_rows(&line.to_string(), footer_width).min(4)
-    });
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(3),
-            Constraint::Min(5),
-            Constraint::Length(notice_rows),
-            Constraint::Length(wrapped_rows(&help_text.to_string(), footer_width)),
-        ])
-        .margin(1)
-        .split(f.area());
-
-    // Title
-    let title = Paragraph::new(t(lang, Msg::Configuration))
-        .style(palette.heading())
-        .alignment(Alignment::Center)
-        .block(palette.block(false));
-    f.render_widget(title, chunks[0]);
-
-    let mut list_area = chunks[1];
-    if f.area().height >= 30
-        && visible_config_items(&app.config)
-            .get(app.config_selected)
-            .is_some_and(|item| item.field == ConfigField::Theme)
-    {
-        let [list, preview] =
-            Layout::vertical([Constraint::Min(5), Constraint::Length(5)]).areas(list_area);
-        list_area = list;
+    let hint = selected_config_hint(app).map(|hint| t(lang, hint));
+    let hint_rows = hint.map_or(0, |hint| wrapped_rows(hint, area.width).min(4));
+    let preview_rows =
+        if f.area().height >= 30 && item.is_some_and(|item| item.field == ConfigField::Theme) {
+            5
+        } else {
+            0
+        };
+    let [list_area, preview, hint_area] = Layout::vertical([
+        Constraint::Min(5),
+        Constraint::Length(preview_rows),
+        Constraint::Length(hint_rows),
+    ])
+    .areas(area);
+    if preview_rows > 0 {
         render_theme_preview(f, app, preview);
     }
+
+    // The title names the section even when its heading has scrolled away.
+    let mut title = format!(" {} ", t(lang, Msg::Settings));
+    if let Some(item) = item {
+        title = format!("{title}· {} ", t(lang, config_section(item.field)));
+    }
     let items = build_config_items(app, list_area.width.saturating_sub(2) as usize);
-
-    // Use a ListState to handle scrolling automatically
-    let mut list_state = ListState::default();
-    list_state.select(Some(app.config_selected));
-
+    let mut state = ListState::default().with_selected(Some(app.config_selected));
     let list = List::new(items)
-        .block(palette.block(false).title(if app.config_is_dirty() {
-            format!(
-                " {} · {} ",
-                t(lang, Msg::Settings),
-                t(lang, Msg::UnsavedChanges)
-            )
-        } else {
-            format!(" {} ", t(lang, Msg::Settings))
-        }))
-        .highlight_style(Style::default());
-
-    f.render_stateful_widget(list, list_area, &mut list_state);
-
-    if let Some(notice) = notice {
+        .block(palette.block(true).title(title))
+        .scroll_padding(1);
+    f.render_stateful_widget(list, list_area, &mut state);
+    if let Some(hint) = hint {
         f.render_widget(
-            Paragraph::new(notice)
-                .alignment(Alignment::Center)
+            Paragraph::new(hint)
+                .centered()
+                .style(Style::new().fg(palette.warning))
                 .wrap(Wrap { trim: true }),
-            chunks[2],
+            hint_area,
         );
     }
-    f.render_widget(
-        Paragraph::new(help_text)
-            .alignment(Alignment::Center)
-            .wrap(Wrap { trim: true }),
-        chunks[3],
-    );
 }
 
 /// A static example, never connected to job progress.
@@ -1072,6 +1005,7 @@ fn build_config_items(app: &App, row_width: usize) -> Vec<ListItem<'static>> {
     let editing = app.config_edit_buffer.is_some();
     let input_buffer = app.config_edit_buffer.as_deref().unwrap_or("");
     let input_cursor = app.config_edit_cursor;
+    let mut section = None;
     visible_config_items(config)
         .iter()
         .enumerate()
@@ -1116,11 +1050,9 @@ fn build_config_items(app: &App, row_width: usize) -> Vec<ListItem<'static>> {
                 Span::styled(hint.to_string(), Style::default().fg(palette.muted)),
             ]);
             let mut lines = Vec::new();
-            if let Some(group) = config_group(item.field) {
-                lines.push(Line::from(Span::styled(
-                    t(config.language, group),
-                    palette.heading(),
-                )));
+            let group = config_section(item.field);
+            if section.replace(group) != Some(group) {
+                lines.push(Line::styled(t(config.language, group), palette.heading()));
             }
             lines.push(row);
             ListItem::new(lines)
@@ -1190,25 +1122,50 @@ fn edit_display(field: ConfigField, value: &str, cursor: usize, max_width: usize
     display
 }
 
-fn config_group(field: ConfigField) -> Option<Msg> {
+/// The section a row belongs to. Its heading is drawn above the first visible
+/// row, whichever rows the encoder and other settings hide.
+fn config_section(field: ConfigField) -> Msg {
     match field {
-        ConfigField::Language => Some(Msg::GroupGeneral),
-        ConfigField::Theme => Some(Msg::GroupAppearance),
-        ConfigField::SvtPreset => Some(Msg::GroupPerformance),
-        ConfigField::QualityPreset => Some(Msg::GroupQuality),
-        ConfigField::Preset(PresetTier::Sd, PresetMetric::Crf) => Some(Msg::GroupRateFactors),
-        ConfigField::OutputSuffix => Some(Msg::GroupOutput),
-        ConfigField::AudioLanguages => Some(Msg::CfgGroupTracks),
-        ConfigField::AudioDefaultMode => Some(Msg::GroupAudio),
-        ConfigField::DaemonBindAddress => Some(Msg::GroupDaemon),
-        ConfigField::DiscMakemkvconPath => Some(Msg::CfgGroupDisc),
-        _ => None,
+        ConfigField::Language | ConfigField::Encoder => Msg::GroupGeneral,
+        ConfigField::Theme => Msg::GroupAppearance,
+        ConfigField::SvtPreset | ConfigField::NvencPreset => Msg::GroupPerformance,
+        ConfigField::QualityPreset
+        | ConfigField::VmafEnabled
+        | ConfigField::VmafThreshold
+        | ConfigField::DeleteSource
+        | ConfigField::CrfMode => Msg::GroupQuality,
+        ConfigField::Preset(..) => Msg::GroupRateFactors,
+        ConfigField::OutputSuffix
+        | ConfigField::OutputContainer
+        | ConfigField::SameDirectory
+        | ConfigField::OutputDirectory => Msg::GroupOutput,
+        ConfigField::AudioLanguages
+        | ConfigField::SubtitleLanguages
+        | ConfigField::SelectAllFallback => Msg::CfgGroupTracks,
+        ConfigField::AudioDefaultMode
+        | ConfigField::OpusBitratePerChannel
+        | ConfigField::SkipAlreadyOpus => Msg::GroupAudio,
+        ConfigField::VideoCrop
+        | ConfigField::VideoDeinterlace
+        | ConfigField::VideoInverseTelecine
+        | ConfigField::VideoDiscRipsOnly
+        | ConfigField::VideoDeleteProcessedSource
+        | ConfigField::VideoDeleteHdr10PlusSource => Msg::GroupVideo,
+        ConfigField::DaemonAutostart
+        | ConfigField::DaemonBindAddress
+        | ConfigField::DaemonPort
+        | ConfigField::DaemonBrowseRoot
+        | ConfigField::DaemonAuthToken
+        | ConfigField::DaemonAllowInsecureLan
+        | ConfigField::DaemonBehindProxy => Msg::GroupDaemon,
+        ConfigField::DiscMakemkvconPath | ConfigField::DiscStagingDirectory => Msg::CfgGroupDisc,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ratatui::style::Modifier;
 
     /// The rendered rows of the Configuration screen with the cursor on
     /// `field`, as (text, modifier of the row's first cell) per line.
@@ -1366,26 +1323,40 @@ mod tests {
         );
     }
 
+    /// Hidden rows never take their section's heading with them, and no
+    /// section is split in two.
     #[test]
-    fn configuration_rows_have_section_boundaries() {
-        assert_eq!(config_group(ConfigField::Language), Some(Msg::GroupGeneral));
-        assert_eq!(config_group(ConfigField::NvencPreset), None);
-        assert_eq!(
-            config_group(ConfigField::DaemonBindAddress),
-            Some(Msg::GroupDaemon)
-        );
-        assert_eq!(
-            config_group(ConfigField::AudioLanguages),
-            Some(Msg::CfgGroupTracks)
-        );
-        assert_eq!(
-            config_group(ConfigField::AudioDefaultMode),
-            Some(Msg::GroupAudio)
-        );
-        assert_eq!(
-            config_group(ConfigField::DiscMakemkvconPath),
-            Some(Msg::CfgGroupDisc)
-        );
+    fn every_section_has_one_heading_for_every_encoder() {
+        use crate::config::Encoder;
+        let mut app = crate::app::tests::empty_app();
+        app.config.quality_preset = QualityPreset::Custom;
+        for encoder in [Encoder::SvtAv1, Encoder::Nvenc, Encoder::Qsv, Encoder::Amf] {
+            app.config.encoder = encoder;
+            let mut sections: Vec<Msg> = visible_config_items(&app.config)
+                .iter()
+                .map(|item| config_section(item.field))
+                .collect();
+            sections.dedup();
+            let expected = [
+                Msg::GroupGeneral,
+                Msg::GroupAppearance,
+                Msg::GroupPerformance,
+                Msg::GroupQuality,
+                Msg::GroupRateFactors,
+                Msg::GroupOutput,
+                Msg::CfgGroupTracks,
+                Msg::GroupAudio,
+                Msg::GroupVideo,
+                Msg::GroupDaemon,
+                Msg::CfgGroupDisc,
+            ];
+            assert_eq!(sections, expected, "{encoder:?}");
+            let headings = build_config_items(&app, 100)
+                .iter()
+                .filter(|item| item.height() == 2)
+                .count();
+            assert_eq!(headings, expected.len(), "{encoder:?}");
+        }
     }
 
     #[test]
@@ -1399,7 +1370,7 @@ mod tests {
             .map(|item| {
                 assert!(!is_host_field(item.field));
                 assert_eq!(item.kind, ConfigItemKind::Cycle);
-                assert_eq!(config_group(item.field), Some(Msg::GroupAppearance));
+                assert_eq!(config_section(item.field), Msg::GroupAppearance);
                 match item.field {
                     ConfigField::Theme => "theme",
                     other => panic!("unclassified setting {other:?}"),
