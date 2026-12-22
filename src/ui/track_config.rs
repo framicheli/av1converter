@@ -1,5 +1,6 @@
 use super::common::{truncate_end, wrapped_rows};
 use super::dashboard;
+use super::icons::Icon;
 use crate::analyzer::{DvMode, HdrType};
 use crate::app::{App, TrackFocus};
 use crate::i18n::{Msg, t};
@@ -117,7 +118,11 @@ pub fn render_track_config(f: &mut Frame, app: &mut App) {
     // panel beats letting the encode fail an hour later.
     if !app.opus_deps && audio_data.iter().any(|row| row.opus_kbps.is_some()) {
         audio_panel = audio_panel.title_bottom(Line::styled(
-            format!(" ⚠ {} ", t(lang, Msg::OpusUnavailable)),
+            format!(
+                " {} {} ",
+                palette.icon(Icon::Warning),
+                t(lang, Msg::OpusUnavailable)
+            ),
             Style::new().fg(palette.warning),
         ));
     }
@@ -330,7 +335,7 @@ fn info_lines(app: &App, job: &EncodingJob, locked: bool, width: usize) -> Vec<L
     };
     if let Some(warning) = warning {
         lines.push(Line::styled(
-            format!("⚠ {}", t(lang, warning)),
+            format!("{} {}", palette.icon(Icon::Warning), t(lang, warning)),
             Style::new().fg(palette.warning),
         ));
     }
@@ -407,7 +412,11 @@ fn create_subtitle_track_item(
     }
     if row.selected && row.dropped {
         let room = usize::from(width).saturating_sub(26 + Span::raw(&info).width());
-        let tag = format!(" ⚠ {}", t(lang, Msg::SubtitleNotIncluded));
+        let tag = format!(
+            " {} {}",
+            palette.icon(Icon::Warning),
+            t(lang, Msg::SubtitleNotIncluded)
+        );
         info.push_str(&truncate_end(&tag, room));
     }
 

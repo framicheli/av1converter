@@ -7,13 +7,14 @@
 - The daemon starts in the background on Windows too: `--start` detaches a console-free child that outlives the launching terminal, and `--stop` and `--restart` shut it down gracefully through a per-run stop event recorded in the PID file. A daemon started by an older release has no stop event and is reported as unstoppable instead of being force-killed.
 - The terminal UI reports, once per daemon run, where the saved queue was kept when the daemon could not read it.
 - Choose from eight themes under **Configuration → Appearance → Theme**. Preview with the arrow keys and save the choice to your own `appearance.toml` without changing daemon settings.
+- Choose Unicode, ASCII or Nerd Font icons and rounded or plain borders, and turn the activity spinner on or off, under **Configuration → Appearance**. These are saved with the theme for your user only.
 
 ### Changed
 
 - Home and Queue now show connection status and concurrent work. The queue keeps active jobs visible above the list while you inspect another file, with details alongside the list on wide terminals or below it on smaller screens.
 - File and disc selection, Track configuration, Settings, dialogs and Finish use the same layout as the dashboard. Warnings and long names stay readable on small terminals, and the footer lists only keys that work for the current row.
 - Finish puts failures and what happened to the source before file sizes, and shows the highlighted file's details beside the list on wide terminals.
-- The terminal UI defaults to Catppuccin Mocha across screens and dialogs on truecolor and 256-color terminals. Basic terminals keep their own foreground and background colors.
+- The terminal UI defaults to Tokyo Night with rounded borders across screens and dialogs on truecolor and 256-color terminals. Basic terminals keep their own foreground and background colors.
 - All terminal sessions share the daemon’s queue. Leaving track configuration keeps the job waiting, and closing a terminal leaves staged rips intact.
 - Building from source now requires Rust 1.100.
 - `av1converter --start`, `--status` and `--install-service` print the bare listening address; no printed URL carries the access token any more.

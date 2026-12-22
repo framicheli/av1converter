@@ -1,3 +1,4 @@
+use super::icons::Icon;
 use super::{common::wrapped_rows, dashboard};
 use crate::app::App;
 use crate::i18n::{Msg, t};
@@ -11,6 +12,7 @@ use ratatui::{
 
 /// Modal asking how a Dolby Vision source should be converted:
 /// keep the DV metadata (AV1 profile 10) or produce true HDR10.
+#[allow(clippy::too_many_lines)]
 pub fn render_dv_dialog(f: &mut Frame, app: &App) {
     let palette = app.palette;
     let (Some(selected), Some(job)) = (app.dv_dialog, app.current_config_job()) else {
@@ -55,7 +57,11 @@ pub fn render_dv_dialog(f: &mut Frame, app: &App) {
         ));
         if recommended == i {
             option.push_span(Span::styled(
-                format!(" ✓ {}", t(lang, Msg::DvRecommended)),
+                format!(
+                    " {} {}",
+                    palette.icon(Icon::Success),
+                    t(lang, Msg::DvRecommended)
+                ),
                 Style::new().fg(palette.success),
             ));
         }
@@ -69,7 +75,11 @@ pub fn render_dv_dialog(f: &mut Frame, app: &App) {
         lines.extend([
             Line::default(),
             Line::styled(
-                format!("⚠ {}", t(lang, Msg::DvP5Warning)),
+                format!(
+                    "{} {}",
+                    palette.icon(Icon::Warning),
+                    t(lang, Msg::DvP5Warning)
+                ),
                 Style::new().fg(palette.warning),
             ),
         ]);

@@ -1,6 +1,7 @@
 //! Shared screen layout and display helpers. All data comes from the attached session.
 
 use super::common::{truncate_end, wrapped_rows};
+use super::icons::Icon;
 use super::theme::Palette;
 use crate::app::{App, DiscState};
 use crate::i18n::{Language, Msg, t};
@@ -205,7 +206,7 @@ pub(super) fn heading(app: &App, title: Msg, width: u16) -> Line<'static> {
     } else {
         (Msg::Connected, p.success)
     };
-    let badge = format!("● {}", t(lang, state));
+    let badge = format!("{} {}", p.icon(Icon::Connection), t(lang, state));
     let available = usize::from(width).saturating_sub(Span::raw(&badge).width() + 2);
     let title = truncate_end(t(lang, title), available);
     let rule = "─".repeat(available.saturating_sub(Span::raw(&title).width()));
@@ -292,20 +293,26 @@ pub(super) fn stage(
     p: Palette,
 ) -> (&'static str, &'static str, Color) {
     let (symbol, msg, color) = match status {
-        JobStatus::Pending => ("○", Msg::Waiting, p.muted),
-        JobStatus::Analyzing => ("◐", Msg::StatusAnalyzing, p.warning),
-        JobStatus::AwaitingConfig => ("◑", Msg::StatusConfiguring, p.info),
-        JobStatus::Ready => ("●", Msg::StatusReady, p.info),
-        JobStatus::Encoding { .. } => ("▶", Msg::Encoding, p.accent),
-        JobStatus::Searching { .. } => ("◇", Msg::StatusSearching, p.accent),
-        JobStatus::Ripping { .. } => ("⟳", Msg::StatusRipping, p.accent),
-        JobStatus::Verifying => ("◈", Msg::StatusVerifying, p.accent),
-        JobStatus::Done | JobStatus::DoneWithVmaf { .. } => ("✓", Msg::StatusDone, p.success),
-        JobStatus::DoneVmafFailed { .. } => ("⚠", Msg::VerificationFailed, p.warning),
-        JobStatus::QualityWarning { .. } => ("⚠", Msg::QualityWarning, p.warning),
-        JobStatus::Skipped { reason } if reason == "Cancelled" => ("⊘", Msg::Cancelled, p.warning),
-        JobStatus::Skipped { .. } => ("⊘", Msg::Skipped, p.warning),
-        JobStatus::Error { .. } => ("✗", Msg::Error, p.danger),
+        JobStatus::Pending => (p.icon(Icon::Waiting), Msg::Waiting, p.muted),
+        JobStatus::Analyzing => (p.busy(Icon::Busy), Msg::StatusAnalyzing, p.warning),
+        JobStatus::AwaitingConfig => (p.icon(Icon::Configure), Msg::StatusConfiguring, p.info),
+        JobStatus::Ready => (p.icon(Icon::Ready), Msg::StatusReady, p.info),
+        JobStatus::Encoding { .. } => (p.icon(Icon::Encoding), Msg::Encoding, p.accent),
+        JobStatus::Searching { .. } => (p.icon(Icon::Searching), Msg::StatusSearching, p.accent),
+        JobStatus::Ripping { .. } => (p.icon(Icon::Ripping), Msg::StatusRipping, p.accent),
+        JobStatus::Verifying => (p.busy(Icon::Verifying), Msg::StatusVerifying, p.accent),
+        JobStatus::Done | JobStatus::DoneWithVmaf { .. } => {
+            (p.icon(Icon::Success), Msg::StatusDone, p.success)
+        }
+        JobStatus::DoneVmafFailed { .. } => {
+            (p.icon(Icon::Warning), Msg::VerificationFailed, p.warning)
+        }
+        JobStatus::QualityWarning { .. } => (p.icon(Icon::Warning), Msg::QualityWarning, p.warning),
+        JobStatus::Skipped { reason } if reason == "Cancelled" => {
+            (p.icon(Icon::Skipped), Msg::Cancelled, p.warning)
+        }
+        JobStatus::Skipped { .. } => (p.icon(Icon::Skipped), Msg::Skipped, p.warning),
+        JobStatus::Error { .. } => (p.icon(Icon::Error), Msg::Error, p.danger),
     };
     (symbol, t(lang, msg), color)
 }
@@ -383,7 +390,8 @@ pub(super) fn activity(app: &App, width: u16) -> Vec<Line<'static>> {
             .count();
         lines.push(Line::styled(
             format!(
-                "◐ {} ({analyzed}/{})",
+                "{} {} ({analyzed}/{})",
+                p.busy(Icon::Busy),
                 t(lang, Msg::AnalyzingFilesTitle),
                 jobs.len()
             ),

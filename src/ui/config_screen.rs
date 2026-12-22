@@ -1,7 +1,8 @@
 use super::common::wrapped_rows;
 use super::dashboard;
-use super::theme::Theme;
+use super::icons::{Borders, Icon};
 use crate::app::App;
+use crate::config::appearance::Appearance;
 use crate::config::{AppConfig, AudioMode, CrfMode, EncodingPreset, QualityPreset};
 use crate::i18n::{Msg, t};
 use ratatui::{
@@ -30,6 +31,9 @@ pub enum ConfigItemKind {
 pub enum ConfigField {
     Language,
     Theme,
+    Icons,
+    Borders,
+    Motion,
     Encoder,
     VmafThreshold,
     VmafEnabled,
@@ -112,6 +116,21 @@ pub const CONFIG_ITEMS: &[ConfigItem] = &[
         label: Msg::CfgTheme,
         kind: ConfigItemKind::Cycle,
         field: ConfigField::Theme,
+    },
+    ConfigItem {
+        label: Msg::CfgIcons,
+        kind: ConfigItemKind::Cycle,
+        field: ConfigField::Icons,
+    },
+    ConfigItem {
+        label: Msg::CfgBorders,
+        kind: ConfigItemKind::Cycle,
+        field: ConfigField::Borders,
+    },
+    ConfigItem {
+        label: Msg::CfgMotion,
+        kind: ConfigItemKind::Toggle,
+        field: ConfigField::Motion,
     },
     ConfigItem {
         label: Msg::CfgSvtPreset,
@@ -516,7 +535,11 @@ fn config_field_path(field: ConfigField) -> Option<String> {
         ConfigField::DaemonBehindProxy => "daemon.behind_proxy",
         ConfigField::DiscMakemkvconPath => "disc.makemkvcon_path",
         ConfigField::DiscStagingDirectory => "disc.staging_directory",
-        ConfigField::DaemonAutostart | ConfigField::Theme => return None,
+        ConfigField::DaemonAutostart
+        | ConfigField::Theme
+        | ConfigField::Icons
+        | ConfigField::Borders
+        | ConfigField::Motion => return None,
         ConfigField::Preset(tier, metric) => {
             let tier = match tier {
                 PresetTier::Sd => "sd",
@@ -631,10 +654,20 @@ fn audio_mode_name(lang: crate::i18n::Language, mode: AudioMode) -> String {
     }
 }
 
-/// Display a field from either the daemon draft or the local theme preview.
-fn get_config_value(config: &AppConfig, field: ConfigField, theme: Theme) -> String {
+/// Display a field from either the daemon draft or the local appearance preview.
+fn get_config_value(config: &AppConfig, field: ConfigField, look: &Appearance) -> String {
     match field {
-        ConfigField::Theme => theme.name().to_owned(),
+        ConfigField::Theme => look.theme.name().to_owned(),
+        ConfigField::Icons => look.icons.name().to_owned(),
+        ConfigField::Borders => t(
+            config.language,
+            match look.borders {
+                Borders::Rounded => Msg::BordersRounded,
+                Borders::Plain => Msg::BordersPlain,
+            },
+        )
+        .to_owned(),
+        ConfigField::Motion => bool_display(config.language, look.motion),
         ConfigField::Language => config.language.display_name().to_string(),
         ConfigField::Encoder => config.encoder.display_name_in(config.language),
         ConfigField::QualityPreset => {
@@ -788,20 +821,24 @@ pub fn render_deps_screen(f: &mut Frame, app: &App) {
     let mut panel = palette.block(true);
     if missing > 0 {
         panel = panel.title(Line::styled(
-            format!(" ✗ {}: {missing} ", t(lang, Msg::DepMissing)),
+            format!(
+                " {} {}: {missing} ",
+                palette.icon(Icon::Error),
+                t(lang, Msg::DepMissing)
+            ),
             Style::new().fg(palette.danger),
         ));
     }
     let width = panel.inner(area).width;
     let items = app.deps_report.iter().enumerate().map(|(i, dep)| {
         let (mark, status, color) = if dep.installed {
-            ("✓", Msg::DepInstalled, palette.success)
+            (Icon::Success, Msg::DepInstalled, palette.success)
         } else {
-            ("✗", Msg::DepMissing, palette.danger)
+            (Icon::Error, Msg::DepMissing, palette.danger)
         };
         let cursor = if i == app.deps_selected { ">" } else { " " };
         let row = dashboard::file_row(
-            &format!("{cursor} {mark} "),
+            &format!("{cursor} {} ", palette.icon(mark)),
             t(lang, dep_label(dep.key)),
             &format!(" {}", t(lang, status)),
             width,
@@ -896,12 +933,13 @@ pub fn render_config_screen(f: &mut Frame, app: &App) {
 
     let hint = selected_config_hint(app).map(|hint| t(lang, hint));
     let hint_rows = hint.map_or(0, |hint| wrapped_rows(hint, area.width).min(4));
-    let preview_rows =
-        if f.area().height >= 30 && item.is_some_and(|item| item.field == ConfigField::Theme) {
-            5
-        } else {
-            0
-        };
+    let preview_rows = if f.area().height >= 30
+        && item.is_some_and(|item| config_section(item.field) == Msg::GroupAppearance)
+    {
+        5
+    } else {
+        0
+    };
     let [list_area, preview, hint_area] = Layout::vertical([
         Constraint::Min(5),
         Constraint::Length(preview_rows),
@@ -948,16 +986,28 @@ fn render_theme_preview(f: &mut Frame, app: &App, area: ratatui::layout::Rect) {
     let samples = Line::from(vec![
         Span::styled(format!(" {} ", t(lang, Msg::StatusReady)), p.selected()),
         Span::styled(
-            format!("   ✓ {}", t(lang, Msg::Success)),
+            format!("   {} {}", p.icon(Icon::Success), t(lang, Msg::Success)),
             Style::new().fg(p.success),
         ),
         Span::styled(
-            format!("   ⚠ {}", t(lang, Msg::QualityWarning)),
+            format!(
+                "   {} {}",
+                p.icon(Icon::Warning),
+                t(lang, Msg::QualityWarning)
+            ),
             Style::new().fg(p.warning),
         ),
         Span::styled(
-            format!("   ✗ {}", t(lang, Msg::Error)),
+            format!("   {} {}", p.icon(Icon::Error), t(lang, Msg::Error)),
             Style::new().fg(p.danger),
+        ),
+        Span::styled(
+            format!(
+                "   {} {}",
+                p.busy(Icon::Busy),
+                t(lang, Msg::StatusAnalyzing)
+            ),
+            Style::new().fg(p.info),
         ),
     ]);
     f.render_widget(
@@ -982,6 +1032,8 @@ fn selected_config_hint(app: &App) -> Option<Msg> {
     }
     match field {
         Some(ConfigField::Theme) => Some(Msg::ThemeHint),
+        Some(ConfigField::Icons) => Some(Msg::IconsHint),
+        Some(ConfigField::Motion) => Some(Msg::MotionHint),
         Some(ConfigField::DeleteSource) => Some(Msg::DeleteSourceWarning),
         Some(ConfigField::VideoDeleteProcessedSource) => Some(Msg::DeleteProcessedSourceWarning),
         Some(ConfigField::VideoDeleteHdr10PlusSource) => Some(Msg::DeleteHdr10PlusSourceWarning),
@@ -1029,11 +1081,11 @@ fn build_config_items(app: &App, row_width: usize) -> Vec<ListItem<'static>> {
                 edit_display(item.field, input_buffer, input_cursor, value_width)
             } else if is_text {
                 super::explorer::truncate_path_start(
-                    &get_config_value(config, item.field, app.appearance.theme),
+                    &get_config_value(config, item.field, &app.appearance),
                     value_width,
                 )
             } else {
-                get_config_value(config, item.field, app.appearance.theme)
+                get_config_value(config, item.field, &app.appearance)
             };
 
             let (label_style, value_style) = if locked {
@@ -1127,7 +1179,9 @@ fn edit_display(field: ConfigField, value: &str, cursor: usize, max_width: usize
 fn config_section(field: ConfigField) -> Msg {
     match field {
         ConfigField::Language | ConfigField::Encoder => Msg::GroupGeneral,
-        ConfigField::Theme => Msg::GroupAppearance,
+        ConfigField::Theme | ConfigField::Icons | ConfigField::Borders | ConfigField::Motion => {
+            Msg::GroupAppearance
+        }
         ConfigField::SvtPreset | ConfigField::NvencPreset => Msg::GroupPerformance,
         ConfigField::QualityPreset
         | ConfigField::VmafEnabled
@@ -1254,12 +1308,12 @@ mod tests {
             .position(|item| item.field == ConfigField::CrfMode)
             .unwrap();
         assert_eq!(
-            get_config_value(&app.config, ConfigField::CrfMode, app.appearance.theme),
+            get_config_value(&app.config, ConfigField::CrfMode, &app.appearance),
             "Fixed"
         );
         app.config.quality.crf_mode = CrfMode::Auto;
         assert_eq!(
-            get_config_value(&app.config, ConfigField::CrfMode, app.appearance.theme),
+            get_config_value(&app.config, ConfigField::CrfMode, &app.appearance),
             "Automatic"
         );
         app.config_selected = index;
@@ -1283,9 +1337,15 @@ mod tests {
             .unwrap();
 
         let field = visible_config_items(&config)[index].field;
-        assert_eq!(get_config_value(&config, field, Theme::default()), "93.25");
+        assert_eq!(
+            get_config_value(&config, field, &Appearance::default()),
+            "93.25"
+        );
         config.quality.vmaf_threshold = 95.0;
-        assert_eq!(get_config_value(&config, field, Theme::default()), "95");
+        assert_eq!(
+            get_config_value(&config, field, &Appearance::default()),
+            "95"
+        );
     }
 
     #[test]
@@ -1298,7 +1358,7 @@ mod tests {
             .unwrap();
 
         let field = visible_config_items(&config)[index].field;
-        assert!(!get_config_value(&config, field, Theme::default()).contains("secret-value"));
+        assert!(!get_config_value(&config, field, &Appearance::default()).contains("secret-value"));
         assert!(
             !edit_display(ConfigField::DaemonAuthToken, "secret-value", 6, 40)
                 .contains("secret-value")
@@ -1361,7 +1421,7 @@ mod tests {
 
     #[test]
     fn local_settings_have_rows_but_no_daemon_paths() {
-        let local: Vec<_> = CONFIG_ITEMS
+        let mut local: Vec<_> = CONFIG_ITEMS
             .iter()
             .filter(|item| {
                 item.field != ConfigField::DaemonAutostart
@@ -1369,14 +1429,18 @@ mod tests {
             })
             .map(|item| {
                 assert!(!is_host_field(item.field));
-                assert_eq!(item.kind, ConfigItemKind::Cycle);
+                assert_ne!(item.kind, ConfigItemKind::Text);
                 assert_eq!(config_section(item.field), Msg::GroupAppearance);
                 match item.field {
                     ConfigField::Theme => "theme",
+                    ConfigField::Icons => "icons",
+                    ConfigField::Borders => "borders",
+                    ConfigField::Motion => "motion",
                     other => panic!("unclassified setting {other:?}"),
                 }
             })
             .collect();
+        local.sort_unstable();
         let serialized =
             toml::Table::try_from(crate::config::appearance::Appearance::default()).unwrap();
         assert_eq!(
@@ -1387,6 +1451,7 @@ mod tests {
 
     #[test]
     fn theme_preview_keeps_the_value_and_keys_visible_at_minimum_size() {
+        use crate::ui::theme::Theme;
         use ratatui::{Terminal, backend::TestBackend};
         let mut app = crate::app::tests::empty_app();
         app.clear_message();

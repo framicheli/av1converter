@@ -333,6 +333,13 @@ pub enum Msg {
     CfgTheme,
     ThemePreview,
     ThemeHint,
+    CfgIcons,
+    CfgBorders,
+    CfgMotion,
+    BordersRounded,
+    BordersPlain,
+    IconsHint,
+    MotionHint,
     AppearanceLoadFailed,
     AppearanceSaveFailed,
     AppearanceOnlySaved,
@@ -2592,15 +2599,80 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
             }
             Zh => "按 ←/→ 预览主题。主题仅保存到你的账户，不影响守护进程。",
         },
-        Msg::AppearanceLoadFailed => match lang {
-            En => "Cannot load appearance.toml. Using the default theme.",
-            It => "Impossibile caricare appearance.toml. Uso il tema predefinito.",
-            Es => "No se pudo cargar appearance.toml. Se usa el tema predeterminado.",
-            Fr => "Impossible de charger appearance.toml. Le thème par défaut est utilisé.",
-            De => {
-                "appearance.toml kann nicht geladen werden. Das Standardfarbschema wird verwendet."
+        Msg::CfgIcons => match lang {
+            En => "Icons",
+            It => "Icone",
+            Es => "Iconos",
+            Fr => "Icônes",
+            De => "Symbole",
+            Zh => "图标",
+        },
+        Msg::CfgBorders => match lang {
+            En => "Borders",
+            It => "Bordi",
+            Es => "Bordes",
+            Fr => "Bordures",
+            De => "Rahmen",
+            Zh => "边框",
+        },
+        Msg::CfgMotion => match lang {
+            En => "Animate activity",
+            It => "Anima le attività",
+            Es => "Animar la actividad",
+            Fr => "Animer l’activité",
+            De => "Aktivität animieren",
+            Zh => "活动动画",
+        },
+        Msg::BordersRounded => match lang {
+            En => "Rounded",
+            It => "Arrotondati",
+            Es => "Redondeados",
+            Fr => "Arrondies",
+            De => "Abgerundet",
+            Zh => "圆角",
+        },
+        Msg::BordersPlain => match lang {
+            En => "Plain",
+            It => "Semplici",
+            Es | Fr => "Simples",
+            De => "Schlicht",
+            Zh => "直角",
+        },
+        Msg::IconsHint => match lang {
+            En => {
+                "Nerd Font needs a patched font in this terminal. ASCII also simplifies borders and punctuation."
             }
-            Zh => "无法加载 appearance.toml，已使用默认主题。",
+            It => {
+                "Nerd Font richiede un font modificato in questo terminale. ASCII semplifica anche bordi e punteggiatura."
+            }
+            Es => {
+                "Nerd Font necesita una fuente modificada en esta terminal. ASCII también simplifica los bordes y la puntuación."
+            }
+            Fr => {
+                "Nerd Font nécessite une police modifiée dans ce terminal. ASCII simplifie aussi les bordures et la ponctuation."
+            }
+            De => {
+                "Nerd Font benötigt eine angepasste Schriftart in diesem Terminal. ASCII vereinfacht auch Rahmen und Satzzeichen."
+            }
+            Zh => "Nerd Font 需要终端安装补丁字体。ASCII 还会简化边框和标点。",
+        },
+        Msg::MotionHint => match lang {
+            En => "Animates work that has no percentage, such as analysis and verification.",
+            It => "Anima il lavoro senza percentuale, come analisi e verifica.",
+            Es => "Anima el trabajo sin porcentaje, como el análisis y la verificación.",
+            Fr => "Anime les tâches sans pourcentage, comme l’analyse et la vérification.",
+            De => "Animiert Vorgänge ohne Prozentangabe, etwa Analyse und Prüfung.",
+            Zh => "为没有百分比的工作（如分析和验证）显示动画。",
+        },
+        Msg::AppearanceLoadFailed => match lang {
+            En => "Cannot load appearance.toml. Using the default appearance.",
+            It => "Impossibile caricare appearance.toml. Uso l’aspetto predefinito.",
+            Es => "No se pudo cargar appearance.toml. Se usa la apariencia predeterminada.",
+            Fr => "Impossible de charger appearance.toml. L’apparence par défaut est utilisée.",
+            De => {
+                "appearance.toml kann nicht geladen werden. Die Standarddarstellung wird verwendet."
+            }
+            Zh => "无法加载 appearance.toml，已使用默认外观。",
         },
         Msg::AppearanceSaveFailed => match lang {
             En => "Could not save appearance.toml. No settings sent to the daemon: {error}",
@@ -4096,6 +4168,13 @@ mod tests {
         Msg::CfgTheme,
         Msg::ThemePreview,
         Msg::ThemeHint,
+        Msg::CfgIcons,
+        Msg::CfgBorders,
+        Msg::CfgMotion,
+        Msg::BordersRounded,
+        Msg::BordersPlain,
+        Msg::IconsHint,
+        Msg::MotionHint,
         Msg::AppearanceLoadFailed,
         Msg::AppearanceSaveFailed,
         Msg::AppearanceOnlySaved,

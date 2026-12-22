@@ -58,17 +58,20 @@ behind_proxy = false       # Treat every request as remote; set when a reverse p
 
 ## Local appearance
 
-The TUI reads `appearance.toml` beside your user’s `config.toml` when it starts. A missing file uses Catppuccin Mocha. To create the file, change the theme in [Configuration → Appearance](usage.md#terminal-colors) and press `s`. For example:
+The TUI reads `appearance.toml` beside your user’s `config.toml` when it starts. A missing file uses the defaults below. To create the file, change a setting in [Configuration → Appearance](usage.md#terminal-colors) and press `s`. For example:
 
 ```toml
 theme = "tokyo-night"
+icons = "unicode"     # unicode, ascii or nerd-font
+borders = "rounded"   # rounded or plain
+motion = true         # Animate work that has no percentage
 ```
 
-Valid IDs: `catppuccin-mocha`, `catppuccin-latte`, `tokyo-night`, `dracula`, `nord`, `gruvbox`, `monochrome`, `terminal-default`. Do not add `theme` to the daemon’s `config.toml`. Over SSH, the account running the TUI owns this file. Clients with the same config directory share saved defaults on their next launch, not live previews.
+A missing entry uses its default. Valid theme IDs: `tokyo-night`, `catppuccin-mocha`, `catppuccin-latte`, `dracula`, `nord`, `gruvbox`, `monochrome`, `terminal-default`. Do not add these entries to the daemon’s `config.toml`. Over SSH, the account running the TUI owns this file. Clients with the same config directory share saved defaults on their next launch, not live previews.
 
-If the file is invalid or the theme is unknown, the TUI warns and uses the default. Correct the file and reopen the TUI, or save a different theme. The TUI backs up an invalid file as `appearance.toml.unreadable-…` before replacing it. To reset to defaults, rename `appearance.toml` and reopen the TUI. No daemon restart is needed.
+If the file is invalid or a value is unknown, the TUI warns and uses the default appearance. Correct the file and reopen the TUI, or save your choices again in Settings. The TUI backs up an invalid file as `appearance.toml.unreadable-…` before replacing it. To reset to defaults, rename `appearance.toml` and reopen the TUI. No daemon restart is needed.
 
-If you edit both appearance and daemon settings, `s` saves the theme first. A local write failure stops the save before anything is sent to the daemon. If the daemon rejects its settings, the theme stays saved and you can correct and retry the remaining edits.
+If you edit both appearance and daemon settings, `s` saves the appearance first. A local write failure stops the save before anything is sent to the daemon. If the daemon rejects its settings, the appearance stays saved and you can correct and retry the remaining edits.
 
 ## Notes
 

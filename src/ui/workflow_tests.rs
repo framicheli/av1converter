@@ -30,7 +30,7 @@ fn draw(app: &mut App, width: u16, height: u16) -> String {
 fn shows(screen: &str, text: &str) -> bool {
     let squash = |s: &str| {
         s.chars()
-            .filter(|c| !c.is_whitespace() && !"│─┌┐└┘".contains(*c))
+            .filter(|c| !c.is_whitespace() && !"│─┌┐└┘╭╮╰╯".contains(*c))
             .collect::<String>()
     };
     squash(screen).contains(&squash(text))
@@ -602,4 +602,118 @@ fn escape_steps_back_at_every_stage_without_changing_the_queue() {
     assert_eq!(app.current_screen, Screen::Queue);
     assert_eq!(app.queue.jobs.len(), 2);
     assert!(sent.try_recv().is_err(), "going back must not send work");
+}
+
+/// Every route with representative rows, for comparing icon and border sets.
+fn routes() -> Vec<App> {
+    [
+        Screen::Home,
+        Screen::FileExplorer,
+        Screen::FileConfirm,
+        Screen::DiscDrives,
+        Screen::DiscTitles,
+        Screen::TrackConfig,
+        Screen::Queue,
+        Screen::Finish,
+        Screen::Configuration,
+        Screen::Dependencies,
+    ]
+    .into_iter()
+    .map(|screen| {
+        let mut app = track_config();
+        app.queue.jobs[0].path =
+            "Season 2/a-very-long-film-name-that-is-shortened-S02E09.mkv".into();
+        app.queue.jobs[1].status = JobStatus::Verifying;
+        app.dir_entries = vec![Entry {
+            path: "film.mkv".into(),
+            is_dir: false,
+            size: Some(1),
+        }];
+        app.disc_state = if screen == Screen::DiscTitles {
+            DiscState::Scanning
+        } else {
+            DiscState::Ready
+        };
+        app.deps_report = vec![crate::utils::DependencyReport {
+            key: "ffmpeg",
+            installed: false,
+            command: None,
+        }];
+        app.current_screen = screen;
+        app
+    })
+    .collect()
+}
+
+#[test]
+fn icon_and_border_choices_never_move_or_clip_the_layout() {
+    use super::icons::{Borders, Icons};
+    let letters = |text: &str| {
+        text.chars()
+            .map(|c| if c.is_alphanumeric() { c } else { ' ' })
+            .collect::<String>()
+    };
+    for mut app in routes() {
+        let screen = app.current_screen;
+        let (width, height) = super::min_size(screen);
+        for confirm in [false, true] {
+            app.confirm_dialog = confirm.then_some((ConfirmAction::ExitApp, false));
+            app.palette.icons = Icons::Unicode;
+            let rounded = draw(&mut app, width, height);
+            for corner in ["╭", "╮", "╰", "╯"] {
+                assert!(rounded.contains(corner), "{screen:?} {corner}\n{rounded}");
+            }
+            app.palette.borders = Borders::Plain;
+            let plain = draw(&mut app, width, height);
+            app.palette.borders = Borders::Rounded;
+            let straight = rounded
+                .replace('╭', "┌")
+                .replace('╮', "┐")
+                .replace('╰', "└")
+                .replace('╯', "┘");
+            assert_eq!(plain, straight, "{screen:?}");
+
+            app.palette.icons = Icons::Ascii;
+            let ascii = draw(&mut app, width, height);
+            assert!(ascii.is_ascii(), "{screen:?}\n{ascii}");
+            app.palette.icons = Icons::NerdFont;
+            let nerd = draw(&mut app, width, height);
+            // ASCII spells three icons and the down arrow with letters.
+            let same = letters(&rounded)
+                .chars()
+                .zip(letters(&ascii).chars())
+                .all(|(a, b)| a == b || (a == ' ' && matches!(b, 'x' | 'o' | 'v')));
+            assert_eq!(rounded.chars().count(), ascii.chars().count());
+            assert!(same, "{screen:?}\n{rounded}\n{ascii}");
+            assert_eq!(letters(&rounded), letters(&nerd), "{screen:?}");
+        }
+    }
+}
+
+#[test]
+fn only_work_without_a_percentage_moves() {
+    use std::time::Duration;
+    let mut app = track_config();
+    app.current_screen = Screen::Queue;
+    let at = |app: &mut App, ms| {
+        app.animate(Duration::from_millis(ms));
+        draw(app, 60, 21)
+    };
+    for (status, moves) in [
+        (JobStatus::Analyzing, true),
+        (JobStatus::Verifying, true),
+        (JobStatus::Encoding { progress: 40.0 }, false),
+        (JobStatus::Searching { progress: 40.0 }, false),
+        (JobStatus::Ripping { progress: 40.0 }, false),
+        (JobStatus::Ready, false),
+        (JobStatus::Done, false),
+    ] {
+        app.queue.jobs[0].status = status.clone();
+        app.preview_appearance(|draft| draft.motion = true);
+        let first = at(&mut app, 0);
+        let later = at(&mut app, 250);
+        assert_eq!(first != later, moves, "{status:?}\n{first}\n{later}");
+        app.preview_appearance(|draft| draft.motion = false);
+        assert_eq!(at(&mut app, 0), at(&mut app, 250), "{status:?}");
+    }
 }

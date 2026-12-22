@@ -1,4 +1,5 @@
 use super::dashboard;
+use super::icons::Icon;
 use crate::app::{App, Entry, SelectionMode};
 use crate::disc::is_iso;
 use crate::i18n::{Msg, t};
@@ -30,7 +31,10 @@ pub fn render_explorer(f: &mut Frame, app: &mut App) {
     if app.selection_mode == SelectionMode::File && !app.selected_files.is_empty() {
         let count =
             t(lang, Msg::SelectedCount).replace("{n}", &app.selected_files.len().to_string());
-        panel = panel.title_bottom(Line::styled(format!(" ✓ {count} "), palette.heading()));
+        panel = panel.title_bottom(Line::styled(
+            format!(" {} {count} ", palette.icon(Icon::Success)),
+            palette.heading(),
+        ));
     }
     let mut state = app.explorer_list_state;
     dashboard::rows(
@@ -94,15 +98,15 @@ fn create_entry_item(app: &App, entry: &Entry, cursor: bool, width: u16) -> List
     let palette = app.palette;
     let is_video = !entry.is_dir && is_video_file(&entry.path);
     let (icon, color) = if entry.is_parent() {
-        ("↑", palette.warning)
+        (palette.icon(Icon::ParentFolder), palette.warning)
     } else if entry.is_dir {
-        ("▶", palette.info)
+        (palette.icon(Icon::Folder), palette.info)
     } else if app.selected_files.contains(&entry.path) {
-        ("✓", palette.accent)
+        (palette.icon(Icon::Success), palette.accent)
     } else if is_video {
-        ("▷", palette.success)
+        (palette.icon(Icon::Video), palette.success)
     } else if is_iso(&entry.path) {
-        ("◉", palette.accent)
+        (palette.icon(Icon::Disc), palette.accent)
     } else {
         (" ", palette.text)
     };

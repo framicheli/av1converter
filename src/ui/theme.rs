@@ -1,5 +1,6 @@
 //! Terminal-independent theme choices and their resolved drawing colors.
 
+use super::icons::{Borders, Icons};
 use ratatui::style::Color;
 use serde::{Deserialize, Serialize};
 
@@ -8,9 +9,9 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "kebab-case")]
 pub enum Theme {
     #[default]
+    TokyoNight,
     CatppuccinMocha,
     CatppuccinLatte,
-    TokyoNight,
     Dracula,
     Nord,
     Gruvbox,
@@ -51,7 +52,8 @@ impl ColorDepth {
     }
 }
 
-/// Surface and semantic colors. `Reset` inherits the terminal's own colors.
+/// Resolved drawing style: surface and semantic colors, icons and borders.
+/// A `Reset` color inherits the terminal's own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Palette {
     pub canvas: Color,
@@ -65,13 +67,17 @@ pub struct Palette {
     pub warning: Color,
     pub caution: Color,
     pub danger: Color,
+    pub icons: Icons,
+    pub borders: Borders,
+    /// Animation step for work without a percentage, or `None` to stay still.
+    pub frame: Option<usize>,
 }
 
 impl Theme {
     pub const ALL: [Self; 8] = [
+        Self::TokyoNight,
         Self::CatppuccinMocha,
         Self::CatppuccinLatte,
-        Self::TokyoNight,
         Self::Dracula,
         Self::Nord,
         Self::Gruvbox,
@@ -128,6 +134,7 @@ impl Theme {
                 warning: c(0xf9_e2_af, 223),
                 caution: c(0xfa_b3_87, 216),
                 danger: c(0xf3_8b_a8, 211),
+                ..Palette::MONO
             },
             // Darker accents on Latte retain contrast on both light surfaces.
             Self::CatppuccinLatte => Palette {
@@ -142,6 +149,7 @@ impl Theme {
                 warning: c(0x82_52_02, 94),
                 caution: c(0xa0_40_0a, 88),
                 danger: c(0xb0_13_3f, 125),
+                ..Palette::MONO
             },
             Self::TokyoNight => Palette {
                 canvas: c(0x1a_1b_26, 234),
@@ -155,6 +163,7 @@ impl Theme {
                 warning: c(0xe0_af_68, 179),
                 caution: c(0x00ff_9e64, 215),
                 danger: c(0xf7_76_8e, 210),
+                ..Palette::MONO
             },
             Self::Dracula => Palette {
                 canvas: c(0x28_2a_36, 235),
@@ -168,6 +177,7 @@ impl Theme {
                 warning: c(0xf1_fa_8c, 228),
                 caution: c(0xff_b8_6c, 215),
                 danger: c(0xff_6e_6e, 210),
+                ..Palette::MONO
             },
             Self::Nord => Palette {
                 canvas: c(0x2e_34_40, 236),
@@ -181,6 +191,7 @@ impl Theme {
                 warning: c(0xeb_cb_8b, 222),
                 caution: c(0xf0_ac_8e, 216),
                 danger: c(0xfa_9b_a4, 217),
+                ..Palette::MONO
             },
             Self::Gruvbox => Palette {
                 canvas: c(0x28_28_28, 235),
@@ -194,6 +205,7 @@ impl Theme {
                 warning: c(0xfa_bd_2f, 214),
                 caution: c(0xff_99_55, 215),
                 danger: c(0xff_78_68, 210),
+                ..Palette::MONO
             },
         }
     }
@@ -212,6 +224,9 @@ impl Palette {
         warning: Color::Reset,
         caution: Color::Reset,
         danger: Color::Reset,
+        icons: Icons::Unicode,
+        borders: Borders::Rounded,
+        frame: None,
     };
 
     const ANSI: Self = Self {
@@ -241,9 +256,9 @@ mod tests {
     #[test]
     fn settings_cycle_in_stable_order_and_round_trip_their_ids() {
         let ids = [
+            "tokyo-night",
             "catppuccin-mocha",
             "catppuccin-latte",
-            "tokyo-night",
             "dracula",
             "nord",
             "gruvbox",
@@ -295,7 +310,7 @@ mod tests {
         }
         assert_eq!(
             Theme::default().palette(TrueColor).canvas,
-            Color::Rgb(30, 30, 46)
+            Color::Rgb(26, 27, 38)
         );
         assert_eq!(
             Theme::default().palette(Indexed).canvas,

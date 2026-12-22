@@ -3,7 +3,11 @@
 use super::{App, AppConfig, Appearance, ClientError, ClientRequest, Value};
 use crate::i18n::{Msg, t};
 use crate::ui::config_screen::visible_config_items;
+#[cfg(test)]
 use crate::ui::theme::Theme;
+
+/// Slow enough to change few cells per second over SSH.
+const MOTION_STEP_MS: u128 = 250;
 
 /// There is no request ID on a settings reply. Allow one submission at a time.
 pub(super) struct PendingSave {
@@ -18,7 +22,7 @@ impl App {
             Ok(saved) => {
                 self.appearance.clone_from(&saved);
                 self.saved_appearance = saved;
-                self.palette = self.appearance.theme.palette(self.color_depth);
+                self.apply_appearance();
             }
             Err(error) => {
                 tracing::warn!("Could not load appearance.toml: {error}");
@@ -32,12 +36,33 @@ impl App {
         }
     }
 
-    pub fn preview_theme(&mut self, theme: Theme) {
-        self.appearance.theme = theme;
-        self.palette = theme.palette(self.color_depth);
+    /// Resolve the draft for drawing. The next [`Self::animate`] restarts motion.
+    fn apply_appearance(&mut self) {
+        self.palette = self.appearance.theme.palette(self.color_depth);
+        self.palette.icons = self.appearance.icons;
+        self.palette.borders = self.appearance.borders;
+    }
+
+    /// Change the local draft and show it at once, without saving.
+    pub fn preview_appearance(&mut self, change: impl FnOnce(&mut Appearance)) {
+        change(&mut self.appearance);
+        self.apply_appearance();
         if self.message_kind == super::MessageKind::Success {
             self.clear_message();
         }
+    }
+
+    #[cfg(test)]
+    pub fn preview_theme(&mut self, theme: Theme) {
+        self.preview_appearance(|draft| draft.theme = theme);
+    }
+
+    /// Choose the animation step for the next regular redraw. A stale snapshot
+    /// stays still because its work may no longer be running.
+    pub fn animate(&mut self, elapsed: std::time::Duration) {
+        let moving = self.appearance.motion && !self.daemon_blocked();
+        self.palette.frame = moving
+            .then(|| usize::try_from(elapsed.as_millis() / MOTION_STEP_MS % 4).unwrap_or_default());
     }
 
     /// Combined dirtiness is for navigation only, not for gating daemon replies.
@@ -51,7 +76,7 @@ impl App {
         }
         self.config.clone_from(&self.saved_config);
         self.appearance.clone_from(&self.saved_appearance);
-        self.palette = self.appearance.theme.palette(self.color_depth);
+        self.apply_appearance();
     }
 
     /// A preview must not suppress the `SettingsGet` sent when opening Settings.
@@ -347,6 +372,52 @@ mod tests {
         assert_eq!(app.config, submitted);
         assert_eq!(app.appearance.theme, Theme::default());
         assert!(!app.config_is_dirty());
+    }
+
+    #[test]
+    fn motion_follows_the_clock_only_while_enabled_and_connected() {
+        use std::time::Duration;
+        let (mut app, sent, events) = attached_app();
+        let frame = |app: &mut App, ms| {
+            app.animate(Duration::from_millis(ms));
+            app.palette.frame
+        };
+        assert_eq!(frame(&mut app, 249), Some(0));
+        assert_eq!(frame(&mut app, 250), Some(1));
+        assert_eq!(frame(&mut app, 1000), Some(0));
+        app.preview_appearance(|draft| draft.motion = false);
+        assert_eq!(frame(&mut app, 250), None);
+        assert!(app.config_is_dirty());
+        app.discard_settings();
+        assert_eq!(frame(&mut app, 250), Some(1));
+        events
+            .send(ClientEvent::Unreachable("offline".into()))
+            .unwrap();
+        app.process_client_events();
+        assert_eq!(frame(&mut app, 250), None);
+        assert!(sent.try_recv().is_err());
+    }
+
+    #[test]
+    fn icons_and_borders_preview_save_and_discard_without_daemon_writes() {
+        use crate::ui::icons::{Borders, Icons};
+        let (mut app, sent, _events) = attached_app();
+        app.preview_appearance(|draft| {
+            draft.icons = Icons::Ascii;
+            draft.borders = Borders::Plain;
+        });
+        assert_eq!(app.palette.icons, Icons::Ascii);
+        assert_eq!(app.palette.borders, Borders::Plain);
+        save_config(&mut app);
+        assert!(!app.config_is_dirty());
+        assert_eq!(Appearance::load().unwrap(), app.appearance);
+        app.preview_appearance(|draft| draft.icons = Icons::NerdFont);
+        app.discard_settings();
+        assert_eq!(app.palette.icons, Icons::Ascii);
+        assert!(sent.try_recv().is_err());
+        let (reopened, _, _) = attached_app();
+        assert_eq!(reopened.palette.icons, Icons::Ascii);
+        assert_eq!(reopened.palette.borders, Borders::Plain);
     }
 
     #[test]

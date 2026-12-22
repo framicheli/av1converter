@@ -1,5 +1,6 @@
 use super::common::truncate_end;
 use super::dashboard;
+use super::icons::Icon;
 use crate::app::{App, DiscState};
 use crate::disc::DiscTitle;
 use crate::i18n::{Msg, t};
@@ -35,7 +36,7 @@ pub fn render_disc_drives(f: &mut Frame, app: &mut App) {
     let area = dashboard::page(f, app, Msg::DiscSelectDrive, &keys, 8);
     let panel = palette.block(busy.is_none());
     if let Some(message) = busy {
-        let text = format!("◐ {}", t(lang, message));
+        let text = format!("{} {}", palette.busy(Icon::Busy), t(lang, message));
         dashboard::state_panel(f, area, panel, &text, palette.warning);
         return;
     }
@@ -48,20 +49,25 @@ pub fn render_disc_drives(f: &mut Frame, app: &mut App) {
         .enumerate()
         .map(|(i, drive)| {
             let (icon, label, color) = match drive.disc_label.as_deref() {
-                Some(label) => ("◉", label, palette.text),
-                None => ("○", t(lang, Msg::DiscDriveEmpty), palette.muted),
+                Some(label) => (Icon::Disc, label, palette.text),
+                None => (
+                    Icon::EmptyDrive,
+                    t(lang, Msg::DiscDriveEmpty),
+                    palette.muted,
+                ),
             };
             let name = dashboard::filename(&drive.name, width);
             ListItem::new(vec![
-                Line::raw(format!("{} {icon} {name}", mark(i))),
+                Line::raw(format!("{} {} {name}", mark(i), palette.icon(icon))),
                 Line::raw(format!("    {}", truncate_end(label, width))),
             ])
             .style(Style::new().fg(color))
         })
         .collect();
     let folder = format!(
-        "{} ▶ {}",
+        "{} {} {}",
         mark(app.disc_drives.len()),
+        palette.icon(Icon::Folder),
         t(lang, Msg::DiscOpenFolder)
     );
     items.push(ListItem::new(folder).style(Style::new().fg(palette.info)));
@@ -86,13 +92,29 @@ pub fn render_disc_titles(f: &mut Frame, app: &mut App) {
         .unwrap_or(t(lang, Msg::Unknown));
     let disc = truncate_end(disc, usize::from(area.width / 2));
     let state = match &app.disc_state {
-        DiscState::Scanning => Some(("◐", t(lang, Msg::DiscScanning), palette.warning)),
-        DiscState::Discovering => Some(("◐", t(lang, Msg::DiscDiscovering), palette.warning)),
-        DiscState::Cancelling => Some(("◐", t(lang, Msg::Cancelling), palette.warning)),
-        DiscState::Failed(message) => Some(("✗", message.as_str(), palette.danger)),
-        DiscState::Ready if app.disc_titles.is_empty() => {
-            Some(("⚠", t(lang, Msg::DiscNoTitles), palette.warning))
+        DiscState::Scanning => Some((
+            palette.busy(Icon::Busy),
+            t(lang, Msg::DiscScanning),
+            palette.warning,
+        )),
+        DiscState::Discovering => Some((
+            palette.busy(Icon::Busy),
+            t(lang, Msg::DiscDiscovering),
+            palette.warning,
+        )),
+        DiscState::Cancelling => Some((
+            palette.busy(Icon::Busy),
+            t(lang, Msg::Cancelling),
+            palette.warning,
+        )),
+        DiscState::Failed(message) => {
+            Some((palette.icon(Icon::Error), message.as_str(), palette.danger))
         }
+        DiscState::Ready if app.disc_titles.is_empty() => Some((
+            palette.icon(Icon::Warning),
+            t(lang, Msg::DiscNoTitles),
+            palette.warning,
+        )),
         DiscState::Ready => None,
     };
     if let Some((icon, text, color)) = state {

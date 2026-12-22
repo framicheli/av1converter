@@ -2,6 +2,7 @@
 
 - [Command line](#command-line)
 - [Terminal colors](#terminal-colors)
+- [Icons, borders and motion](#icons-borders-and-motion)
 - [Workflow](#workflow)
 - [Queue dashboard](#queue-dashboard)
 - [Modes](#modes)
@@ -42,13 +43,21 @@ Legacy aliases: --daemon is --start; --daemon-foreground is --start-foreground
 
 ## Terminal colors
 
-Open **Configuration** from the main menu and select **Theme** in the **Appearance** group. Press `←` / `→` or `h` / `l` to cycle through Catppuccin Mocha (default), Catppuccin Latte, Tokyo Night, Dracula, Nord, Gruvbox, Monochrome and Terminal Default. The whole screen changes immediately. Terminals at least 30 rows high also show sample statuses and a progress bar; this is not a running job.
+Open **Configuration** from the main menu and select **Theme** in the **Appearance** group. Press `←` / `→` or `h` / `l` to cycle through Tokyo Night (default), Catppuccin Mocha, Catppuccin Latte, Dracula, Nord, Gruvbox, Monochrome and Terminal Default. The whole screen changes immediately. Terminals at least 30 rows high also show sample statuses and a progress bar; this is not a running job.
 
-Press `s` to save, or `Esc` and confirm discard to restore your previous theme and discard other unsaved changes. Declining discard keeps the preview. Changing only the theme writes [your local appearance file](configuration.md#local-appearance), not daemon settings.
+Press `s` to save, or `Esc` and confirm discard to restore your previous appearance and discard other unsaved changes. Declining discard keeps the preview. Changing only the appearance writes [your local appearance file](configuration.md#local-appearance), not daemon settings.
 
 Monochrome uses text and emphasis without color accents. Terminal Default uses the terminal’s own foreground and background with ANSI accents. For the other six themes, each TUI uses RGB when `COLORTERM` is `truecolor` or `24bit`, or `TERM` ends in `-direct`. Otherwise a `TERM` containing `256color` selects the indexed palette. Other terminals, including `TERM=dumb`, keep their own foreground and background with basic ANSI accents. SSH alone does not determine color support.
 
 If the colors look different over SSH or in a terminal multiplexer, check `TERM` and `COLORTERM` in the session running `av1converter`. After correcting the terminal settings, reopen the TUI. The daemon does not need to restart.
+
+### Icons, borders and motion
+
+These settings are in the same **Appearance** group. They preview, save and discard with the theme.
+
+- **Icons** — Unicode (default) works with most terminal fonts. ASCII is for fonts or consoles that show boxes or question marks; it also draws borders, bars, arrows and shortened names with plain characters, including those characters inside displayed filenames. Files are never renamed, and accented or Chinese text is unchanged. Nerd Font needs a [patched font](https://www.nerdfonts.com/) selected in your terminal; AV1Converter does not detect or install one. If its icons look wrong, press `←` to go back.
+- **Borders** — Rounded (default) or Plain. ASCII icons use `+`, `-` and `|` for both.
+- **Animate activity** — A small spinner marks work that has no percentage, such as analysis, verification and disc scanning. It stops while the daemon is unreachable. Turn it off for a still screen, for example over a slow SSH connection. Progress bars never move by themselves.
 
 ## Workflow
 
@@ -189,7 +198,7 @@ A kept source says why: in the queue and Finish screens, and in the log.
 | `o` | Track config, audio focused | Toggle Opus for the highlighted audio track |
 | `O` | Track config | Convert all selected audio tracks to Opus; press again to undo |
 | `A` | Track config | Apply these choices to every file still waiting, matching tracks by order |
-| `←` / `h`, `→` / `l` | Configuration | Adjust the value or preview the previous / next theme |
+| `←` / `h`, `→` / `l` | Configuration | Adjust the value or preview the previous / next theme, icon set or border |
 | `Enter` | Configuration | Edit a text field (`Enter` commits, `Esc` aborts) |
 | `b` | Configuration | Pick the output, browse-root or staging folder in the file explorer; the path opens for editing, and `Enter` commits it |
 | `s` | Configuration | Save configuration |

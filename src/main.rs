@@ -704,9 +704,11 @@ fn restore_terminal() -> io::Result<()> {
 }
 
 fn run_app(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, app: &mut App) -> io::Result<()> {
+    let started = std::time::Instant::now();
     loop {
         app.process_client_events();
         app.tick_message();
+        app.animate(started.elapsed());
 
         terminal.draw(|f| ui::render(f, app))?;
 
@@ -1519,7 +1521,16 @@ fn adjust_config_value(app: &mut App, index: usize, increase: bool) {
     };
 
     match field {
-        ConfigField::Theme => app.preview_theme(app.appearance.theme.cycle(increase)),
+        ConfigField::Theme => {
+            app.preview_appearance(|draft| draft.theme = draft.theme.cycle(increase));
+        }
+        ConfigField::Icons => {
+            app.preview_appearance(|draft| draft.icons = draft.icons.cycle(increase));
+        }
+        ConfigField::Borders => {
+            app.preview_appearance(|draft| draft.borders = draft.borders.toggle());
+        }
+        ConfigField::Motion => app.preview_appearance(|draft| draft.motion = !draft.motion),
         ConfigField::Language => {
             app.config.language = if increase {
                 app.config.language.next()
@@ -1954,7 +1965,7 @@ mod tests {
         handle_key(&mut app, KeyCode::Char('l'));
         assert!(!app.config_is_dirty());
         handle_key(&mut app, KeyCode::Right);
-        assert_eq!(app.appearance.theme, Theme::CatppuccinLatte);
+        assert_eq!(app.appearance.theme, Theme::CatppuccinMocha);
         assert!(app.config_is_dirty());
         assert!(!Appearance::path().exists());
         handle_key(&mut app, KeyCode::Char('d'));
@@ -1967,14 +1978,14 @@ mod tests {
             Some((ConfirmAction::DiscardConfigChanges, false))
         ));
         handle_key(&mut app, KeyCode::Char('n'));
-        assert_eq!(app.appearance.theme, Theme::CatppuccinLatte);
+        assert_eq!(app.appearance.theme, Theme::CatppuccinMocha);
         handle_key(&mut app, KeyCode::Char('s'));
         assert!(!app.config_is_dirty());
-        assert_eq!(Appearance::load().unwrap().theme, Theme::CatppuccinLatte);
-        assert_eq!(other.appearance.theme, Theme::CatppuccinMocha);
+        assert_eq!(Appearance::load().unwrap().theme, Theme::CatppuccinMocha);
+        assert_eq!(other.appearance.theme, Theme::TokyoNight);
         assert_eq!(other.palette, initial);
         let (reopened, _, _) = app::tests::attached_app();
-        assert_eq!(reopened.appearance.theme, Theme::CatppuccinLatte);
+        assert_eq!(reopened.appearance.theme, Theme::CatppuccinMocha);
         assert_eq!(reopened.palette, app.palette);
         handle_key(&mut app, KeyCode::Left);
         app.encoding_active = true;
@@ -1987,7 +1998,7 @@ mod tests {
         handle_key(&mut app, KeyCode::Esc);
         handle_key(&mut app, KeyCode::Char('y'));
         assert_eq!(app.current_screen, Screen::Home);
-        assert_eq!(app.appearance.theme, Theme::CatppuccinLatte);
+        assert_eq!(app.appearance.theme, Theme::CatppuccinMocha);
         assert_eq!(app.palette, reopened.palette);
         assert!(!app.config_is_dirty());
         assert_eq!(app.config, config);

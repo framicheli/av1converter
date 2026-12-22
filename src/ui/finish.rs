@@ -1,5 +1,6 @@
 use super::common::{get_quality_description, translate_reason, wrapped_rows};
 use super::dashboard::{self, filename, stage};
+use super::icons::Icon;
 use crate::app::App;
 use crate::i18n::{Language, Msg, t};
 use crate::queue::{EncodingJob, JobStatus};
@@ -96,13 +97,17 @@ fn summary(app: &App) -> Vec<Line<'static>> {
     let clean =
         |job: &EncodingJob| matches!(job.status, JobStatus::Done | JobStatus::DoneWithVmaf { .. });
     let (icon, heading, color) = if !q.jobs.is_empty() && q.jobs.iter().all(clean) {
-        ("✓", t(lang, Msg::ConversionComplete), p.success)
+        (
+            p.icon(Icon::Success),
+            t(lang, Msg::ConversionComplete),
+            p.success,
+        )
     } else if let [job] = q.jobs.as_slice() {
         stage(&job.status, lang, p)
     } else if q.error_count > 0 {
-        ("✗", t(lang, Msg::Errors), p.danger)
+        (p.icon(Icon::Error), t(lang, Msg::Errors), p.danger)
     } else {
-        ("⚠", t(lang, Msg::Summary), p.warning)
+        (p.icon(Icon::Warning), t(lang, Msg::Summary), p.warning)
     };
     let mut lines = vec![Line::styled(
         format!("{icon} {heading}"),
@@ -115,16 +120,31 @@ fn summary(app: &App) -> Vec<Line<'static>> {
     // Non-breaking spaces keep each count with its label when the row wraps.
     let mut counts = Line::default();
     for (icon, label, count, color) in [
-        ("✓", Msg::Converted, q.converted_count, p.success),
-        ("⚠", Msg::QualityWarning, warnings, p.warning),
         (
-            "⊘",
+            p.icon(Icon::Success),
+            Msg::Converted,
+            q.converted_count,
+            p.success,
+        ),
+        (
+            p.icon(Icon::Warning),
+            Msg::QualityWarning,
+            warnings,
+            p.warning,
+        ),
+        (
+            p.icon(Icon::Skipped),
             Msg::Skipped,
             q.skipped_count.saturating_sub(q.cancelled_count),
             p.warning,
         ),
-        ("⊘", Msg::Cancelled, q.cancelled_count, p.warning),
-        ("✗", Msg::Errors, q.error_count, p.danger),
+        (
+            p.icon(Icon::Skipped),
+            Msg::Cancelled,
+            q.cancelled_count,
+            p.warning,
+        ),
+        (p.icon(Icon::Error), Msg::Errors, q.error_count, p.danger),
     ] {
         if count > 0 || label == Msg::Converted {
             if !counts.spans.is_empty() {
@@ -212,7 +232,10 @@ fn result_lines(app: &App, job: &EncodingJob, width: usize) -> Vec<Line<'static>
         }
         _ => {}
     }
-    if let Some((text, deleted)) = source_outcome(job, lang) {
+    if let Some((mut text, deleted)) = source_outcome(job, lang) {
+        if deleted {
+            text = format!("{} {text}", p.icon(Icon::Warning));
+        }
         lines.push(Line::styled(
             text,
             Style::new().fg(if deleted { p.warning } else { p.info }),
@@ -261,7 +284,7 @@ fn result_lines(app: &App, job: &EncodingJob, width: usize) -> Vec<Line<'static>
 /// whose verification failed always says that its source is still there.
 fn source_outcome(job: &EncodingJob, lang: Language) -> Option<(String, bool)> {
     if job.source_deleted {
-        Some((format!("⚠ {}", t(lang, Msg::SourceFileDeleted)), true))
+        Some((t(lang, Msg::SourceFileDeleted).to_owned(), true))
     } else if job.source_kept_vmaf.is_some() || job.source_kept_reason.is_some() {
         Some((source_kept_text(job, lang), false))
     } else if matches!(

@@ -93,6 +93,7 @@ impl Palette {
     /// Apply after clearing a popup so its empty cells also use the panel surface.
     pub fn block(self, focused: bool) -> Block<'static> {
         Block::bordered()
+            .border_type(self.borders.border_type())
             .style(Style::new().fg(self.text).bg(self.panel))
             .border_style(if focused {
                 self.heading()

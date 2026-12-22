@@ -8,6 +8,7 @@ mod explorer;
 mod file_confirm;
 mod finish;
 pub mod home;
+pub mod icons;
 mod queue;
 pub mod theme;
 mod track_config;
@@ -64,6 +65,9 @@ pub fn render(f: &mut ratatui::Frame, app: &mut crate::app::App) {
     }
     if app.confirm_dialog.is_some() {
         render_confirm_dialog(f, app);
+    }
+    if app.palette.icons == icons::Icons::Ascii {
+        icons::use_ascii_decoration(f.buffer_mut());
     }
 }
 

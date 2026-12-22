@@ -1,3 +1,4 @@
+use super::icons::Icon;
 use super::{common::create_menu_item, dashboard};
 use crate::app::App;
 use crate::i18n::{Msg, t};
@@ -197,7 +198,11 @@ fn render_system(f: &mut Frame, app: &App, area: Rect) {
     let lang = app.config.language;
     let encoder = format!(
         "{}{}: {}",
-        if app.encoder_deps { "" } else { "⚠ " },
+        if app.encoder_deps {
+            String::new()
+        } else {
+            format!("{} ", p.icon(Icon::Warning))
+        },
         t(lang, Msg::EncoderLabel),
         app.config.encoder
     );
@@ -205,17 +210,25 @@ fn render_system(f: &mut Frame, app: &App, area: Rect) {
         (t(lang, Msg::VmafDisabled).to_owned(), p.muted)
     } else if app.deps && app.vmaf_deps {
         let threshold = app.config.quality.vmaf_threshold;
-        let full = format!("✓ {}{threshold})", t(lang, Msg::VmafEnabledOpen));
+        let ok = p.icon(Icon::Success);
+        let full = format!("{ok} {}{threshold})", t(lang, Msg::VmafEnabledOpen));
         let label = if Span::raw(&full).width() + Span::raw(&encoder).width() + 5
             <= usize::from(area.width)
         {
             full
         } else {
-            format!("✓ VMAF · {}: {threshold}", t(lang, Msg::ThresholdLabel))
+            format!("{ok} VMAF · {}: {threshold}", t(lang, Msg::ThresholdLabel))
         };
         (label, p.success)
     } else {
-        (format!("⚠ {}", t(lang, Msg::DepsNotAvailable)), p.warning)
+        (
+            format!(
+                "{} {}",
+                p.icon(Icon::Warning),
+                t(lang, Msg::DepsNotAvailable)
+            ),
+            p.warning,
+        )
     };
     let encoder = Span::styled(
         encoder,

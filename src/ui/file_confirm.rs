@@ -1,4 +1,5 @@
 use super::dashboard;
+use super::icons::Icon;
 use crate::app::App;
 use crate::i18n::{Msg, t};
 use crate::utils::format_file_size;
@@ -30,15 +31,16 @@ pub fn render_file_confirm(f: &mut Frame, app: &mut App) {
         &mut app.file_confirm_list_state,
         batch.len(),
         |i, width| {
-            let prefix = if i == app.file_confirm_scroll {
-                "> ▷ "
+            let cursor = if i == app.file_confirm_scroll {
+                ">"
             } else {
-                "  ▷ "
+                " "
             };
+            let prefix = format!("{cursor} {} ", palette.icon(Icon::Video));
             let size = batch[i]
                 .source_size
                 .map_or_default(|size| format!(" {}", format_file_size(size)));
-            let row = dashboard::file_row(prefix, &batch[i].filename(), &size, width);
+            let row = dashboard::file_row(&prefix, &batch[i].filename(), &size, width);
             ListItem::new(row).style(Style::new().fg(palette.success))
         },
     );

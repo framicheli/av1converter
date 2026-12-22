@@ -1,6 +1,6 @@
 # 4.0theme — Ratatui redesign plan
 
-Branch: `4.0theme` · Base: local `4.0` at `7493281` · Status: phases 0–5 complete · Next: phase 6 (appearance refinements)
+Branch: `4.0theme` · Base: local `4.0` at `7493281` · Status: phases 0–6 complete · Next: phase 7 (release checklist)
 
 ## Goal and sequencing
 
@@ -43,7 +43,7 @@ Use one checklist so that layout work cannot outrun theme coverage. Make exactly
 
 - [x] Add `src/ui/theme.rs` and register it in `src/ui/mod.rs`. Define stable theme IDs, display names, cycling order and a pure ID-to-palette lookup. Keep serialization names independent of translated labels. Avoid process-global mutable state.
 - [x] Define roles rather than per-screen colors: canvas, panel, border, focused border, primary text, muted text, accent, selected text/background, progress fill/track, information, success, warning, danger and disabled. Preserve the existing progress thresholds in `src/ui/common.rs`; give distinct thresholds explicit roles if needed.
-- [x] Define Catppuccin Mocha (default), Catppuccin Latte, Tokyo Night, Dracula, Nord, Gruvbox, Monochrome and Terminal Default. Record palette variant, upstream source and any attribution requirements. Terminal Default inherits terminal foreground/background and uses basic ANSI accents. Monochrome relies on labels, borders and modifiers, not color.
+- [x] Define Catppuccin Mocha (default until phase 6), Catppuccin Latte, Tokyo Night (default since phase 6), Dracula, Nord, Gruvbox, Monochrome and Terminal Default. Record palette variant, upstream source and any attribution requirements. Terminal Default inherits terminal foreground/background and uses basic ANSI accents. Monochrome relies on labels, borders and modifiers, not color.
 - [x] Separate palette choice from terminal capability. Keep RGB for known truecolor sessions, provide indexed/basic fallbacks, and preserve explicit Terminal Default. Never infer color support solely from SSH. Test capability selection with injected inputs rather than changing global environment in parallel tests.
 - [x] Add shared helpers in `src/ui/common.rs` for frame background, panels, headings, focus, selected rows, messages, progress and key hints. Apply base colors before children; reapply popup surfaces after `Clear`. Do not erase bold, reversed or disabled styles when patching cells.
 - [x] Unit-test unique IDs, stable order, forward/backward wrapping and role mappings. Check contrast for normal and selected text on explicit RGB backgrounds (target at least 4.5:1). Verify a selected error remains identifiable without hue.
@@ -141,11 +141,21 @@ Use one checklist so that layout work cannot outrun theme coverage. Make exactly
 
 ## 6. Add optional appearance refinements
 
-- [ ] Icons: Unicode by default, ASCII for compatibility, Nerd Font only by explicit opt-in. Centralize glyphs, reserve display width and keep text labels. Never require fonts or try to install them.
-- [ ] Borders: rounded by default, plain as an alternative. Apply consistently to dialogs and preview. Verify no layout shifts or clipped corners.
-- [ ] Motion: add an on/off preference for indeterminate work only. Use existing redraw timing, a deterministic test clock and a static alternative. Never animate a fake percentage. Verify idle redraws and daemon traffic do not increase.
-- [ ] Implement and test each control separately within the phase, reusing phase 3 persistence, translations, save/discard tests and docs. Confirm defaults for old theme-only files. Keep the theme selector usable if these refinements are deferred.
-- [ ] Defer CPU/GPU charts, bitrate history, custom palette files and new navigation tabs. Treat any additional telemetry or daemon protocol change as a separate proposal.
+- [x] Icons: Unicode by default, ASCII for compatibility, Nerd Font only by explicit opt-in. Centralize glyphs, reserve display width and keep text labels. Never require fonts or try to install them.
+- [x] Borders: rounded by default, plain as an alternative. Apply consistently to dialogs and preview. Verify no layout shifts or clipped corners.
+- [x] Motion: add an on/off preference for indeterminate work only. Use existing redraw timing, a deterministic test clock and a static alternative. Never animate a fake percentage. Verify idle redraws and daemon traffic do not increase.
+- [x] Implement and test each control separately within the phase, reusing phase 3 persistence, translations, save/discard tests and docs. Confirm defaults for old theme-only files. Keep the theme selector usable if these refinements are deferred.
+- [x] Defer CPU/GPU charts, bitrate history, custom palette files and new navigation tabs. Treat any additional telemetry or daemon protocol change as a separate proposal.
+
+### Phase 6 review
+
+- Tokyo Night is the default and comes first in the cycle. A saved theme is kept; a missing file or `theme` entry now gives Tokyo Night.
+- `src/ui/icons.rs` holds every status and file symbol in all three sets. The resolved palette carries the icon set, border type and animation step, so screens need no extra state. ASCII mode finishes each frame by replacing borders, bars and punctuation cell for cell. This also affects those characters in displayed names, never the names themselves.
+- Motion defaults to on. `App::animate` derives a 250 ms step from elapsed time at the existing redraw. It adds no timer, polling or requests. Encoding, CRF search and ripping report percentages and never animate; a disconnected snapshot stays still.
+- Tests cover one-cell glyphs, distinct stages, layouts of all ten routes and a dialog in every icon and border set, ASCII-only output, a fixed clock, save, discard, relaunch and theme-only or invalid files.
+- Formatting, pedantic Clippy, locked all-target check on Rust 1.100.0 and all 747 tests passed (733 unit, 14 integration).
+- [ ] Check Nerd Font symbols, rounded corners and the spinner in real terminals during phase 7.
+- CPU/GPU charts, bitrate history, custom palettes and new tabs remain deferred.
 
 ## 7. Release checklist
 
