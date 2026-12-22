@@ -81,6 +81,20 @@ mod tests {
     }
 
     #[test]
+    fn home_returns_to_an_active_rip_before_the_first_job_arrives() {
+        let mut app = crate::app::tests::empty_app();
+        let esc = crossterm::event::KeyCode::Esc;
+        crate::handle_key(&mut app, esc);
+        assert_eq!(app.current_screen, Screen::Home);
+        assert!(!rendered(100, 30, |f| super::render_home(f, &app)).contains("Esc"));
+
+        app.session.disc_active = true;
+        assert!(rendered(100, 30, |f| super::render_home(f, &app)).contains("Esc"));
+        crate::handle_key(&mut app, esc);
+        assert_eq!(app.current_screen, Screen::Queue);
+    }
+
+    #[test]
     fn finish_and_file_confirm_show_an_unreachable_daemon() {
         let (mut app, _sent, events) = crate::app::tests::attached_app();
         events

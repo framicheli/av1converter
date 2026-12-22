@@ -960,7 +960,7 @@ fn handle_home_key(app: &mut App, key: KeyCode) {
         KeyCode::Down | KeyCode::Char('j') if app.home_index + 1 < ui::home::MENU_ITEMS => {
             app.home_index += 1;
         }
-        KeyCode::Esc if !app.queue.jobs.is_empty() => app.navigate_to_queue(),
+        KeyCode::Esc if app.can_return_to_queue() => app.navigate_to_queue(),
         KeyCode::Enter => match app.home_index {
             0 => app.navigate_to_explorer(false, false), // Open video file
             1 => app.navigate_to_explorer(true, false),  // Open folder

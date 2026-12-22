@@ -122,7 +122,7 @@ pub fn render_home(f: &mut Frame, app: &App) {
         Span::raw(format!("\u{a0}{}  ", t(lang, Msg::Select))),
     ]);
     let mut help_text = help_text;
-    if !app.queue.jobs.is_empty() {
+    if app.can_return_to_queue() {
         help_text.push_span(Span::styled("Esc", Style::default().fg(Color::Yellow)));
         help_text.push_span(Span::raw(format!("\u{a0}{}  ", t(lang, Msg::BackToQueue))));
     }

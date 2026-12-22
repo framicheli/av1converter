@@ -15,6 +15,7 @@
 
 ### Fixed
 
+- `Esc` on Home returns to an active disc rip even before the first title reaches the queue.
 - Queue `Enter` skips already confirmed jobs when another job needs track confirmation. Use `t` to edit the highlighted job.
 - Quitting from Dependencies or the settings folder browser now warns about unsaved settings, even during a conversion.
 - The Nix package and development shell now use Rust 1.100 from the pinned `nixpkgs` instead of its older default compiler.

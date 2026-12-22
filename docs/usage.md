@@ -152,7 +152,7 @@ A kept source says why: in the queue and Finish screens, and in the log.
 | `Esc` | Everywhere | Go back; on the queue, cancel the disc rip, or else the analysis, or else the encode (asks first) |
 | `PgUp` / `PgDn` | Queue, finish, disc titles | Scroll the detail pane |
 | `K` | Queue | Move the highlighted waiting job up |
-| `a` | Queue | Add files, folders or a disc (opens Home; `Esc` on Home returns to the queue) |
+| `a` | Queue | Add files, folders or a disc (opens Home; `Esc` returns to the queue while jobs are listed or work is active, even before the first disc title arrives) |
 | `t` | Queue | Edit tracks for the highlighted job if it is awaiting confirmation or ready to encode |
 | `x` / `Delete` | Queue | Remove the highlighted waiting, finished or cancelled job, also while another file is encoding (a ripped title asks first) |
 | `C` | Queue | Clear finished jobs while nothing runs |

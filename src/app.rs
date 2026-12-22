@@ -1042,6 +1042,10 @@ impl App {
         )
     }
 
+    pub fn can_return_to_queue(&self) -> bool {
+        !self.queue.jobs.is_empty() || self.work_active()
+    }
+
     pub fn navigate_to_queue(&mut self) {
         self.queue_cursor = 0;
         self.detail_scroll = 0;
