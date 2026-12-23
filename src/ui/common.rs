@@ -1,10 +1,10 @@
+use super::theme::Palette;
 use crate::app::MessageKind;
 use crate::i18n::{Language, Msg, t};
 use ratatui::{
-    layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::Line,
-    widgets::ListItem,
+    widgets::{Block, ListItem},
 };
 
 /// Rows `text` fills when word-wrapped to `width` cells. Words break at
@@ -59,61 +59,77 @@ pub fn translate_reason(lang: Language, reason: &str) -> String {
     }
 }
 
-/// Create a centered rectangle within a given area
-pub fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
-    let percent_x = percent_x.min(100);
-    let percent_y = percent_y.min(100);
-    let popup_layout = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Percentage((100 - percent_y) / 2),
-            Constraint::Percentage(percent_y),
-            Constraint::Percentage((100 - percent_y) / 2),
-        ])
-        .split(r);
-
-    Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Percentage((100 - percent_x) / 2),
-            Constraint::Percentage(percent_x),
-            Constraint::Percentage((100 - percent_x) / 2),
-        ])
-        .split(popup_layout[1])[1]
-}
-
-/// Get color for VMAF score/threshold
-pub fn get_vmaf_color(score: f64) -> Color {
-    if score >= 95.0 {
-        Color::Cyan
-    } else if score >= 90.0 {
-        Color::Green
-    } else if score >= 85.0 {
-        Color::Yellow
-    } else if score >= 80.0 {
-        Color::Rgb(255, 165, 0)
-    } else {
-        Color::Red
+impl Palette {
+    pub fn vmaf(self, score: f64) -> Color {
+        if score >= 95.0 {
+            self.info
+        } else if score >= 90.0 {
+            self.success
+        } else if score >= 85.0 {
+            self.warning
+        } else if score >= 80.0 {
+            self.caution
+        } else {
+            self.danger
+        }
     }
-}
 
-/// Draws `app.message` on one line across the frame's top margin row.
-pub fn render_margin_message(f: &mut ratatui::Frame, app: &crate::app::App) {
-    if let Some(msg) = app.message.as_deref() {
-        let area = f.area();
-        let row = Rect::new(area.x + 1, area.y, area.width.saturating_sub(2), 1);
-        let line = ratatui::widgets::Paragraph::new(truncate_end(msg, usize::from(row.width)))
-            .style(Style::default().fg(message_color(app.message_kind)));
-        f.render_widget(line, row);
+    pub fn message(self, kind: MessageKind) -> Color {
+        match kind {
+            MessageKind::Info => self.info,
+            MessageKind::Success => self.success,
+            MessageKind::Warning => self.warning,
+            MessageKind::Error => self.danger,
+        }
     }
-}
 
-pub fn message_color(kind: MessageKind) -> Color {
-    match kind {
-        MessageKind::Info => Color::Cyan,
-        MessageKind::Success => Color::Green,
-        MessageKind::Warning => Color::Yellow,
-        MessageKind::Error => Color::Red,
+    pub fn paint_canvas(self, frame: &mut ratatui::Frame) {
+        frame.render_widget(
+            Block::default().style(Style::new().fg(self.text).bg(self.canvas)),
+            frame.area(),
+        );
+    }
+
+    /// Apply after clearing a popup so its empty cells also use the panel surface.
+    pub fn block(self, focused: bool) -> Block<'static> {
+        Block::bordered()
+            .border_type(self.borders.border_type())
+            .style(Style::new().fg(self.text).bg(self.panel))
+            .border_style(if focused {
+                self.heading()
+            } else {
+                Style::new().fg(self.border)
+            })
+    }
+
+    pub fn heading(self) -> Style {
+        Style::new().fg(self.accent).add_modifier(Modifier::BOLD)
+    }
+
+    pub fn key_hint(self) -> Style {
+        Style::new().fg(self.warning).add_modifier(Modifier::BOLD)
+    }
+
+    pub fn disabled(self) -> Style {
+        Style::new().fg(self.muted).add_modifier(Modifier::DIM)
+    }
+
+    pub fn selected(self) -> Style {
+        self.selected_on(self.accent)
+    }
+
+    /// Inherit foreground and background as a pair on ANSI terminals.
+    pub fn selected_on(self, background: Color) -> Style {
+        let style = Style::new().add_modifier(Modifier::BOLD);
+        if self.canvas == Color::Reset {
+            style.add_modifier(Modifier::REVERSED)
+        } else {
+            style.fg(self.canvas).bg(background)
+        }
+    }
+
+    pub fn progress(self) -> Style {
+        Style::new().fg(self.success).bg(self.panel)
     }
 }
 
@@ -138,11 +154,14 @@ pub fn truncate_end(text: &str, max_width: usize) -> String {
 }
 
 /// Create a menu item with selection styling
-pub fn create_menu_item(text: &str, index: usize, selected: usize) -> ListItem<'static> {
+pub fn create_menu_item(
+    palette: Palette,
+    text: &str,
+    index: usize,
+    selected: usize,
+) -> ListItem<'static> {
     let style = if index == selected {
-        Style::default()
-            .fg(Color::Cyan)
-            .add_modifier(Modifier::BOLD)
+        palette.selected()
     } else {
         Style::default()
     };

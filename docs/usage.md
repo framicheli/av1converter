@@ -1,7 +1,10 @@
 # Usage
 
 - [Command line](#command-line)
+- [Terminal colors](#terminal-colors)
+- [Icons, borders and motion](#icons-borders-and-motion)
 - [Workflow](#workflow)
+- [Queue dashboard](#queue-dashboard)
 - [Modes](#modes)
 - [Dolby Vision handling](#dolby-vision-handling)
 - [HDR10+ sources](#hdr10-sources)
@@ -38,6 +41,24 @@ Legacy aliases: --daemon is --start; --daemon-foreground is --start-foreground
 
 `--scan-discs` is a diagnostic: it prints what MakeMKV reported, so a disc that lists oddly can be seen rather than guessed at.
 
+## Terminal colors
+
+Open **Configuration** from the main menu and select **Theme** in the **Appearance** group. Press `←` / `→` or `h` / `l` to cycle through Tokyo Night (default), Catppuccin Mocha, Catppuccin Latte, Dracula, Nord, Gruvbox, Monochrome and Terminal Default. The whole screen changes immediately. Terminals at least 30 rows high also show sample statuses and a progress bar; this is not a running job.
+
+Press `s` to save, or `Esc` and confirm discard to restore your previous appearance and discard other unsaved changes. Declining discard keeps the preview. Changing only the appearance writes [your local appearance file](configuration.md#local-appearance), not daemon settings.
+
+Monochrome uses text and emphasis without color accents. Terminal Default uses the terminal’s own foreground and background with ANSI accents. For the other six themes, each TUI uses RGB when `COLORTERM` is `truecolor` or `24bit`, or `TERM` ends in `-direct`. Otherwise a `TERM` containing `256color` selects the indexed palette. Other terminals, including `TERM=dumb`, keep their own foreground and background with basic ANSI accents. SSH alone does not determine color support.
+
+If the colors look different over SSH or in a terminal multiplexer, check `TERM` and `COLORTERM` in the session running `av1converter`. After correcting the terminal settings, reopen the TUI. The daemon does not need to restart.
+
+### Icons, borders and motion
+
+These settings are in the same **Appearance** group. They preview, save and discard with the theme.
+
+- **Icons** — Unicode (default) works with most terminal fonts. ASCII is for fonts or consoles that show boxes or question marks; it also draws borders, bars, arrows and shortened names with plain characters, including those characters inside displayed filenames. Files are never renamed, and accented or Chinese text is unchanged. Nerd Font needs a [patched font](https://www.nerdfonts.com/) selected in your terminal; AV1Converter does not detect or install one. If its icons look wrong, press `←` to go back.
+- **Borders** — Rounded (default) or Plain. ASCII icons use `+`, `-` and `|` for both.
+- **Animate activity** — A small spinner marks work that has no percentage, such as analysis, verification and disc scanning. It stops while the daemon is unreachable. Turn it off for a still screen, for example over a slow SSH connection. Progress bars never move by themselves.
+
 ## Workflow
 
 1. **Home menu** — Open a single file, a folder, or a folder recursively; rip a DVD or Blu-ray; or go to Configuration. Encodes and analysis use the saved configuration; edits on the Configuration screen take effect once saved.
@@ -46,9 +67,21 @@ Legacy aliases: --daemon is --start; --daemon-foreground is --start-foreground
 4. **Analysis** — Each file is probed for its streams, resolution and HDR format.
 5. **Track configuration** — Select audio and subtitle tracks to include (see [Subtitle files](#subtitle-files)), and switch the per-file mode (encode or demux/remux) with `r`. Encoding starts as soon as the first file is confirmed. Configure the others while it runs, or apply your choices to all waiting files with `A`. `Esc` returns to the queue and leaves unconfirmed jobs waiting.
 6. **Encoding and VMAF verification** — Watch progress in the queue or press `a` to add more files, folders or a disc. If a rip, analysis and encode run together, use `Esc` to cancel the rip, `A` for analysis or `E` for encoding. Each asks for confirmation. Cancelling analysis leaves files already analysed in the queue. The daemon can [delete the source](#source-deletion) only if both the mean and minimum sampled-frame VMAF scores pass.
-7. **Finish** — Review conversions, skipped files and space saved. Press `Esc` to return to the queue. Press `Enter` and confirm to return home and clear finished jobs from the shared queue. If any of those jobs still have staged rips, the TUI asks separately before deleting those files.
+7. **Finish** — Review conversions, skipped files and space saved. Select a file to see its errors, scores and whether its source was deleted or kept. Press `Esc` to return to the queue. Press `Enter` and confirm to return home and clear finished jobs from the shared queue. If any of those jobs still have staged rips, the TUI asks separately before deleting those files.
 
 When analysis or encoding finishes, the TUI can switch automatically between Queue, Track configuration and Finish. Other screens stay open.
+
+### Queue dashboard
+
+Home shows connection status, a queue summary and the encoder and VMAF settings. Press `Esc` to return to the queue when jobs are listed or work is active. The queue shows encoding, disc extraction and analysis separately when they overlap. A disconnected client keeps its last snapshot, not live progress.
+
+- **Session** shows the completed count and total for the encode session. During encoding, its percentage and estimated time remaining refer to the session, not the highlighted file. `--:--` means a time estimate is not available.
+- **Files** lists each job’s stage. Long filenames are shortened in the middle to keep extensions and episode numbers visible. Move with `↑` / `↓` or `k` / `j` without changing the running job.
+- **Selected file** shows the highlighted file’s progress, available media information or result. Use `PgUp` / `PgDn` for long errors. The pane sits beside the list at 108 columns or more and below it on narrower terminals.
+
+The footer shows the available actions. Other screens use the same layout: connection status and messages at the top, keys that apply to the current row at the bottom. While the daemon is unreachable, only navigation, `Esc` and `q` are offered. Disc titles and Finish also place details beside the list at 108 columns or more. Track configuration places audio and subtitles side by side at 120 columns or more.
+
+On the queue, `Enter` confirms pending tracks or opens the summary once all jobs have finished and work has stopped.
 
 ### Subtitle files
 
@@ -146,13 +179,13 @@ A kept source says why: in the queue and Finish screens, and in the log.
 | Key | Where | Action |
 |-----|-------|--------|
 | `↑` / `k`, `↓` / `j` | Everywhere | Navigate |
-| `Enter` | Everywhere | Select / Confirm; on the queue, configure the next job waiting for tracks, or open the summary once nothing is running |
+| `Enter` | Everywhere | Select / Confirm; on the queue, configure the highlighted waiting job or the first job waiting for tracks. `Enter Continue` opens the summary only when the queue is nonempty, all jobs have finished and no work is active |
 | `a` | Disc titles | Select every title, or clear them |
 | `Space` | Selection, disc titles, track config | Select the highlighted or open folder, toggle a disc title, toggle the highlighted track |
 | `Esc` | Everywhere | Go back; on the queue, cancel the disc rip, or else the analysis, or else the encode (asks first) |
 | `PgUp` / `PgDn` | Queue, finish, disc titles | Scroll the detail pane |
 | `K` | Queue | Move the highlighted waiting job up |
-| `a` | Queue | Add files, folders or a disc (opens Home; `Esc` on Home returns to the queue) |
+| `a` | Queue | Add files, folders or a disc (opens Home; `Esc` returns to the queue while jobs are listed or work is active, even before the first disc title arrives) |
 | `t` | Queue | Edit tracks for the highlighted job if it is awaiting confirmation or ready to encode |
 | `x` / `Delete` | Queue | Remove the highlighted waiting, finished or cancelled job, also while another file is encoding (a ripped title asks first) |
 | `C` | Queue | Clear finished jobs while nothing runs |
@@ -165,14 +198,14 @@ A kept source says why: in the queue and Finish screens, and in the log.
 | `o` | Track config, audio focused | Toggle Opus for the highlighted audio track |
 | `O` | Track config | Convert all selected audio tracks to Opus; press again to undo |
 | `A` | Track config | Apply these choices to every file still waiting, matching tracks by order |
-| `←` / `h`, `→` / `l` | Configuration | Decrease / increase the value |
+| `←` / `h`, `→` / `l` | Configuration | Adjust the value or preview the previous / next theme, icon set or border |
 | `Enter` | Configuration | Edit a text field (`Enter` commits, `Esc` aborts) |
 | `b` | Configuration | Pick the output, browse-root or staging folder in the file explorer; the path opens for editing, and `Enter` commits it |
 | `s` | Configuration | Save configuration |
 | `1` / `2` | Dolby Vision dialog | Pick an option; `↑`/`↓` or `Tab` then `Enter` also work. `Esc` keeps the current choice, or applies the recommended one when there is none yet |
 | `y` / `n` | Confirmation dialogs | Answer yes / no |
 | `←` / `h`, `→` / `l`, `Enter` | Confirmation dialogs | Highlight Yes or No, then answer with the highlighted one (No unless changed) |
-| `q`, `Ctrl+C` | Everywhere | Close this client. Active work continues without a prompt unless you have unsaved settings. Idle clients ask for confirmation. `q` is ignored while editing text. |
+| `q`, `Ctrl+C` | Everywhere | Close this client. Active work continues without a prompt unless you have unsaved settings, including while viewing Dependencies or browsing for a settings folder. Idle clients ask for confirmation. `q` is ignored while editing text. |
 
 ## Encoding presets
 

@@ -53,7 +53,7 @@ cargo install av1converter     # or brew, nix, AUR, .deb/.rpm: see Installation
 av1converter                   # open the terminal UI
 ```
 
-Opening the terminal UI (TUI) starts or joins the daemon. All terminals share its queue. Analysis, disc rips and conversions continue after you close the last terminal. On Linux and macOS, you can also [start the daemon at login](docs/daemon.md#starting-at-login). To manage it without opening the TUI:
+Opening the terminal UI (TUI) starts or joins the daemon. All terminals share its queue. Analysis, disc rips and conversions continue after you close the last terminal. The TUI warns before quitting with unsaved settings. On Linux and macOS, you can also [start the daemon at login](docs/daemon.md#starting-at-login). To manage it without opening the TUI:
 
 ```bash
 av1converter --start           # start in the background on Linux, macOS or Windows
@@ -75,6 +75,7 @@ Not every FFmpeg build includes every feature. What you need depends on what you
 
 | FFmpeg capability                      | Needed for                                                                                                      | Required?                                   |
 | -------------------------------------- | --------------------------------------------------------------------------------------------------------------- | ------------------------------------------- |
+| Decoders for your sources              | Reading the video you convert: HEVC (H.265), H.264 and VC-1 cover most discs and downloads                      | Yes, for each format you convert            |
 | `libsvtav1`                            | Software AV1 encoding; Dolby Vision passthrough (AV1 profile 10)                                                | Yes, unless you only use hardware encoders  |
 | `libvmaf`                              | VMAF quality verification (and source auto-deletion, which depends on it)                                       | Optional                                    |
 | `libopus`                              | Converting audio tracks to Opus                                                                                 | Optional — only if you transcode audio      |
@@ -85,6 +86,7 @@ Check what your build supports:
 
 ```bash
 ffmpeg -version                                  # 8.0+ required for DV passthrough
+ffmpeg -codecs | grep -E " (hevc|h264|vc1) "     # Each line must start with D (can decode)
 ffmpeg -h encoder=libsvtav1 | grep dolbyvision   # DV passthrough
 ffmpeg -filters | grep libvmaf                   # VMAF verification
 ffmpeg -encoders | grep libopus                  # Opus audio transcoding
@@ -97,7 +99,12 @@ vulkaninfo --summary                             # Vulkan driver (DV profile 5 o
 
 - **Arch Linux** — `pacman -S ffmpeg` includes all of the above. For DV profile 5 tone-mapping also install your GPU's Vulkan driver (`vulkan-radeon`, `vulkan-intel`, or `nvidia-utils`).
 - **Debian/Ubuntu** — the distro `ffmpeg` includes `libsvtav1`, but is often older than 8.0 (no DV passthrough — selecting "keep Dolby Vision" will fail); `libvmaf` and `libplacebo` also vary by release. Verify with the commands above.
-- **Fedora** — use the FFmpeg from RPM Fusion; the freeworld build includes `libsvtav1` and `libvmaf`.
+- **Fedora** — the preinstalled `ffmpeg-free` cannot decode HEVC or VC-1. Replace it with the full build from RPM Fusion's *free* repository (the *nonfree* one does not contain it), then restart the daemon if it is running (`av1converter --restart`):
+
+  ```bash
+  sudo dnf install https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm
+  sudo dnf install ffmpeg --allowerasing
+  ```
 - **macOS** — `brew install ffmpeg` includes `libsvtav1` and `libvmaf` but **not** `libplacebo`/Vulkan: everything works except DV profile 5 → HDR10 tone-mapping (keeping DV still works for profile 5).
 - **Windows** — the full builds from [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) or [BtbN](https://github.com/BtbN/FFmpeg-Builds/releases) (GPL variant) include everything.
 
@@ -119,7 +126,13 @@ See [docs/installation.md](docs/installation.md) for details and for uninstallin
 
 ## Usage
 
+Open **Configuration → Appearance → Theme** to try [eight terminal themes](docs/usage.md#terminal-colors). Use `←` / `→` to preview and `s` to save. The default is Tokyo Night. The same section sets [icons, borders and motion](docs/usage.md#icons-borders-and-motion). Your choice is saved locally, not shared through the daemon.
+
 Run `av1converter` to open the TUI: pick a file, a folder or a disc, confirm the tracks for each file, and watch the queue encode and verify. Run `av1converter --help` for the daemon and maintenance options.
+
+Home shows the daemon connection and a live work summary. The [queue dashboard](docs/usage.md#queue-dashboard) keeps active work in view while you inspect a different file with `↑` / `↓`. Every other screen follows the same layout, with the keys you can use listed at the bottom.
+
+From Home, `Esc` returns to the queue while jobs are listed or work is active. In the queue, `Enter` opens a job waiting for track confirmation and `t` edits the highlighted job. When all jobs have finished, `Enter Continue` opens the summary.
 
 - [Usage guide](docs/usage.md) — workflow, encode and remux modes, Dolby Vision, audio, key bindings, presets
 - [Daemon](docs/daemon.md) — background service, login autostart, attaching the TUI, security

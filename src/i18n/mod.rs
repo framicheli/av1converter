@@ -102,6 +102,13 @@ pub enum Msg {
     // ── Home ─────────────────────────────────────────────────────────────────
     MenuTitle,
     AppTitle,
+    Connected,
+    Disconnected,
+    QueueEmpty,
+    SelectedFile,
+    Session,
+    DiscActivity,
+    VerificationFailed,
     HomeOpenFile,
     HomeOpenFolder,
     HomeOpenFolderRecursive,
@@ -138,7 +145,6 @@ pub enum Msg {
 
     // ── Explorer ─────────────────────────────────────────────────────────────
     CurrentDirectory,
-    Notice,
     SelectVideoFile,
     SelectFolder,
     SelectedCount,
@@ -187,7 +193,6 @@ pub enum Msg {
     AnalyzingFilesTitle,
     Encoding,
     ConversionQueue,
-    Status,
     Waiting,
     Complete,
     StatusAnalyzing,
@@ -324,6 +329,21 @@ pub enum Msg {
     CfgAudioLanguages,
     CfgSubtitleLanguages,
     CfgLanguage,
+    GroupAppearance,
+    CfgTheme,
+    ThemePreview,
+    ThemeHint,
+    CfgIcons,
+    CfgBorders,
+    CfgMotion,
+    BordersRounded,
+    BordersPlain,
+    IconsHint,
+    MotionHint,
+    AppearanceLoadFailed,
+    AppearanceSaveFailed,
+    AppearanceOnlySaved,
+    SettingsSavePending,
     CfgDaemonAutostart,
     CfgDaemonAutostartHint,
     CfgDaemonBindAddress,
@@ -422,6 +442,7 @@ pub enum Msg {
     ErrCommandFailed,
     ErrAnalysisPanicked,
     ErrNoVideoStream,
+    ErrMissingDecoder,
     ErrSourceChangedSinceAnalysis,
     ErrSourceChangedWhilePreparing,
     ErrSourceHoldFailed,
@@ -446,6 +467,9 @@ pub enum Msg {
     HostSettingsReadOnly,
     DepsTitle,
     DepFfmpeg,
+    DepHevc,
+    DepH264,
+    DepVc1,
     DepSvtAv1,
     DepVmaf,
     DepOpus,
@@ -737,6 +761,61 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
             Es => "Menú",
             De => "Menü",
             Zh => "菜单",
+        },
+        Msg::Connected => match lang {
+            En => "Connected",
+            It => "Connesso",
+            Es => "Conectado",
+            Fr => "Connecté",
+            De => "Verbunden",
+            Zh => "已连接",
+        },
+        Msg::Disconnected => match lang {
+            En => "Disconnected",
+            It => "Disconnesso",
+            Es => "Desconectado",
+            Fr => "Déconnecté",
+            De => "Getrennt",
+            Zh => "连接中断",
+        },
+        Msg::QueueEmpty => match lang {
+            En => "Queue is empty",
+            It => "Coda vuota",
+            Es => "Cola vacía",
+            Fr => "File d’attente vide",
+            De => "Warteschlange leer",
+            Zh => "队列为空",
+        },
+        Msg::SelectedFile => match lang {
+            En => "Selected file",
+            It => "File selezionato",
+            Es => "Archivo seleccionado",
+            Fr => "Fichier sélectionné",
+            De => "Ausgewählte Datei",
+            Zh => "选中的文件",
+        },
+        Msg::Session => match lang {
+            En | Fr => "Session",
+            It => "Sessione",
+            Es => "Sesión",
+            De => "Sitzung",
+            Zh => "本次任务",
+        },
+        Msg::DiscActivity => match lang {
+            En => "Disc operation in progress",
+            It => "Operazione sul disco in corso",
+            Es => "Operación de disco en curso",
+            Fr => "Opération sur le disque en cours",
+            De => "Disc-Vorgang läuft",
+            Zh => "正在处理光盘",
+        },
+        Msg::VerificationFailed => match lang {
+            En => "Verification failed",
+            It => "Verifica non riuscita",
+            Es => "Falló la verificación",
+            Fr => "Échec de la vérification",
+            De => "Prüfung fehlgeschlagen",
+            Zh => "验证失败",
         },
         Msg::AppTitle => match lang {
             En => "AV1 Video Converter",
@@ -1083,14 +1162,6 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
             De => "Aktueller Ordner",
             Zh => "当前目录",
         },
-        Msg::Notice => match lang {
-            En => "Notice",
-            It => "Avviso",
-            Es => "Aviso",
-            Fr => "Avis",
-            De => "Hinweis",
-            Zh => "提示",
-        },
         Msg::SelectVideoFile => match lang {
             En => "Select Video File",
             It => "Seleziona file video",
@@ -1426,13 +1497,6 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
             De => "Konvertierungswarteschlange",
             Zh => "转换队列",
         },
-        Msg::Status => match lang {
-            En | De => "Status",
-            It => "Stato",
-            Es => "Estado",
-            Fr => "État",
-            Zh => "状态",
-        },
         Msg::Waiting => match lang {
             En => "Waiting...",
             It => "In attesa...",
@@ -1458,12 +1522,12 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
             Zh => "分析中...",
         },
         Msg::StatusConfiguring => match lang {
-            En => "Configuring...",
-            It => "Configurazione...",
-            Es => "Configurando...",
-            Fr => "Configuration...",
-            De => "Wird konfiguriert...",
-            Zh => "配置中...",
+            En => "Awaiting tracks",
+            It => "In attesa delle tracce",
+            Es => "Esperando pistas",
+            Fr => "En attente des pistes",
+            De => "Spurauswahl ausstehend",
+            Zh => "等待选择轨道",
         },
         Msg::StatusReady => match lang {
             En => "Ready",
@@ -2502,6 +2566,148 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
             De => "Bevorzugte Untertitelsprachen",
             Zh => "首选字幕语言",
         },
+        Msg::GroupAppearance => match lang {
+            En => "Appearance",
+            It => "Aspetto",
+            Es => "Apariencia",
+            Fr => "Apparence",
+            De => "Darstellung",
+            Zh => "外观",
+        },
+        Msg::CfgTheme => match lang {
+            En => "Theme",
+            It | Es => "Tema",
+            Fr => "Thème",
+            De => "Farbschema",
+            Zh => "主题",
+        },
+        Msg::ThemePreview => match lang {
+            En => "Theme preview",
+            It => "Anteprima del tema",
+            Es => "Vista previa del tema",
+            Fr => "Aperçu du thème",
+            De => "Vorschau des Farbschemas",
+            Zh => "主题预览",
+        },
+        Msg::ThemeHint => match lang {
+            En => "←/→ previews the theme. Save applies it to your account, not the daemon.",
+            It => {
+                "←/→ mostra l’anteprima. Il tema viene salvato per il tuo account, non per il demone."
+            }
+            Es => "←/→ muestra la vista previa. El tema se guarda en tu cuenta, no en el servicio.",
+            Fr => {
+                "←/→ affiche un aperçu. Le thème est enregistré pour votre compte, pas pour le démon."
+            }
+            De => {
+                "←/→ zeigt die Vorschau. Das Farbschema wird für dein Konto gespeichert, nicht für den Daemon."
+            }
+            Zh => "按 ←/→ 预览主题。主题仅保存到你的账户，不影响守护进程。",
+        },
+        Msg::CfgIcons => match lang {
+            En => "Icons",
+            It => "Icone",
+            Es => "Iconos",
+            Fr => "Icônes",
+            De => "Symbole",
+            Zh => "图标",
+        },
+        Msg::CfgBorders => match lang {
+            En => "Borders",
+            It => "Bordi",
+            Es => "Bordes",
+            Fr => "Bordures",
+            De => "Rahmen",
+            Zh => "边框",
+        },
+        Msg::CfgMotion => match lang {
+            En => "Animate activity",
+            It => "Anima le attività",
+            Es => "Animar la actividad",
+            Fr => "Animer l’activité",
+            De => "Aktivität animieren",
+            Zh => "活动动画",
+        },
+        Msg::BordersRounded => match lang {
+            En => "Rounded",
+            It => "Arrotondati",
+            Es => "Redondeados",
+            Fr => "Arrondies",
+            De => "Abgerundet",
+            Zh => "圆角",
+        },
+        Msg::BordersPlain => match lang {
+            En => "Plain",
+            It => "Semplici",
+            Es | Fr => "Simples",
+            De => "Schlicht",
+            Zh => "直角",
+        },
+        Msg::IconsHint => match lang {
+            En => {
+                "Nerd Font needs a patched font in this terminal. ASCII also simplifies borders and punctuation."
+            }
+            It => {
+                "Nerd Font richiede un font modificato in questo terminale. ASCII semplifica anche bordi e punteggiatura."
+            }
+            Es => {
+                "Nerd Font necesita una fuente modificada en esta terminal. ASCII también simplifica los bordes y la puntuación."
+            }
+            Fr => {
+                "Nerd Font nécessite une police modifiée dans ce terminal. ASCII simplifie aussi les bordures et la ponctuation."
+            }
+            De => {
+                "Nerd Font benötigt eine angepasste Schriftart in diesem Terminal. ASCII vereinfacht auch Rahmen und Satzzeichen."
+            }
+            Zh => "Nerd Font 需要终端安装补丁字体。ASCII 还会简化边框和标点。",
+        },
+        Msg::MotionHint => match lang {
+            En => "Animates work that has no percentage, such as analysis and verification.",
+            It => "Anima il lavoro senza percentuale, come analisi e verifica.",
+            Es => "Anima el trabajo sin porcentaje, como el análisis y la verificación.",
+            Fr => "Anime les tâches sans pourcentage, comme l’analyse et la vérification.",
+            De => "Animiert Vorgänge ohne Prozentangabe, etwa Analyse und Prüfung.",
+            Zh => "为没有百分比的工作（如分析和验证）显示动画。",
+        },
+        Msg::AppearanceLoadFailed => match lang {
+            En => "Cannot load appearance.toml. Using the default appearance.",
+            It => "Impossibile caricare appearance.toml. Uso l’aspetto predefinito.",
+            Es => "No se pudo cargar appearance.toml. Se usa la apariencia predeterminada.",
+            Fr => "Impossible de charger appearance.toml. L’apparence par défaut est utilisée.",
+            De => {
+                "appearance.toml kann nicht geladen werden. Die Standarddarstellung wird verwendet."
+            }
+            Zh => "无法加载 appearance.toml，已使用默认外观。",
+        },
+        Msg::AppearanceSaveFailed => match lang {
+            En => "Could not save appearance.toml. No settings sent to the daemon: {error}",
+            It => {
+                "Impossibile salvare appearance.toml. Nessuna impostazione inviata al demone: {error}"
+            }
+            Es => "No se pudo guardar appearance.toml. No se enviaron ajustes al servicio: {error}",
+            Fr => {
+                "Échec de l’enregistrement de appearance.toml. Aucun réglage envoyé au démon : {error}"
+            }
+            De => {
+                "appearance.toml konnte nicht gespeichert werden. Keine Einstellungen an den Daemon gesendet: {error}"
+            }
+            Zh => "无法保存 appearance.toml，未向守护进程发送设置：{error}",
+        },
+        Msg::AppearanceOnlySaved => match lang {
+            En => "Appearance saved locally. Daemon settings not confirmed: {error}",
+            It => "Aspetto salvato in locale. Impostazioni del demone non confermate: {error}",
+            Es => "Apariencia guardada localmente. Ajustes del servicio sin confirmar: {error}",
+            Fr => "Apparence enregistrée localement. Réglages du démon non confirmés : {error}",
+            De => "Darstellung lokal gespeichert. Daemon-Einstellungen nicht bestätigt: {error}",
+            Zh => "外观已保存到本地，守护进程设置尚未确认：{error}",
+        },
+        Msg::SettingsSavePending => match lang {
+            En => "Waiting for the previous save. Try again after the daemon replies.",
+            It => "Salvataggio in corso. Riprova dopo la risposta del demone.",
+            Es => "Guardado en curso. Vuelve a intentarlo cuando responda el servicio.",
+            Fr => "Enregistrement en cours. Réessayez après la réponse du démon.",
+            De => "Speichervorgang läuft. Versuche es nach der Antwort des Daemons erneut.",
+            Zh => "正在等待上次保存的结果。请在守护进程响应后重试。",
+        },
         Msg::CfgLanguage => match lang {
             En => "Language",
             It => "Lingua",
@@ -3328,6 +3534,24 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
             De => "Die Datei enthält keinen Videostream",
             Zh => "该文件没有视频流",
         },
+        Msg::ErrMissingDecoder => match lang {
+            En => {
+                "This FFmpeg cannot decode {codec}. Install a full FFmpeg build, then add the file again"
+            }
+            It => {
+                "Questo FFmpeg non può decodificare {codec}. Installa una versione completa di FFmpeg, poi aggiungi di nuovo il file"
+            }
+            Es => {
+                "Este FFmpeg no puede decodificar {codec}. Instala una versión completa de FFmpeg y vuelve a añadir el archivo"
+            }
+            Fr => {
+                "Ce FFmpeg ne peut pas décoder {codec}. Installez une version complète de FFmpeg, puis ajoutez de nouveau le fichier"
+            }
+            De => {
+                "Dieses FFmpeg kann {codec} nicht dekodieren. Installiere ein vollständiges FFmpeg und füge die Datei erneut hinzu"
+            }
+            Zh => "此 FFmpeg 无法解码 {codec}。请安装完整版 FFmpeg，然后重新添加该文件",
+        },
         Msg::ErrSourceChangedSinceAnalysis => match lang {
             En => "The source changed since it was analysed; remove it and add it again",
             It => "La sorgente è cambiata dopo l'analisi; rimuovila e aggiungila di nuovo",
@@ -3596,6 +3820,30 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
             De => "FFmpeg und FFprobe (8.0+)",
             Zh => "FFmpeg 和 FFprobe（8.0+）",
         },
+        Msg::DepHevc => match lang {
+            En => "HEVC (H.265) decoder",
+            It => "Decodificatore HEVC (H.265)",
+            Es => "Decodificador HEVC (H.265)",
+            Fr => "Décodeur HEVC (H.265)",
+            De => "HEVC (H.265)-Decoder",
+            Zh => "HEVC (H.265) 解码器",
+        },
+        Msg::DepH264 => match lang {
+            En => "H.264 decoder",
+            It => "Decodificatore H.264",
+            Es => "Decodificador H.264",
+            Fr => "Décodeur H.264",
+            De => "H.264-Decoder",
+            Zh => "H.264 解码器",
+        },
+        Msg::DepVc1 => match lang {
+            En => "VC-1 decoder",
+            It => "Decodificatore VC-1",
+            Es => "Decodificador VC-1",
+            Fr => "Décodeur VC-1",
+            De => "VC-1-Decoder",
+            Zh => "VC-1 解码器",
+        },
         Msg::DepSvtAv1 => match lang {
             En => "SVT-AV1 encoder",
             It => "Codificatore SVT-AV1",
@@ -3753,6 +4001,13 @@ mod tests {
         Msg::Cancelling,
         Msg::MenuTitle,
         Msg::AppTitle,
+        Msg::Connected,
+        Msg::Disconnected,
+        Msg::QueueEmpty,
+        Msg::SelectedFile,
+        Msg::Session,
+        Msg::DiscActivity,
+        Msg::VerificationFailed,
         Msg::HomeOpenFile,
         Msg::HomeOpenFolder,
         Msg::HomeOpenFolderRecursive,
@@ -3787,7 +4042,6 @@ mod tests {
         Msg::VmafEnabledOpen,
         Msg::DepsNotAvailable,
         Msg::CurrentDirectory,
-        Msg::Notice,
         Msg::SelectVideoFile,
         Msg::SelectFolder,
         Msg::SelectedCount,
@@ -3828,7 +4082,6 @@ mod tests {
         Msg::AnalyzingFilesTitle,
         Msg::Encoding,
         Msg::ConversionQueue,
-        Msg::Status,
         Msg::Waiting,
         Msg::Complete,
         Msg::StatusAnalyzing,
@@ -3957,6 +4210,21 @@ mod tests {
         Msg::CfgAudioLanguages,
         Msg::CfgSubtitleLanguages,
         Msg::CfgLanguage,
+        Msg::GroupAppearance,
+        Msg::CfgTheme,
+        Msg::ThemePreview,
+        Msg::ThemeHint,
+        Msg::CfgIcons,
+        Msg::CfgBorders,
+        Msg::CfgMotion,
+        Msg::BordersRounded,
+        Msg::BordersPlain,
+        Msg::IconsHint,
+        Msg::MotionHint,
+        Msg::AppearanceLoadFailed,
+        Msg::AppearanceSaveFailed,
+        Msg::AppearanceOnlySaved,
+        Msg::SettingsSavePending,
         Msg::CfgDaemonAutostart,
         Msg::CfgDaemonAutostartHint,
         Msg::CfgDaemonBindAddress,
@@ -4051,6 +4319,7 @@ mod tests {
         Msg::ErrCommandFailed,
         Msg::ErrAnalysisPanicked,
         Msg::ErrNoVideoStream,
+        Msg::ErrMissingDecoder,
         Msg::ErrSourceChangedSinceAnalysis,
         Msg::ErrSourceChangedWhilePreparing,
         Msg::ErrSourceHoldFailed,
@@ -4075,6 +4344,9 @@ mod tests {
         Msg::HostSettingsReadOnly,
         Msg::DepsTitle,
         Msg::DepFfmpeg,
+        Msg::DepHevc,
+        Msg::DepH264,
+        Msg::DepVc1,
         Msg::DepSvtAv1,
         Msg::DepVmaf,
         Msg::DepOpus,

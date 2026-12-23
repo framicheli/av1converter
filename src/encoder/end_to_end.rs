@@ -8,6 +8,7 @@ use crate::analyzer::{DvMode, HdrType, VideoMetadata};
 use crate::config::{AppConfig, AudioConfig, Encoder};
 use crate::encoder::command_builder::EncodingParams;
 use crate::encoder::ffmpeg::{EncodeResult, encode_video};
+use crate::error::AppError;
 use crate::tracks::{AudioTrack, TrackSelection};
 use crate::utils::DependencyStatus;
 use std::path::{Path, PathBuf};
@@ -2004,5 +2005,66 @@ fn a_plain_hdr10_source_is_deleted_after_a_passing_score() {
     );
     assert!(!plain.exists());
     let _ = std::fs::remove_dir_all(super::ledger_dir());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A video whose container names a codec that `FFmpeg` knows but cannot decode.
+#[test]
+fn a_source_without_a_decoder_stops_at_analysis_and_again_before_encoding() {
+    if !DependencyStatus::check() || DependencyStatus::require_decoder("avs3").is_ok() {
+        eprintln!("skipping: no FFmpeg, or one that decodes AVS3");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("av1c_no_decoder_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let input = dir.join("film.avi");
+    let made = Command::new("ffmpeg")
+        .args(["-v", "error", "-f", "lavfi", "-i"])
+        .args(["testsrc2=size=64x64:rate=5:duration=1", "-c:v", "mpeg4"])
+        .arg(&input)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let mut bytes = std::fs::read(&input).unwrap();
+    while let Some(at) = bytes.windows(4).position(|tag| tag == b"FMP4") {
+        bytes[at..at + 4].copy_from_slice(b"AVS3");
+    }
+    std::fs::write(&input, &bytes).unwrap();
+
+    let cancel = AtomicBool::new(false);
+    let analysis = crate::analyzer::analyze(input.to_str().unwrap(), &cancel);
+    assert!(
+        matches!(&analysis, Err(AppError::MissingDecoder { codec, .. }) if codec == "AVS3"),
+        "{analysis:?}"
+    );
+
+    let metadata = VideoMetadata {
+        codec_name: "avs3".to_string(),
+        ..metadata_for(&input)
+    };
+    let output = dir.join("out.mkv");
+    let config = AppConfig::default();
+    let result = super::run_encoding_pipeline(
+        input.to_str().unwrap(),
+        output.to_str().unwrap(),
+        &crate::queue::SourceIdentity::from_path(&input).unwrap(),
+        &metadata,
+        crate::tracks::OutputTracks::default(),
+        DvMode::ToHdr10,
+        false,
+        Vec::new(),
+        false,
+        &config,
+        super::PipelineHooks::default(),
+        &cancel,
+    );
+    let expected = analysis.unwrap_err().message(config.language);
+    assert!(
+        matches!(&result, super::FullEncodeResult::Error(e) if *e == expected),
+        "the encode must stop with the same explanation"
+    );
+    assert!(!output.exists());
+    assert_eq!(std::fs::read(&input).unwrap(), bytes);
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -1,8 +1,12 @@
+pub mod settings;
+
 use crate::analyzer::{DvMode, HdrType};
+use crate::config::appearance::Appearance;
 use crate::config::{AppConfig, Encoder};
 use crate::daemon::client::{ClientError, ClientEvent, ClientRequest, RequestKind};
 use crate::disc::{DiscDrive, DiscSource, DiscTitle};
 use crate::queue::{EncodingJob, JobStatus, QueueState, is_video_file};
+use crate::ui::theme::ColorDepth;
 use crate::utils::DependencyStatus;
 use ratatui::widgets::ListState;
 use serde_json::{Value, json};
@@ -204,6 +208,12 @@ impl RemoteSession {
 // Flat screen-state flags, read one at a time.
 #[allow(clippy::struct_excessive_bools)]
 pub struct App {
+    /// Resolved for this terminal only; daemon snapshots never replace it.
+    pub palette: crate::ui::theme::Palette,
+    pub appearance: Appearance,
+    saved_appearance: Appearance,
+    color_depth: ColorDepth,
+    pending_settings: Option<settings::PendingSave>,
     pub current_screen: Screen,
     pub should_quit: bool,
     pub selection_mode: SelectionMode,
@@ -216,7 +226,8 @@ pub struct App {
     // Queue state
     pub queue: QueueState,
     pub queue_cursor: usize,
-    pub queue_list_state: ListState,
+    /// First visible job in the queue's single-row viewport.
+    pub queue_offset: usize,
 
     // Track config
     pub track_focus: TrackFocus,
@@ -323,6 +334,7 @@ impl App {
                 .replace("{path}", kept);
             app.set_message(&msg);
         }
+        app.load_appearance();
         app
     }
 
@@ -340,8 +352,7 @@ impl App {
 
     /// Leaving a busy daemon does not cancel its work.
     pub fn request_exit(&mut self) {
-        let unsaved = self.current_screen == Screen::Configuration && self.config_is_dirty();
-        if self.work_active() && !unsaved {
+        if self.work_active() && !self.config_is_dirty() {
             self.should_quit = true;
         } else {
             self.confirm_dialog = Some((ConfirmAction::ExitApp, false));
@@ -379,6 +390,7 @@ impl App {
         let remote = &self.session;
         let events: Vec<ClientEvent> = remote.events.try_iter().collect();
         let before = self.blocked_status();
+        let mut mixed_save_failed = false;
         for event in events {
             match event {
                 ClientEvent::Snapshot(snapshot) => self.apply_snapshot(&snapshot),
@@ -397,7 +409,15 @@ impl App {
                     self.session.token_rejected = false;
                     self.send_to_daemon(ClientRequest::SettingsAccess);
                 }
-                ClientEvent::Reply { request, result } => self.apply_reply(request, result),
+                ClientEvent::Reply { request, result } => {
+                    mixed_save_failed |= request == RequestKind::SettingsSet
+                        && result.is_err()
+                        && self
+                            .pending_settings
+                            .as_ref()
+                            .is_some_and(|save| save.appearance_saved);
+                    self.apply_reply(request, result);
+                }
             }
         }
         let after = self.blocked_status();
@@ -406,7 +426,15 @@ impl App {
                 self.clear_message();
             }
             if let Some(status) = &after {
-                self.set_message(status);
+                // A failed save and loss of connection can arrive in the same poll.
+                if mixed_save_failed {
+                    let message =
+                        crate::i18n::t(self.config.language, crate::i18n::Msg::AppearanceOnlySaved)
+                            .replace("{error}", status);
+                    self.set_timed_error(&message, 6);
+                } else {
+                    self.set_message(status);
+                }
             }
         } else if let Some(status) = &after
             && self.message.is_none()
@@ -423,6 +451,10 @@ impl App {
         }
         let value = match result {
             Ok(value) => value,
+            Err(error) if request == RequestKind::SettingsSet => {
+                self.finish_settings_save(Err(error));
+                return;
+            }
             Err(error) => {
                 match &error {
                     ClientError::Http { status: 401, .. } => self.session.token_rejected = true,
@@ -462,8 +494,8 @@ impl App {
                     self.scan_disc(0);
                 }
             }
-            RequestKind::SettingsGet => self.load_daemon_settings(value, false),
-            RequestKind::SettingsSet => self.load_daemon_settings(value, true),
+            RequestKind::SettingsGet => self.load_daemon_settings(value),
+            RequestKind::SettingsSet => self.finish_settings_save(Ok(value)),
             RequestKind::SettingsAccess => {
                 let local = value["local"].as_bool().unwrap_or(false);
                 self.session.host_settings_read_only = !local;
@@ -585,36 +617,12 @@ impl App {
             let count = applied["applied"].as_u64().unwrap_or(1);
             let message = crate::i18n::t(self.config.language, crate::i18n::Msg::TracksApplied)
                 .replace("{n}", &count.to_string());
-            self.detail_scroll = 0;
             self.navigate_to_queue();
             self.set_timed_success(&message, 4);
             return;
         }
         if index == Some(self.queue.config_job_index) {
             self.advance_track_config();
-        }
-    }
-
-    /// Takes the daemon's configuration as both the live and the saved one;
-    /// a loaded copy leaves unsaved edits alone.
-    fn load_daemon_settings(&mut self, settings: Value, saved: bool) {
-        let warning = settings["_warning"].as_str().map(str::to_string);
-        let Ok(config) = serde_json::from_value::<AppConfig>(settings) else {
-            return;
-        };
-        if !saved && self.config_is_dirty() {
-            return;
-        }
-        self.config = config.clone();
-        self.saved_config = config;
-        if !saved {
-            return;
-        }
-        if let Some(warning) = warning {
-            self.set_timed_error(&warning, 6);
-        } else {
-            let msg = crate::i18n::t(self.config.language, crate::i18n::Msg::SavedExclaim);
-            self.set_timed_success(msg, 3);
         }
     }
 
@@ -659,6 +667,9 @@ impl App {
         let position = |id: Option<u64>| id.and_then(|id| remote.ids.iter().position(|&o| o == id));
         if let Some(index) = position(cursor_id) {
             self.queue_cursor = index;
+        } else if self.current_screen == Screen::Queue {
+            // A replacement row must start at the beginning of its own details.
+            self.detail_scroll = 0;
         }
         if let Some((id, selected)) = rip_removal {
             self.confirm_dialog =
@@ -771,8 +782,6 @@ impl App {
         audio_list_state.select(Some(0));
         let mut subtitle_list_state = ListState::default();
         subtitle_list_state.select(Some(0));
-        let mut queue_list_state = ListState::default();
-        queue_list_state.select(Some(0));
         let mut file_confirm_list_state = ListState::default();
         file_confirm_list_state.select(Some(0));
         let mut finish_list_state = ListState::default();
@@ -802,7 +811,14 @@ impl App {
             )
         };
 
+        let color_depth = ColorDepth::detect();
+        let appearance = Appearance::default();
         Self {
+            palette: appearance.theme.palette(color_depth),
+            saved_appearance: appearance.clone(),
+            appearance,
+            color_depth,
+            pending_settings: None,
             current_screen: Screen::Home,
             should_quit: false,
             selection_mode: SelectionMode::File,
@@ -812,7 +828,7 @@ impl App {
             explorer_list_state: list_state,
             queue: QueueState::new(),
             queue_cursor: 0,
-            queue_list_state,
+            queue_offset: 0,
             track_focus: TrackFocus::Audio,
             audio_cursor: 0,
             subtitle_cursor: 0,
@@ -931,7 +947,8 @@ impl App {
         self.current_screen = Screen::FileExplorer;
     }
 
-    pub fn navigate_to_track_config(&mut self) {
+    pub fn navigate_to_track_config(&mut self, index: usize) {
+        self.queue.config_job_index = index;
         self.reset_track_config_cursor();
         self.current_screen = Screen::TrackConfig;
     }
@@ -1042,14 +1059,22 @@ impl App {
         )
     }
 
+    pub fn can_return_to_queue(&self) -> bool {
+        !self.queue.jobs.is_empty() || self.work_active()
+    }
+
     pub fn navigate_to_queue(&mut self) {
         self.queue_cursor = 0;
         self.detail_scroll = 0;
         self.current_screen = Screen::Queue;
     }
 
+    pub fn can_navigate_to_finish(&self) -> bool {
+        !self.queue.jobs.is_empty() && !self.work_active() && self.queue.all_completed()
+    }
+
     pub fn navigate_to_finish(&mut self) {
-        if self.queue.jobs.is_empty() || self.work_active() || !self.queue.all_completed() {
+        if !self.can_navigate_to_finish() {
             return;
         }
         self.dismiss_stale_cancel_confirm();
@@ -1087,11 +1112,6 @@ impl App {
         self.deps_report = crate::utils::dependency_report();
         self.deps_selected = 0;
         self.current_screen = Screen::Dependencies;
-    }
-
-    /// Whether the live config has diverged from the saved one.
-    pub fn config_is_dirty(&self) -> bool {
-        self.saved_config != self.config
     }
 
     pub fn navigate_to_file_confirm(&mut self) {
@@ -1419,7 +1439,6 @@ impl App {
             self.queue.config_job_index = idx;
             self.reset_track_config_cursor();
         } else {
-            self.detail_scroll = 0;
             self.navigate_to_queue();
         }
     }
@@ -1523,7 +1542,7 @@ impl App {
             self.current_screen = Screen::FileExplorer;
             return;
         }
-        let Some(drive) = self.disc_drives.get(index).cloned() else {
+        let Some(drive) = self.disc_drives.get(index) else {
             return;
         };
         self.request_disc_scan(json!({"drive": drive.id}));
@@ -1649,12 +1668,14 @@ impl App {
             .any(|job| matches!(job.status, JobStatus::AwaitingConfig))
     }
 
-    /// Open track configuration for the highlighted job, or the first that still needs it.
+    /// Prefer the highlighted job only if it still needs confirmation.
     pub fn configure_next_job(&mut self) {
-        let cursor = self.queue_cursor;
         let index = self
-            .is_track_configurable(cursor)
-            .then_some(cursor)
+            .queue
+            .jobs
+            .get(self.queue_cursor)
+            .filter(|job| matches!(job.status, JobStatus::AwaitingConfig))
+            .map(|_| self.queue_cursor)
             .or_else(|| {
                 self.queue
                     .jobs
@@ -1664,8 +1685,7 @@ impl App {
         let Some(index) = index else {
             return;
         };
-        self.queue.config_job_index = index;
-        self.navigate_to_track_config();
+        self.navigate_to_track_config(index);
     }
 
     /// Whether the job at `index` can leave the queue: waiting or finished,
@@ -3179,14 +3199,21 @@ pub(crate) mod tests {
 
     #[test]
     fn quitting_during_work_still_asks_about_unsaved_settings() {
-        let (mut app, sent, _) = attached_app();
-        app.current_screen = Screen::Configuration;
-        app.encoding_active = true;
-        app.config.quality.vmaf_enabled = !app.config.quality.vmaf_enabled;
-        app.request_exit();
-        assert!(!app.should_quit);
-        assert_eq!(app.confirm_dialog, Some((ConfirmAction::ExitApp, false)));
-        assert!(sent.try_recv().is_err());
+        for screen in [
+            Screen::Configuration,
+            Screen::Dependencies,
+            Screen::FileExplorer,
+        ] {
+            let (mut app, sent, _) = attached_app();
+            app.current_screen = screen;
+            app.selection_mode = SelectionMode::SettingFolder;
+            app.encoding_active = true;
+            app.config.quality.vmaf_enabled = !app.config.quality.vmaf_enabled;
+            app.request_exit();
+            assert!(!app.should_quit);
+            assert_eq!(app.confirm_dialog, Some((ConfirmAction::ExitApp, false)));
+            assert!(sent.try_recv().is_err());
+        }
     }
 
     #[test]

@@ -56,6 +56,23 @@ behind_proxy = false       # Treat every request as remote; set when a reverse p
 # staging_directory = ""    # Where ripped titles wait to be encoded (unset = a private per-user folder under the system temp directory)
 ```
 
+## Local appearance
+
+The TUI reads `appearance.toml` beside your user’s `config.toml` when it starts. A missing file uses the defaults below. To create the file, change a setting in [Configuration → Appearance](usage.md#terminal-colors) and press `s`. For example:
+
+```toml
+theme = "tokyo-night"
+icons = "unicode"     # unicode, ascii or nerd-font
+borders = "rounded"   # rounded or plain
+motion = true         # Animate work that has no percentage
+```
+
+A missing entry uses its default. Valid theme IDs: `tokyo-night`, `catppuccin-mocha`, `catppuccin-latte`, `dracula`, `nord`, `gruvbox`, `monochrome`, `terminal-default`. Do not add these entries to the daemon’s `config.toml`. Over SSH, the account running the TUI owns this file. Clients with the same config directory share saved defaults on their next launch, not live previews.
+
+If the file is invalid or a value is unknown, the TUI warns and uses the default appearance. Correct the file and reopen the TUI, or save your choices again in Settings. The TUI backs up an invalid file as `appearance.toml.unreadable-…` before replacing it. To reset to defaults, rename `appearance.toml` and reopen the TUI. No daemon restart is needed.
+
+If you edit both appearance and daemon settings, `s` saves the appearance first. A local write failure stops the save before anything is sent to the daemon. If the daemon rejects its settings, the appearance stays saved and you can correct and retry the remaining edits.
+
 ## Notes
 
 **Unreadable file.** If `config.toml` cannot be read or parsed, the TUI and daemon refuse to start and leave the file untouched. Fix the reported problem or restore a known-good copy, then try again. `--restart` checks the file before stopping a running daemon.
@@ -70,7 +87,7 @@ behind_proxy = false       # Treat every request as remote; set when a reverse p
 
 **Settings screen.** The TUI hides rows that do not apply (per-tier values outside `custom`, VMAF options while VMAF is off, `film_grain` unless the encoder is SVT-AV1, picture options that depend on one that is off). Remote clients see the `[daemon]` and `[disc]` blocks read-only (see [Host-level settings](daemon.md#host-level-settings)). Each time you open Settings, the TUI fetches the daemon's current settings without overwriting unsaved edits.
 
-**Dependencies.** The Dependencies view the Settings screen opens with `d` lists every prerequisite (FFmpeg/FFprobe, the SVT-AV1 encoder, VMAF, Opus, libplacebo, MakeMKV) with its installed status and the install command for the current platform. The command is copyable (`y`); nothing is installed for you. Prerequisite checks look on `PATH` only — a `makemkvcon_path` outside `PATH` is still found at rip time but shows as missing here.
+**Dependencies.** The Dependencies view the Settings screen opens with `d` lists every prerequisite (FFmpeg/FFprobe, the HEVC, H.264 and VC-1 decoders, the SVT-AV1 encoder, VMAF, Opus, libplacebo, MakeMKV) with its installed status and the install command for the current platform. The command is copyable (`y`); nothing is installed for you. Prerequisite checks look on `PATH` only — a `makemkvcon_path` outside `PATH` is still found at rip time but shows as missing here.
 
 **When changes apply.** Saving in the TUI updates the running daemon. The daemon reads direct edits to `config.toml` on its next start. Bind-address and port changes take effect after a daemon restart. Encoder, quality and output changes update waiting jobs; track defaults apply only to files added after the change.
 

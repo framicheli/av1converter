@@ -1,431 +1,345 @@
+use super::common::{truncate_end, wrapped_rows};
+use super::dashboard;
+use super::icons::Icon;
 use crate::analyzer::{DvMode, HdrType};
 use crate::app::{App, TrackFocus};
 use crate::i18n::{Msg, t};
-use crate::ui::common::message_color;
+use crate::queue::{EncodingJob, JobStatus};
 use ratatui::{
     Frame,
-    layout::{Alignment, Constraint, Direction, Layout},
-    style::{Color, Modifier, Style},
+    layout::{Constraint, Layout, Rect},
+    style::Style,
     text::{Line, Span},
-    widgets::{Block, Borders, List, ListItem, Paragraph, Wrap},
+    widgets::{ListItem, Paragraph, Wrap},
 };
 
 #[allow(clippy::too_many_lines)]
 pub fn render_track_config(f: &mut Frame, app: &mut App) {
+    let keys = track_keys(app);
+    let Some(job) = app.current_config_job() else {
+        dashboard::page(f, app, Msg::TracksTitle, &keys, 0);
+        return;
+    };
+    let palette = app.palette;
     let lang = app.config.language;
-    let narrow = f.area().width < 100;
-    let audio_config = app.config.audio.clone();
-    let (
-        filename,
-        resolution_string,
-        hdr_string,
-        hdr_display,
-        hdr10_plus,
-        audio_data,
-        subtitle_data,
-        remux_only,
-        output_filename,
-    ) = {
-        let Some(job) = app.current_config_job() else {
-            return;
-        };
+    let locked = !app.is_track_configurable(app.queue.config_job_index);
 
-        // Resolved to the bitrate the encoder is asked for, including
-        // already-Opus tracks, which are left alone.
-        let output = job.output_path.clone().unwrap_or_default();
-        let plan = job
-            .track_selection
-            .resolve_for(&job.audio_tracks, &audio_config, &output);
+    // Resolved to the bitrate the encoder is asked for, including
+    // already-Opus tracks, which are left alone.
+    let output = job.output_path.clone().unwrap_or_default();
+    let plan = job
+        .track_selection
+        .resolve_for(&job.audio_tracks, &app.config.audio, &output);
 
-        let audio_data: Vec<AudioRow> = job
-            .audio_tracks
-            .iter()
-            .map(|track| AudioRow {
-                name: track.display_name(),
-                bitrate: track.bitrate_string(),
-                sample_rate: track.sample_rate_string(),
-                selected: job.track_selection.audio_indices.contains(&track.index),
-                marked_opus: job.track_selection.is_opus(track.index),
-                opus_kbps: plan
-                    .audio
-                    .iter()
-                    .find(|p| p.source_index == track.index)
-                    .and_then(|p| p.opus_kbps),
-            })
-            .collect();
-
-        let subtitle_data: Vec<SubtitleRow> = job
-            .subtitle_tracks
-            .iter()
-            .map(|track| SubtitleRow {
-                name: track.display_name(),
-                forced: track.forced,
-                selected: job.track_selection.subtitle_indices.contains(&track.index),
-                dropped: crate::tracks::subtitle_codecs_for(&output, std::slice::from_ref(track))
-                    .first()
-                    .is_some_and(Option::is_none),
-            })
-            .collect();
-
-        let output_filename = job
-            .output_path
-            .as_ref()
-            .and_then(|p| p.file_name())
-            .map_or_else(
-                || t(lang, Msg::Unknown).to_string(),
-                |f| f.to_string_lossy().into_owned(),
-            );
-
-        // Dolby Vision sources show profile and the chosen conversion mode
-        let hdr_display = {
-            let meta = job.metadata.as_ref();
-            if meta.is_some_and(|m| m.hdr_type == HdrType::DolbyVision) {
-                let profile = meta
-                    .and_then(|m| m.dv_profile)
-                    .map_or_else(String::new, |p| format!(" P{p}"));
-                let plus = if meta.is_some_and(|m| m.hdr10_plus) {
-                    " + HDR10+"
-                } else {
-                    ""
-                };
-                match job.dv_mode {
-                    Some(DvMode::KeepDolbyVision) => {
-                        format!("Dolby Vision{profile}{plus} ({})", t(lang, Msg::DvKeptTag))
-                    }
-                    Some(DvMode::ToHdr10) => {
-                        format!(
-                            "Dolby Vision{profile}{plus} ({})",
-                            t(lang, Msg::DvConvertedTag)
-                        )
-                    }
-                    None => format!("Dolby Vision{profile}{plus}"),
-                }
-            } else {
-                job.metadata.as_ref().map_or_else(
-                    || t(lang, Msg::Unknown).to_string(),
-                    |_| job.hdr_string().to_string(),
-                )
-            }
-        };
-
-        (
-            job.filename(),
-            job.metadata.as_ref().map_or_else(
-                || t(lang, Msg::Unknown).to_string(),
-                |_| job.resolution_string(),
-            ),
-            job.hdr_string().to_string(),
-            hdr_display,
-            job.metadata.as_ref().is_some_and(|m| m.hdr10_plus),
-            audio_data,
-            subtitle_data,
-            job.remux_only,
-            output_filename,
-        )
-    };
-
-    let notice = if app.is_track_configurable(app.queue.config_job_index) {
-        app.message
-            .clone()
-            .map(|msg| (msg, message_color(app.message_kind)))
-    } else {
-        Some((t(lang, Msg::TracksLocked).to_string(), Color::Yellow))
-    };
-    let notice_rows = notice.as_ref().map_or(0, |(msg, _)| {
-        crate::ui::common::wrapped_rows(msg, f.area().width.saturating_sub(4))
-            .saturating_add(2)
-            .min(6)
-    });
-    // The notice gives up rows to the track lists, which need a border pair
-    // plus one entry; stacked lists need that twice.
-    let reserved = 6 + if narrow { 5 + 6 } else { 3 + 3 };
-    let room = f.area().height.saturating_sub(2).saturating_sub(reserved);
-    let notice_rows = notice_rows.min(room.max(3));
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(notice_rows),
-            Constraint::Length(6),
-            Constraint::Min(5),
-            Constraint::Length(if narrow { 5 } else { 3 }),
-        ])
-        .margin(1)
-        .split(f.area());
-
-    if let Some((msg, color)) = notice {
-        let notice = Paragraph::new(msg)
-            .style(Style::default().fg(color))
-            .wrap(Wrap { trim: true })
-            .block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .border_style(Style::default().fg(color)),
-            );
-        f.render_widget(notice, chunks[0]);
-    }
-
-    // File info header
-    let mut info_lines = vec![
-        Line::from(vec![
-            Span::styled(
-                format!("{}: ", t(lang, Msg::FileLabel)),
-                Style::default().fg(Color::DarkGray),
-            ),
-            Span::styled(
-                filename,
-                Style::default()
-                    .fg(Color::Cyan)
-                    .add_modifier(Modifier::BOLD),
-            ),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                format!("{}: ", t(lang, Msg::ResolutionLabel)),
-                Style::default().fg(Color::DarkGray),
-            ),
-            Span::styled(resolution_string, Style::default()),
-            Span::raw("  "),
-            Span::styled(
-                format!("{}: ", t(lang, Msg::TypeLabel)),
-                Style::default().fg(Color::DarkGray),
-            ),
-            Span::styled(
-                hdr_display,
-                Style::default().fg(match hdr_string.as_str() {
-                    "HDR10" | "HDR10+" => Color::Yellow,
-                    "HLG" => Color::Green,
-                    s if s.starts_with("Dolby Vision") => Color::Magenta,
-                    _ => Color::Reset,
-                }),
-            ),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                format!("{}: ", t(lang, Msg::ModeLabel)),
-                Style::default().fg(Color::DarkGray),
-            ),
-            Span::styled(
-                t(
-                    lang,
-                    if remux_only {
-                        Msg::RemuxOnly
-                    } else {
-                        Msg::EncodeVideo
-                    },
-                ),
-                Style::default()
-                    .fg(if remux_only {
-                        Color::Green
-                    } else {
-                        Color::Yellow
-                    })
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("  "),
-            Span::styled(
-                format!("{}: ", t(lang, Msg::OutputFileLabel)),
-                Style::default().fg(Color::DarkGray),
-            ),
-            Span::styled(output_filename, Style::default().fg(Color::Cyan)),
-        ]),
-    ];
-    if hdr10_plus && !remux_only {
-        info_lines.push(Line::from(Span::styled(
-            format!("⚠ {}", t(lang, Msg::Hdr10PlusDroppedHint)),
-            Style::default().fg(Color::Yellow),
-        )));
-    }
-
-    let configurable = app
-        .queue
-        .jobs
+    let audio_data: Vec<AudioRow> = job
+        .audio_tracks
         .iter()
-        .enumerate()
-        .filter(|(index, _)| app.is_track_configurable(*index))
-        .count()
-        .max(1);
-    let current_number = app
-        .queue
-        .jobs
-        .iter()
-        .take(app.queue.config_job_index + 1)
-        .enumerate()
-        .filter(|(index, _)| app.is_track_configurable(*index))
-        .count()
-        .max(1);
-    let info_title = if configurable > 1 {
-        format!(
-            " {} ({current_number}/{configurable}) ",
-            t(lang, Msg::VideoInfo),
-        )
-    } else {
-        format!(" {} ", t(lang, Msg::VideoInfo))
-    };
-
-    let info = Paragraph::new(info_lines).block(
-        Block::default()
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(Color::DarkGray))
-            .title(info_title),
-    );
-    f.render_widget(info, chunks[1]);
-
-    // Track selection area
-    let track_chunks = Layout::default()
-        .direction(if narrow {
-            Direction::Vertical
-        } else {
-            Direction::Horizontal
-        })
-        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
-        .split(chunks[2]);
-
-    // Audio tracks with bitrate/sample rate
-    let audio_items: Vec<ListItem> = audio_data
-        .iter()
-        .enumerate()
-        .map(|(i, row)| {
-            let is_cursor = app.track_focus == TrackFocus::Audio && i == app.audio_cursor;
-            create_audio_track_item(row, is_cursor, lang)
+        .map(|track| AudioRow {
+            name: track.display_name(),
+            bitrate: track.bitrate_string(),
+            sample_rate: track.sample_rate_string(),
+            selected: job.track_selection.audio_indices.contains(&track.index),
+            marked_opus: job.track_selection.is_opus(track.index),
+            opus_kbps: plan
+                .audio
+                .iter()
+                .find(|p| p.source_index == track.index)
+                .and_then(|p| p.opus_kbps),
         })
         .collect();
 
-    let audio_border_color = if app.track_focus == TrackFocus::Audio {
-        Color::Cyan
+    let subtitle_data: Vec<SubtitleRow> = job
+        .subtitle_tracks
+        .iter()
+        .map(|track| SubtitleRow {
+            // The shared name marks forced tracks in English; the row translates it.
+            name: track
+                .display_name()
+                .replacen(" [Forced]", "", usize::from(track.forced)),
+            forced: track.forced,
+            selected: job.track_selection.subtitle_indices.contains(&track.index),
+            dropped: crate::tracks::subtitle_codecs_for(&output, std::slice::from_ref(track))
+                .first()
+                .is_some_and(Option::is_none),
+        })
+        .collect();
+
+    // Reserve the file details, both track panels and the Continue button.
+    let text_width = f.area().width.saturating_sub(4);
+    let info = info_lines(app, job, locked, usize::from(text_width));
+    let info_rows: u16 = info
+        .iter()
+        .map(|line| wrapped_rows(&line.to_string(), text_width))
+        .sum::<u16>()
+        + 2;
+    let area = dashboard::page(f, app, Msg::TracksTitle, &keys, info_rows + 7);
+    let [info_area, tracks, button] = Layout::vertical([
+        Constraint::Length(info_rows),
+        Constraint::Min(6),
+        Constraint::Length(u16::from(!locked)),
+    ])
+    .areas(area);
+    let (number, count) = file_position(app);
+    let mut title = format!(" {} ", t(lang, Msg::VideoInfo));
+    if count > 1 {
+        title = format!("{title}({number}/{count}) ");
+    }
+    f.render_widget(
+        Paragraph::new(info)
+            .wrap(Wrap { trim: true })
+            .block(palette.block(false).title(title)),
+        info_area,
+    );
+
+    let [audio_area, subtitle_area] = track_areas(tracks, audio_data.len(), subtitle_data.len());
+    let focus = if locked {
+        None
     } else {
-        Color::DarkGray
+        Some(app.track_focus.clone())
+    };
+    let panel = |name: Msg, focused: bool, rows: usize| {
+        let mut title = format!(" {} · {rows} ", t(lang, name));
+        if focused {
+            title = format!("{title}[{}] ", t(lang, Msg::SpaceToToggle));
+        }
+        palette.block(focused).title(title)
+    };
+    let highlight = |focused: bool| {
+        if focused {
+            palette.selected()
+        } else {
+            Style::new()
+        }
     };
 
+    let audio_focused = focus == Some(TrackFocus::Audio);
+    let mut audio_panel = panel(Msg::AudioTracks, audio_focused, audio_data.len());
     // Opus is only reachable if FFmpeg was built with libopus; saying so on the
     // panel beats letting the encode fail an hour later.
-    let opus_missing = !app.opus_deps && audio_data.iter().any(|r| r.opus_kbps.is_some());
-    let audio_title = if opus_missing {
-        format!(
-            " {} [⚠ {}] ",
-            t(lang, Msg::AudioTracks),
-            t(lang, Msg::OpusUnavailable)
-        )
+    if !app.opus_deps && audio_data.iter().any(|row| row.opus_kbps.is_some()) {
+        audio_panel = audio_panel.title_bottom(Line::styled(
+            format!(
+                " {} {} ",
+                palette.icon(Icon::Warning),
+                t(lang, Msg::OpusUnavailable)
+            ),
+            Style::new().fg(palette.warning),
+        ));
+    }
+    let subtitle_focused = focus == Some(TrackFocus::Subtitle);
+    let subtitle_panel = panel(Msg::SubtitleTracks, subtitle_focused, subtitle_data.len());
+
+    let cursor = app.audio_cursor;
+    app.audio_list_state.select(Some(cursor));
+    dashboard::rows(
+        f,
+        audio_area,
+        audio_panel,
+        highlight(audio_focused),
+        &mut app.audio_list_state,
+        audio_data.len(),
+        |i, width| {
+            let cursor = audio_focused && i == cursor;
+            create_audio_track_item(palette, &audio_data[i], cursor, lang, width)
+        },
+    );
+    let cursor = app.subtitle_cursor;
+    app.subtitle_list_state.select(Some(cursor));
+    dashboard::rows(
+        f,
+        subtitle_area,
+        subtitle_panel,
+        highlight(subtitle_focused),
+        &mut app.subtitle_list_state,
+        subtitle_data.len(),
+        |i, width| {
+            let cursor = subtitle_focused && i == cursor;
+            create_subtitle_track_item(palette, &subtitle_data[i], cursor, lang, width)
+        },
+    );
+
+    let label = t(lang, Msg::Continue);
+    let button_text = if focus == Some(TrackFocus::Confirm) {
+        Span::styled(format!("> [ {label} ]"), palette.selected())
     } else {
-        format!(
-            " {} [{}] ",
-            t(lang, Msg::AudioTracks),
-            t(lang, Msg::SpaceToToggle)
+        Span::styled(format!("  [ {label} ]"), Style::new().fg(palette.accent))
+    };
+    f.render_widget(Line::from(button_text).centered(), button);
+}
+
+/// Side by side when both panels fit their rows. Stacked panels share the
+/// height by need, and each keeps at least one row.
+fn track_areas(area: Rect, audio: usize, subtitles: usize) -> [Rect; 2] {
+    if area.width >= 118 {
+        return Layout::horizontal([Constraint::Fill(1), Constraint::Fill(1)])
+            .spacing(1)
+            .areas(area);
+    }
+    let need = |rows: usize| u16::try_from(rows + 2).unwrap_or(u16::MAX).max(3);
+    let subtitle_rows = need(subtitles).min((area.height / 2).max(3));
+    let audio_rows = need(audio).min(area.height.saturating_sub(subtitle_rows));
+    Layout::vertical([Constraint::Length(audio_rows), Constraint::Fill(1)]).areas(area)
+}
+
+/// The open job's place among the jobs whose tracks can still change.
+fn file_position(app: &App) -> (usize, usize) {
+    let configurable = |jobs: usize| {
+        (0..jobs)
+            .filter(|&index| app.is_track_configurable(index))
+            .count()
+            .max(1)
+    };
+    (
+        configurable(app.queue.config_job_index + 1),
+        configurable(app.queue.jobs.len()),
+    )
+}
+
+/// Only actions that change something for this job and focus are listed.
+fn track_keys(app: &App) -> Vec<(&'static str, Msg)> {
+    let mut keys = Vec::new();
+    let Some(job) = app.current_config_job() else {
+        return vec![("Esc", Msg::Back), ("q", Msg::Quit)];
+    };
+    let locked = !app.is_track_configurable(app.queue.config_job_index);
+    let (audio, subtitles) = (job.audio_tracks.len(), job.subtitle_tracks.len());
+    if !locked {
+        if audio + subtitles > 0 {
+            keys.push(("Tab", Msg::SwitchPanel));
+        }
+        if app.track_focus != TrackFocus::Confirm {
+            keys.extend([("↑↓", Msg::Navigate), ("Space", Msg::Toggle)]);
+        }
+        keys.push(("r", Msg::SwitchMode));
+        if audio > 0 {
+            keys.push(("a", Msg::AllAudio));
+        }
+        if subtitles > 0 {
+            keys.push(("s", Msg::AllSubs));
+        }
+        if app.track_focus == TrackFocus::Audio {
+            keys.push(("o", Msg::ToOpus));
+        }
+        if audio > 0 {
+            keys.push(("O", Msg::AllOpus));
+        }
+        if job
+            .metadata
+            .as_ref()
+            .is_some_and(|m| m.hdr_type == HdrType::DolbyVision)
+            && !job.remux_only
+        {
+            keys.push(("d", Msg::DvModeHelp));
+        }
+    }
+    let others = file_position(app).1 > 1;
+    if others || locked {
+        keys.push(("←→", Msg::SwitchFile));
+    }
+    if !locked {
+        let waiting = app.queue.jobs.iter().enumerate().any(|(index, job)| {
+            index != app.queue.config_job_index && matches!(job.status, JobStatus::AwaitingConfig)
+        });
+        if waiting {
+            keys.push(("A", Msg::ApplyRemaining));
+        }
+        keys.push(("Enter", Msg::Continue));
+    }
+    keys.extend([("Esc", Msg::Back), ("q", Msg::Quit)]);
+    keys
+}
+
+/// The dynamic range, with the profile and chosen conversion for Dolby Vision.
+fn hdr_display(job: &EncodingJob, lang: crate::i18n::Language) -> String {
+    let Some(meta) = job.metadata.as_ref() else {
+        return t(lang, Msg::Unknown).to_string();
+    };
+    if meta.hdr_type != HdrType::DolbyVision {
+        return job.hdr_string().to_string();
+    }
+    let profile = meta.dv_profile.map_or_default(|p| format!(" P{p}"));
+    let plus = if meta.hdr10_plus { " + HDR10+" } else { "" };
+    let mode = match job.dv_mode {
+        Some(DvMode::KeepDolbyVision) => format!(" ({})", t(lang, Msg::DvKeptTag)),
+        Some(DvMode::ToHdr10) => format!(" ({})", t(lang, Msg::DvConvertedTag)),
+        None => String::new(),
+    };
+    format!("Dolby Vision{profile}{plus}{mode}")
+}
+
+fn info_lines(app: &App, job: &EncodingJob, locked: bool, width: usize) -> Vec<Line<'static>> {
+    let palette = app.palette;
+    let lang = app.config.language;
+    let label = |msg: Msg| {
+        Span::styled(
+            format!("{}: ", t(lang, msg)),
+            Style::new().fg(palette.muted),
         )
     };
+    let file = label(Msg::FileLabel);
+    let name = dashboard::filename(&job.filename(), width.saturating_sub(file.width()));
 
-    let audio_list = List::new(audio_items)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(if opus_missing {
-                    Color::Yellow
-                } else {
-                    audio_border_color
-                }))
-                .title(audio_title),
-        )
-        .highlight_style(Style::default());
-
-    app.audio_list_state.select(Some(app.audio_cursor));
-    f.render_stateful_widget(audio_list, track_chunks[0], &mut app.audio_list_state);
-
-    // Subtitle tracks with forced flag
-    let subtitle_items: Vec<ListItem> = subtitle_data
-        .iter()
-        .enumerate()
-        .map(|(i, row)| {
-            let is_cursor = app.track_focus == TrackFocus::Subtitle && i == app.subtitle_cursor;
-            create_subtitle_track_item(row, is_cursor, lang)
-        })
-        .collect();
-
-    let subtitle_border_color = if app.track_focus == TrackFocus::Subtitle {
-        Color::Cyan
+    let resolution = if job.metadata.is_some() {
+        job.resolution_string()
     } else {
-        Color::DarkGray
+        t(lang, Msg::Unknown).to_string()
     };
-
-    let subtitle_list = List::new(subtitle_items)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(subtitle_border_color))
-                .title(format!(
-                    " {} [{}] ",
-                    t(lang, Msg::SubtitleTracks),
-                    t(lang, Msg::SpaceToToggle)
-                )),
-        )
-        .highlight_style(Style::default());
-
-    app.subtitle_list_state.select(Some(app.subtitle_cursor));
-    f.render_stateful_widget(subtitle_list, track_chunks[1], &mut app.subtitle_list_state);
-
-    // Help / Confirm button
-    let confirm_style = if app.track_focus == TrackFocus::Confirm {
-        Style::default()
-            .fg(Color::Black)
-            .bg(Color::Cyan)
-            .add_modifier(Modifier::BOLD)
+    let hdr = job.hdr_string();
+    let hdr_color = match hdr {
+        "HDR10" | "HDR10+" => palette.warning,
+        "HLG" => palette.success,
+        s if s.starts_with("Dolby Vision") => palette.accent,
+        _ => palette.text,
+    };
+    let (mode, mode_color) = if job.remux_only {
+        (Msg::RemuxOnly, palette.success)
     } else {
-        Style::default().fg(Color::Cyan)
+        (Msg::EncodeVideo, palette.warning)
     };
-
-    let mut help_spans = vec![
-        Span::styled("Tab", Style::default().fg(Color::Yellow)),
-        Span::raw(format!("\u{a0}{}  ", t(lang, Msg::SwitchPanel))),
-        Span::styled("↑↓", Style::default().fg(Color::Yellow)),
-        Span::raw(format!("\u{a0}{}  ", t(lang, Msg::Navigate))),
-        Span::styled("Space", Style::default().fg(Color::Yellow)),
-        Span::raw(format!("\u{a0}{}  ", t(lang, Msg::Toggle))),
-        Span::styled("r", Style::default().fg(Color::Yellow)),
-        Span::raw(format!("\u{a0}{}  ", t(lang, Msg::SwitchMode))),
-        Span::styled("a", Style::default().fg(Color::Yellow)),
-        Span::raw(format!("\u{a0}{}  ", t(lang, Msg::AllAudio))),
-        Span::styled("s", Style::default().fg(Color::Yellow)),
-        Span::raw(format!("\u{a0}{}  ", t(lang, Msg::AllSubs))),
-        Span::styled("o", Style::default().fg(Color::Yellow)),
-        Span::raw(format!("\u{a0}{}  ", t(lang, Msg::ToOpus))),
-        Span::styled("O", Style::default().fg(Color::Yellow)),
-        Span::raw(format!("\u{a0}{}  ", t(lang, Msg::AllOpus))),
-    ];
-    if hdr_string.starts_with("Dolby Vision") && !remux_only {
-        help_spans.push(Span::styled("d", Style::default().fg(Color::Yellow)));
-        help_spans.push(Span::raw(format!("\u{a0}{}  ", t(lang, Msg::DvModeHelp))));
-    }
-    if configurable > 1 {
-        help_spans.push(Span::styled("←→", Style::default().fg(Color::Yellow)));
-        help_spans.push(Span::raw(format!("\u{a0}{}  ", t(lang, Msg::SwitchFile))));
-    }
-    let others_awaiting = app.queue.jobs.iter().enumerate().any(|(index, job)| {
-        index != app.queue.config_job_index
-            && matches!(job.status, crate::queue::JobStatus::AwaitingConfig)
-    });
-    if others_awaiting {
-        help_spans.push(Span::styled("A", Style::default().fg(Color::Yellow)));
-        help_spans.push(Span::raw(format!(
-            "\u{a0}{}  ",
-            t(lang, Msg::ApplyRemaining)
-        )));
-    }
-    help_spans.push(Span::styled(" [", Style::default().fg(Color::DarkGray)));
-    help_spans.push(Span::styled(
-        format!(" {} ", t(lang, Msg::Continue)),
-        confirm_style,
+    let mut output = Line::from(vec![
+        label(Msg::ModeLabel),
+        Span::styled(t(lang, mode), palette.heading().fg(mode_color)),
+        Span::raw("  "),
+        label(Msg::OutputFileLabel),
+    ]);
+    let output_name = job
+        .output_path
+        .as_ref()
+        .and_then(|p| p.file_name())
+        .map_or_else(
+            || t(lang, Msg::Unknown).to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+    let room = width.saturating_sub(output.width());
+    output.push_span(Span::styled(
+        dashboard::filename(&output_name, room),
+        Style::new().fg(palette.accent),
     ));
-    help_spans.push(Span::styled("]  ", Style::default().fg(Color::DarkGray)));
-    help_spans.push(Span::styled("Esc", Style::default().fg(Color::Yellow)));
-    help_spans.push(Span::raw(format!("\u{a0}{}  ", t(lang, Msg::Back))));
-    help_spans.push(Span::styled("q", Style::default().fg(Color::Yellow)));
-    help_spans.push(Span::raw(format!("\u{a0}{}", t(lang, Msg::Quit))));
-
-    let help_text = Line::from(help_spans);
-
-    let help = Paragraph::new(help_text)
-        .alignment(Alignment::Center)
-        .block(Block::default().borders(Borders::NONE))
-        .wrap(Wrap { trim: true });
-    f.render_widget(help, chunks[3]);
+    let mut lines = vec![
+        Line::from(vec![file, Span::styled(name, palette.heading())]),
+        Line::from(vec![
+            label(Msg::ResolutionLabel),
+            Span::raw(resolution),
+            Span::raw("  "),
+            label(Msg::TypeLabel),
+            Span::styled(hdr_display(job, lang), Style::new().fg(hdr_color)),
+        ]),
+        output,
+    ];
+    let warning = if locked {
+        Some(Msg::TracksLocked)
+    } else if !job.remux_only && job.metadata.as_ref().is_some_and(|m| m.hdr10_plus) {
+        Some(Msg::Hdr10PlusDroppedHint)
+    } else {
+        None
+    };
+    if let Some(warning) = warning {
+        lines.push(Line::styled(
+            format!("{} {}", palette.icon(Icon::Warning), t(lang, warning)),
+            Style::new().fg(palette.warning),
+        ));
+    }
+    lines
 }
 
 /// One row of the audio panel, already resolved against the audio settings.
@@ -439,36 +353,39 @@ struct AudioRow {
 }
 
 fn create_audio_track_item(
+    palette: super::theme::Palette,
     row: &AudioRow,
     is_cursor: bool,
     lang: crate::i18n::Language,
+    width: u16,
 ) -> ListItem<'static> {
     let checkbox = match (row.selected, row.opus_kbps) {
         (false, _) => "[ ]",
         (true, None) => "[x]",
         (true, Some(_)) => "[~]",
     };
-    let prefix = if is_cursor { "> " } else { "  " };
-    let extra = format!(" ({}, {})", row.bitrate, row.sample_rate);
-    let target = match row.opus_kbps {
+    let prefix = format!("{} {checkbox} ", if is_cursor { ">" } else { " " });
+    let mut info = match row.opus_kbps {
         Some(kbps) => format!(" → OPUS {kbps}k"),
-        None if row.marked_opus && row.selected => {
-            format!(" ({})", t(lang, Msg::AlreadyOpus))
-        }
+        None if row.marked_opus && row.selected => format!(" ({})", t(lang, Msg::AlreadyOpus)),
         None => String::new(),
     };
+    // The conversion target stays; source details yield to the track name.
+    let full = format!("{info} ({}, {})", row.bitrate, row.sample_rate);
+    let used = Span::raw(&prefix).width() + Span::raw(&full).width();
+    if used + Span::raw(&row.name).width().min(28) < usize::from(width) {
+        info = full;
+    }
 
-    let style = if is_cursor {
-        Style::default().add_modifier(Modifier::BOLD)
-    } else if row.opus_kbps.is_some() {
-        Style::default().fg(Color::Cyan)
+    let style = if row.opus_kbps.is_some() {
+        Style::default().fg(palette.accent)
     } else if row.selected {
-        Style::default().fg(Color::Green)
+        Style::default().fg(palette.success)
     } else {
-        Style::default().fg(Color::DarkGray)
+        Style::default().fg(palette.muted)
     };
 
-    ListItem::new(format!("{prefix}{checkbox} {}{target}{extra}", row.name)).style(style)
+    ListItem::new(dashboard::file_row(&prefix, &row.name, &info, width)).style(style)
 }
 
 /// One row of the subtitle panel, already resolved against the output container.
@@ -481,36 +398,35 @@ struct SubtitleRow {
 }
 
 fn create_subtitle_track_item(
+    palette: super::theme::Palette,
     row: &SubtitleRow,
     is_cursor: bool,
     lang: crate::i18n::Language,
+    width: u16,
 ) -> ListItem<'static> {
     let checkbox = if row.selected { "[x]" } else { "[ ]" };
-    let prefix = if is_cursor { "> " } else { "  " };
-    let forced_str = if row.forced {
-        format!(" [{}]", t(lang, Msg::ForcedTag))
-    } else {
-        String::new()
-    };
-    let dropped_str = if row.selected && row.dropped {
-        format!(" ({})", t(lang, Msg::SubtitleNotIncluded))
-    } else {
-        String::new()
-    };
+    let prefix = format!("{} {checkbox} ", if is_cursor { ">" } else { " " });
+    let mut info = String::new();
+    if row.forced {
+        info = format!(" [{}]", t(lang, Msg::ForcedTag));
+    }
+    if row.selected && row.dropped {
+        let room = usize::from(width).saturating_sub(26 + Span::raw(&info).width());
+        let tag = format!(
+            " {} {}",
+            palette.icon(Icon::Warning),
+            t(lang, Msg::SubtitleNotIncluded)
+        );
+        info.push_str(&truncate_end(&tag, room));
+    }
 
-    let style = if is_cursor {
-        Style::default().add_modifier(Modifier::BOLD)
-    } else if row.selected && row.dropped {
-        Style::default().fg(Color::Yellow)
+    let style = if row.selected && row.dropped {
+        Style::default().fg(palette.warning)
     } else if row.selected {
-        Style::default().fg(Color::Green)
+        Style::default().fg(palette.success)
     } else {
-        Style::default().fg(Color::DarkGray)
+        Style::default().fg(palette.muted)
     };
 
-    ListItem::new(format!(
-        "{prefix}{checkbox} {}{forced_str}{dropped_str}",
-        row.name
-    ))
-    .style(style)
+    ListItem::new(dashboard::file_row(&prefix, &row.name, &info, width)).style(style)
 }

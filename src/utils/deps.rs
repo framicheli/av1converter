@@ -1,3 +1,4 @@
+use crate::error::AppError;
 use std::process::Command;
 
 /// Status of required and optional dependencies
@@ -26,6 +27,50 @@ impl DependencyStatus {
     /// encoder the configuration selected.
     pub fn encoder_available(ffmpeg_name: &str) -> bool {
         check_encoder_available(ffmpeg_name)
+    }
+
+    /// An error when this `FFmpeg` build knows `codec` but cannot decode it.
+    /// Passes when the codec is not listed or the list cannot be read, so
+    /// `FFmpeg` gives its own answer.
+    pub fn require_decoder(codec: &str) -> Result<(), AppError> {
+        if can_decode(&codec_table(), codec) == Some(false) {
+            return Err(AppError::MissingDecoder {
+                codec: codec_display_name(codec),
+                command: install_command("ffmpeg", std::env::consts::OS, linux_package_manager()),
+            });
+        }
+        Ok(())
+    }
+}
+
+/// The output of `ffmpeg -codecs`, empty when `FFmpeg` cannot run.
+fn codec_table() -> String {
+    Command::new("ffmpeg")
+        .args(["-hide_banner", "-codecs"])
+        .output()
+        .map_or_else(
+            |_| String::new(),
+            |o| String::from_utf8_lossy(&o.stdout).into_owned(),
+        )
+}
+
+/// Whether an `ffmpeg -codecs` table has a decoder for `codec`; `None` when it
+/// does not list the codec.
+fn can_decode(table: &str, codec: &str) -> Option<bool> {
+    table.lines().find_map(|line| {
+        let mut columns = line.split_whitespace();
+        let flags = columns.next()?;
+        (columns.next() == Some(codec)).then(|| flags.starts_with('D'))
+    })
+}
+
+/// The usual name of a codec that ffprobe reports as `codec`.
+fn codec_display_name(codec: &str) -> String {
+    match codec {
+        "hevc" => "HEVC (H.265)".to_string(),
+        "h264" => "H.264".to_string(),
+        "vc1" => "VC-1".to_string(),
+        other => other.to_uppercase(),
     }
 }
 
@@ -74,8 +119,8 @@ fn check_filter_available(name: &str) -> bool {
 /// One prerequisite and, when it is missing, how to install it here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DependencyReport {
-    /// Stable machine key: `ffmpeg`, `libsvtav1`, `libvmaf`, `libopus`,
-    /// `libplacebo` or `makemkv`.
+    /// Stable machine key: `ffmpeg`, `hevc`, `h264`, `vc1` (decoders),
+    /// `libsvtav1`, `libvmaf`, `libopus`, `libplacebo` or `makemkv`.
     pub key: &'static str,
     /// Whether the prerequisite is satisfied.
     pub installed: bool,
@@ -87,8 +132,13 @@ pub struct DependencyReport {
 pub fn dependency_report() -> Vec<DependencyReport> {
     let os = std::env::consts::OS;
     let pm = linux_package_manager();
+    let codecs = codec_table();
+    let decodes = |codec| can_decode(&codecs, codec) == Some(true);
     [
         ("ffmpeg", DependencyStatus::check()),
+        ("hevc", decodes("hevc")),
+        ("h264", decodes("h264")),
+        ("vc1", decodes("vc1")),
         (
             "libsvtav1",
             DependencyStatus::encoder_available("libsvtav1"),
@@ -125,7 +175,11 @@ fn linux_package_manager() -> Option<&'static str> {
 fn install_command(key: &str, os: &str, pm: Option<&str>) -> Option<&'static str> {
     let ffmpeg_pkg = match (os, pm) {
         ("linux", Some("apt")) => "sudo apt install ffmpeg",
-        ("linux", Some("dnf")) => "sudo dnf install ffmpeg",
+        // Fedora's own `ffmpeg-free` lacks decoders; the full build is in
+        // RPM Fusion's free repository and replaces it.
+        ("linux", Some("dnf")) => {
+            "sudo dnf install https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm && sudo dnf install ffmpeg --allowerasing"
+        }
         ("linux", Some("pacman")) => "sudo pacman -S ffmpeg",
         ("macos", _) => "brew install ffmpeg",
         ("windows", _) => "winget install Gyan.FFmpeg",
@@ -135,7 +189,9 @@ fn install_command(key: &str, os: &str, pm: Option<&str>) -> Option<&'static str
         // Every FFmpeg feature ships in the platform's one ffmpeg package,
         // except libplacebo in Homebrew builds.
         "libplacebo" if os == "macos" => None,
-        "ffmpeg" | "libsvtav1" | "libvmaf" | "libopus" | "libplacebo" => Some(ffmpeg_pkg),
+        "ffmpeg" | "hevc" | "h264" | "vc1" | "libsvtav1" | "libvmaf" | "libopus" | "libplacebo" => {
+            Some(ffmpeg_pkg)
+        }
         "makemkv" => match (os, pm) {
             ("macos", _) => Some("brew install --cask makemkv"),
             ("windows", _) => Some("winget install GuinpinSoft.MakeMKV"),
@@ -148,7 +204,49 @@ fn install_command(key: &str, os: &str, pm: Option<&str>) -> Option<&'static str
 
 #[cfg(test)]
 mod tests {
-    use super::{dependency_report, install_command};
+    use super::{can_decode, codec_display_name, dependency_report, install_command};
+
+    /// Rows from Fedora's `ffmpeg-free`, which encodes HEVC but cannot decode it.
+    const CODECS: &str = "\
+ D..... = Decoding supported
+ DEV.LS h264                 H.264 / AVC (decoders: libopenh264) (encoders: h264_qsv)
+ .EV.LS hevc                 H.265 / HEVC (encoders: hevc_amf hevc_nvenc)
+ ..V.L. vc1                  SMPTE VC-1
+ D.V.L. vp6                  On2 VP6";
+
+    #[test]
+    fn an_encoder_alone_does_not_count_as_a_decoder() {
+        assert_eq!(can_decode(CODECS, "h264"), Some(true));
+        assert_eq!(can_decode(CODECS, "vp6"), Some(true));
+        assert_eq!(can_decode(CODECS, "hevc"), Some(false));
+        assert_eq!(can_decode(CODECS, "vc1"), Some(false));
+    }
+
+    #[test]
+    fn an_unlisted_codec_or_unreadable_table_is_unknown_not_missing() {
+        assert_eq!(can_decode(CODECS, "vc1image"), None);
+        assert_eq!(can_decode("", "hevc"), None);
+    }
+
+    #[test]
+    fn codecs_are_named_as_users_know_them() {
+        assert_eq!(codec_display_name("hevc"), "HEVC (H.265)");
+        assert_eq!(codec_display_name("h264"), "H.264");
+        assert_eq!(codec_display_name("vc1"), "VC-1");
+        assert_eq!(codec_display_name("vvc"), "VVC");
+    }
+
+    #[test]
+    fn a_missing_decoder_on_fedora_is_fixed_from_rpm_fusion() {
+        for key in ["ffmpeg", "hevc", "h264", "vc1"] {
+            let command = install_command(key, "linux", Some("dnf")).unwrap();
+            assert!(command.contains("rpmfusion-free-release"), "{command}");
+            assert!(
+                command.ends_with("dnf install ffmpeg --allowerasing"),
+                "{command}"
+            );
+        }
+    }
 
     #[test]
     fn every_prerequisite_is_reported_once() {
@@ -161,11 +259,14 @@ mod tests {
             keys,
             [
                 "ffmpeg",
+                "h264",
+                "hevc",
                 "libopus",
                 "libplacebo",
                 "libsvtav1",
                 "libvmaf",
-                "makemkv"
+                "makemkv",
+                "vc1"
             ]
         );
     }

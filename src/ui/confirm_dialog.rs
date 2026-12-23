@@ -1,150 +1,118 @@
-use super::common::centered_rect;
-use crate::app::{App, ConfirmAction, Screen};
+use super::{common::wrapped_rows, dashboard};
+use crate::app::{App, ConfirmAction};
 use crate::i18n::{Msg, t};
 use ratatui::{
     Frame,
-    layout::{Alignment, Constraint, Direction, Layout},
-    style::{Color, Modifier, Style},
+    layout::{Constraint, Layout},
+    style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, Paragraph, Wrap},
+    widgets::{Padding, Paragraph, Wrap},
 };
 
-#[allow(clippy::too_many_lines)]
 pub fn render_confirm_dialog(f: &mut Frame, app: &App) {
+    let palette = app.palette;
     let Some((action, selected)) = &app.confirm_dialog else {
         return;
     };
 
     let lang = app.config.language;
     let (title, message) = match action {
-        ConfirmAction::CancelEncoding => (
-            format!(" {} ", t(lang, Msg::CancelEncodingTitle)),
-            t(lang, Msg::CancelEncodingPrompt),
-        ),
-        ConfirmAction::CancelDisc => (
-            format!(" {} ", t(lang, Msg::CancelDiscTitle)),
-            t(lang, Msg::CancelDiscPrompt),
-        ),
+        ConfirmAction::CancelEncoding => (Msg::CancelEncodingTitle, Msg::CancelEncodingPrompt),
+        ConfirmAction::CancelDisc => (Msg::CancelDiscTitle, Msg::CancelDiscPrompt),
         ConfirmAction::ExitApp => (
-            format!(" {} ", t(lang, Msg::ExitAppTitle)),
-            t(
-                lang,
-                if app.current_screen == Screen::Configuration && app.config_is_dirty() {
-                    Msg::ExitAppUnsavedPrompt
-                } else {
-                    Msg::ExitAppPrompt
-                },
-            ),
+            Msg::ExitAppTitle,
+            if app.config_is_dirty() {
+                Msg::ExitAppUnsavedPrompt
+            } else {
+                Msg::ExitAppPrompt
+            },
         ),
-        ConfirmAction::DiscardConfigChanges => (
-            format!(" {} ", t(lang, Msg::DiscardConfigTitle)),
-            t(lang, Msg::DiscardConfigPrompt),
-        ),
-        ConfirmAction::CancelAnalysis => (
-            format!(" {} ", t(lang, Msg::CancelAnalysisTitle)),
-            t(lang, Msg::CancelAnalysisPrompt),
-        ),
-        ConfirmAction::NewConversion => (
-            format!(" {} ", t(lang, Msg::NewConversion)),
-            t(lang, Msg::FinishResetPrompt),
-        ),
-        ConfirmAction::ClearFinishedRips => (
-            format!(" {} ", t(lang, Msg::ClearFinished)),
-            t(lang, Msg::ClearFinishedRipPrompt),
-        ),
-        ConfirmAction::RemoveRip(_) => (
-            format!(" {} ", t(lang, Msg::RemoveFromQueue)),
-            t(lang, Msg::RemoveRipPrompt),
-        ),
+        ConfirmAction::DiscardConfigChanges => (Msg::DiscardConfigTitle, Msg::DiscardConfigPrompt),
+        ConfirmAction::CancelAnalysis => (Msg::CancelAnalysisTitle, Msg::CancelAnalysisPrompt),
+        ConfirmAction::NewConversion => (Msg::NewConversion, Msg::FinishResetPrompt),
+        ConfirmAction::ClearFinishedRips => (Msg::ClearFinished, Msg::ClearFinishedRipPrompt),
+        ConfirmAction::RemoveRip(_) => (Msg::RemoveFromQueue, Msg::RemoveRipPrompt),
     };
 
-    // Calculate dialog area (wide/tall enough for longer, wrapped prompts).
-    // A centred dialog takes 40% of the height; a frame shorter than 18 rows
-    // is used whole, with the prompt above the buttons.
-    let area = if f.area().width < 50 || f.area().height < 18 {
-        f.area()
-    } else {
-        centered_rect(70, 40, f.area())
-    };
+    let message = t(lang, message);
+    let warning = Style::new().fg(palette.warning);
+    let panel = palette
+        .block(false)
+        .border_style(warning)
+        .title(format!(" {} ", t(lang, title)))
+        .title_style(warning.add_modifier(Modifier::BOLD));
 
-    // Clear area behind the dialog
-    f.render_widget(Clear, area);
-
-    // Dialog content
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(1),
-            Constraint::Min(3),
-            Constraint::Length(2),
-        ])
-        .margin(1)
-        .split(area);
-
-    // Dialog block
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(Color::Yellow))
-        .title(title)
-        .title_style(
-            Style::default()
-                .fg(Color::Yellow)
-                .add_modifier(Modifier::BOLD),
-        );
-    f.render_widget(block, area);
-
-    if area.height < 7 {
+    if f.area().height < 7 {
         let controls = Line::from(vec![
-            Span::styled("y", Style::default().fg(Color::Red)),
+            Span::styled("y", Style::new().fg(palette.danger)),
             Span::raw(format!(" {}  ", t(lang, Msg::Yes))),
-            Span::styled("n", Style::default().fg(Color::Green)),
+            Span::styled("n", Style::new().fg(palette.success)),
             Span::raw(format!(" {}", t(lang, Msg::No))),
         ]);
-        f.render_widget(
-            Paragraph::new(controls).alignment(Alignment::Center),
-            area.inner(ratatui::layout::Margin {
-                horizontal: 1,
-                vertical: 1,
-            }),
-        );
+        let inner = dashboard::dialog(f, panel, f.area().width, f.area().height);
+        f.render_widget(controls.centered(), inner);
         return;
     }
 
-    // Message
-    let msg = Paragraph::new(message)
-        .alignment(Alignment::Center)
-        .wrap(Wrap { trim: true });
-    f.render_widget(msg, chunks[1]);
-
-    // Buttons
-    let yes_style = if *selected {
-        Style::default()
-            .fg(Color::Black)
-            .bg(Color::Red)
-            .add_modifier(Modifier::BOLD)
-    } else {
-        Style::default().fg(Color::Red)
+    let width = match f.area().width {
+        narrow @ ..50 => narrow,
+        wide => (wide - 4).min(72),
     };
-
-    let no_style = if *selected {
-        Style::default().fg(Color::Green)
-    } else {
-        Style::default()
-            .fg(Color::Black)
-            .bg(Color::Green)
-            .add_modifier(Modifier::BOLD)
+    let text_width = width.saturating_sub(4);
+    // Quitting and discarding a draft send nothing, so they work while disconnected.
+    let mut keys = vec![
+        ("←→", Msg::Navigate),
+        ("Enter", Msg::Confirm),
+        ("Esc", Msg::No),
+    ];
+    if !matches!(
+        action,
+        ConfirmAction::ExitApp | ConfirmAction::DiscardConfigChanges
+    ) {
+        keys = dashboard::usable(app, &keys);
+    }
+    let help = dashboard::shortcuts(app, text_width, &keys);
+    let help_rows = u16::try_from(help.len()).unwrap_or_default();
+    let text_rows = wrapped_rows(message, text_width);
+    let inner = dashboard::dialog(
+        f,
+        panel.padding(Padding::horizontal(1)),
+        width,
+        text_rows + help_rows + 4,
+    );
+    // On a short frame the spacing and key hints yield to the prompt and buttons.
+    let spare = inner.height.saturating_sub(text_rows + 1);
+    let help_rows = if spare >= help_rows { help_rows } else { 0 };
+    let gap = u16::from(spare >= help_rows + 3);
+    let [_, text, _, buttons, _, footer] = Layout::vertical([
+        Constraint::Length(gap),
+        Constraint::Fill(1),
+        Constraint::Length(gap),
+        Constraint::Length(1),
+        Constraint::Length(gap),
+        Constraint::Length(help_rows),
+    ])
+    .areas(inner);
+    f.render_widget(
+        Paragraph::new(message).centered().wrap(Wrap { trim: true }),
+        text,
+    );
+    // Brackets mark the default without relying on color or reverse video.
+    let button = |label, chosen: bool, color| {
+        let label = t(lang, label);
+        if chosen {
+            Span::styled(format!("[ {label} ]"), palette.selected_on(color))
+        } else {
+            Span::styled(format!("  {label}  "), Style::new().fg(color))
+        }
     };
-
-    let buttons = Line::from(vec![
-        Span::styled("  ", Style::default()),
-        Span::styled(format!(" {} ", t(lang, Msg::Yes)), yes_style),
-        Span::raw("    "),
-        Span::styled(format!(" {} ", t(lang, Msg::No)), no_style),
-        Span::styled("  ", Style::default()),
+    let choices = Line::from(vec![
+        button(Msg::Yes, *selected, palette.danger),
+        Span::raw("  "),
+        button(Msg::No, !*selected, palette.success),
     ]);
-
-    let buttons_paragraph = Paragraph::new(buttons).alignment(Alignment::Center);
-    f.render_widget(buttons_paragraph, chunks[2]);
+    f.render_widget(choices.centered(), buttons);
+    f.render_widget(Paragraph::new(help), footer);
 }
 
 #[cfg(test)]

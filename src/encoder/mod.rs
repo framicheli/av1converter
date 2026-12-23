@@ -14,6 +14,7 @@ use crate::config::{AppConfig, VideoConfig};
 use crate::error::AppError;
 use crate::queue::SourceIdentity;
 use crate::tracks::OutputTracks;
+use crate::utils::DependencyStatus;
 use crate::verifier;
 use std::fs::File;
 use std::sync::atomic::AtomicBool;
@@ -280,6 +281,9 @@ pub fn run_encoding_pipeline(
         return FullEncodeResult::Error(
             t(config.language, Msg::ErrSourceChangedSinceAnalysis).to_string(),
         );
+    }
+    if !remux_only && let Err(e) = DependencyStatus::require_decoder(&metadata.codec_name) {
+        return FullEncodeResult::Error(e.message(config.language));
     }
     // The original stays open and fingerprinted for the whole pipeline; a file
     // that replaces it at the same path no longer matches.
