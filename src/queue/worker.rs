@@ -71,8 +71,7 @@ pub fn job_span(id: impl std::fmt::Display, file: &std::path::Path) -> tracing::
     tracing::info_span!("job", id = %id, file = %file.display())
 }
 
-/// Run the encoding worker in a separate thread
-#[allow(clippy::too_many_lines)]
+/// Run `jobs` one after another, reporting through `tx`.
 pub fn run_worker(
     jobs: Vec<WorkerJob>,
     config: &AppConfig,
@@ -87,8 +86,6 @@ pub fn run_worker(
         let _span = job_span(job.index, &job.input).entered();
         let _ = tx.send(WorkerMessage::Progress(job.index, 0.0));
 
-        let idx = job.index;
-
         // The pipeline takes `&str` paths; a non-UTF-8 path is reported as a
         // job error.
         let (Some(input_str), Some(output_str)) = (job.input.to_str(), job.output.to_str()) else {
@@ -99,16 +96,13 @@ pub fn run_worker(
             ));
             continue;
         };
-        let input_str = input_str.to_string();
-        let output_str = output_str.to_string();
-
-        let hooks = job_hooks(tx, idx);
+        let hooks = job_hooks(tx, job.index);
 
         // A pipeline panic becomes a per-job error and the session continues.
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             encoder::run_encoding_pipeline(
-                &input_str,
-                &output_str,
+                input_str,
+                output_str,
                 &job.source_identity,
                 &job.metadata,
                 job.tracks,

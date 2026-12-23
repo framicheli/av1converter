@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 /// AV1 encoders
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Encoder {
     /// NVIDIA NVENC
     Nvenc,
@@ -13,6 +13,7 @@ pub enum Encoder {
     /// AMD AMF
     Amf,
     /// SVT-AV1 software encoder
+    #[default]
     SvtAv1,
 }
 
@@ -52,13 +53,6 @@ impl Encoder {
             Self::SvtAv1 => 63,
             Self::Nvenc | Self::Qsv | Self::Amf => 51,
         }
-    }
-}
-
-/// Software encoding
-impl Default for Encoder {
-    fn default() -> Self {
-        Encoder::SvtAv1
     }
 }
 

@@ -306,7 +306,7 @@ fn video_duration_secs(stream: &VideoStream, format: Option<&FormatInfo>) -> f64
 }
 
 /// Parse an `HH:MM:SS.fraction` timestamp into seconds.
-fn parse_timestamp_secs(value: &str) -> Option<f64> {
+pub(crate) fn parse_timestamp_secs(value: &str) -> Option<f64> {
     let mut parts = value.trim().split(':');
     let hours = parts.next()?.parse::<f64>().ok()?;
     let minutes = parts.next()?.parse::<f64>().ok()?;
@@ -355,15 +355,9 @@ fn frame_rate_of(average: Option<&str>, real: Option<&str>) -> (u32, u32) {
 fn parse_frame_rate(rate_str: Option<&str>) -> (u32, u32) {
     rate_str
         .and_then(|s| {
-            let parts: Vec<&str> = s.split('/').collect();
-            if parts.len() == 2 {
-                let num = parts[0].parse::<u32>().ok()?;
-                let den = parts[1].parse::<u32>().ok()?;
-                if den > 0 {
-                    return Some((num, den));
-                }
-            }
-            None
+            let (num, den) = s.split_once('/')?;
+            let (num, den) = (num.parse().ok()?, den.parse().ok()?);
+            (den > 0).then_some((num, den))
         })
         .unwrap_or((0, 1))
 }
@@ -668,39 +662,32 @@ fn language_from_name(name: &str) -> Option<&'static str> {
 /// Pixel format of the first video stream of `path`. `None` when ffprobe
 /// cannot say.
 pub fn probe_video_pix_fmt(path: &str, cancel: &AtomicBool) -> Option<String> {
-    let args = [
-        "-v",
-        "error",
-        "-select_streams",
-        "V:0",
-        "-show_entries",
-        "stream=pix_fmt",
-        "-of",
-        "default=noprint_wrappers=1:nokey=1",
-        path,
-    ];
-    let output = run_ffprobe(&args, cancel).ok()?;
-    let pix_fmt = output.lines().next()?.trim();
-    (!pix_fmt.is_empty() && pix_fmt != "unknown").then(|| pix_fmt.to_string())
+    probe_video_entry(path, "stream=pix_fmt", cancel)
 }
 
 /// The `field_order` ffprobe reports for the first video stream, such as
 /// `progressive`, `tt` or `bb`. `None` when ffprobe reports none.
 pub fn probe_field_order(path: &str, cancel: &AtomicBool) -> Option<String> {
+    probe_video_entry(path, "stream=field_order", cancel)
+}
+
+/// The value of one `-show_entries` entry of the first video stream. `None`
+/// when it is missing or `unknown`.
+fn probe_video_entry(path: &str, entry: &str, cancel: &AtomicBool) -> Option<String> {
     let args = [
         "-v",
         "error",
         "-select_streams",
         "V:0",
         "-show_entries",
-        "stream=field_order",
+        entry,
         "-of",
         "default=noprint_wrappers=1:nokey=1",
         path,
     ];
     let output = run_ffprobe(&args, cancel).ok()?;
-    let order = output.lines().next()?.trim();
-    (!order.is_empty() && order != "unknown").then(|| order.to_string())
+    let value = output.lines().next()?.trim();
+    (!value.is_empty() && value != "unknown").then(|| value.to_string())
 }
 
 /// Streams of a file that an encode does not pick by track selection.

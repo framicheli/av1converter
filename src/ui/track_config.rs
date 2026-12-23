@@ -1,9 +1,10 @@
 use super::common::{truncate_end, wrapped_rows};
 use super::dashboard;
 use super::icons::Icon;
+use super::theme::Palette;
 use crate::analyzer::{DvMode, HdrType};
 use crate::app::{App, TrackFocus};
-use crate::i18n::{Msg, t};
+use crate::i18n::{Language, Msg, t};
 use crate::queue::{EncodingJob, JobStatus};
 use ratatui::{
     Frame,
@@ -250,7 +251,7 @@ fn track_keys(app: &App) -> Vec<(&'static str, Msg)> {
 }
 
 /// The dynamic range, with the profile and chosen conversion for Dolby Vision.
-fn hdr_display(job: &EncodingJob, lang: crate::i18n::Language) -> String {
+fn hdr_display(job: &EncodingJob, lang: Language) -> String {
     let Some(meta) = job.metadata.as_ref() else {
         return t(lang, Msg::Unknown).to_string();
     };
@@ -353,10 +354,10 @@ struct AudioRow {
 }
 
 fn create_audio_track_item(
-    palette: super::theme::Palette,
+    palette: Palette,
     row: &AudioRow,
     is_cursor: bool,
-    lang: crate::i18n::Language,
+    lang: Language,
     width: u16,
 ) -> ListItem<'static> {
     let checkbox = match (row.selected, row.opus_kbps) {
@@ -398,10 +399,10 @@ struct SubtitleRow {
 }
 
 fn create_subtitle_track_item(
-    palette: super::theme::Palette,
+    palette: Palette,
     row: &SubtitleRow,
     is_cursor: bool,
-    lang: crate::i18n::Language,
+    lang: Language,
     width: u16,
 ) -> ListItem<'static> {
     let checkbox = if row.selected { "[x]" } else { "[ ]" };

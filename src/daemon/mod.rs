@@ -14,7 +14,7 @@ use crate::queue::{
     run_worker,
 };
 use crate::utils::DependencyStatus;
-use state::{DaemonState, EncodeSession, SharedState, is_terminal, lock};
+use state::{DaemonState, EncodeSession, SharedState, lock};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -345,13 +345,7 @@ pub fn run_daemon(mut config: AppConfig, migrate: bool) -> Result<(), AppError> 
         let mut state = lock(&shared);
         (state.encode_worker.take(), state.disc_worker.take())
     };
-    let mut worker_handles = Vec::new();
-    if let Some(handle) = encode_worker {
-        worker_handles.push(handle);
-    }
-    if let Some(handle) = disc_worker {
-        worker_handles.push(handle);
-    }
+    let worker_handles = encode_worker.into_iter().chain(disc_worker).collect();
     if !join_within(worker_handles, SHUTDOWN_GRACE) {
         warn!("encode/disc workers did not finish within the shutdown grace");
     }
@@ -467,7 +461,7 @@ fn restore_state(
                 // too when a newly tightened root excludes it.
                 job.path = std::path::PathBuf::from("<outside browse_root>");
                 job.output_path = None;
-                if !is_terminal(&job.status) {
+                if !job.status.is_terminal() {
                     job.status = JobStatus::Error {
                         message: "Saved job is outside the configured browse root".to_string(),
                     };
@@ -720,7 +714,7 @@ fn add_paths(
     let queued_paths: Vec<std::path::PathBuf> = lock(shared)
         .queue
         .jobs_with_ids()
-        .filter(|(_, job)| !is_terminal(&job.status))
+        .filter(|(_, job)| !job.status.is_terminal())
         .map(|(_, job)| job.path.clone())
         .collect();
     let mut existing: std::collections::HashSet<std::path::PathBuf> = queued_paths
@@ -756,7 +750,7 @@ fn add_paths(
         for (_, job) in state
             .queue
             .jobs_with_ids()
-            .filter(|(_, job)| !is_terminal(&job.status))
+            .filter(|(_, job)| !job.status.is_terminal())
         {
             if !queued_paths.contains(&job.path) {
                 existing.insert(job.path.clone());
@@ -793,15 +787,14 @@ fn add_paths(
                 job.status = JobStatus::Analyzing;
                 let id = state.queue.push(job);
                 to_analyze.push((id, p));
-                added += 1;
             } else {
                 job.status = JobStatus::Error {
                     message: "File path contains non-UTF-8 characters".to_string(),
                 };
                 state.queue.state.error_count += 1;
                 state.queue.push(job);
-                added += 1;
             }
+            added += 1;
         }
     }
 
@@ -876,9 +869,8 @@ fn apply_analysis_result(shared: &SharedState, id: u64, result: Result<AnalysisR
                 state.queue.state.error_count += 1;
                 return;
             }
-            // Mirrors `App::maybe_open_dv_dialog`, shared with the web API.
             if !is_av1 && hdr_type == HdrType::DolbyVision {
-                job.dv_mode = Some(api::resolved_dv_mode(encoder, dv_profile));
+                job.dv_mode = Some(crate::queue::job::resolved_dv_mode(encoder, dv_profile));
             }
             job.status = JobStatus::AwaitingConfig;
             info!("Analyzed {}", job.path.display());
@@ -1038,8 +1030,8 @@ fn maybe_start_session(shared: &SharedState, worker_tx: &Sender<WorkerMessage>) 
     }));
 }
 
-/// Apply one worker message: mirrors the TUI's `process_progress_messages`,
-/// but translates the session-local index to a stable job id first.
+/// Apply one worker message, translating its session-local index to a stable
+/// job id.
 #[allow(clippy::too_many_lines)]
 fn apply_worker_message(shared: &SharedState, msg: WorkerMessage) {
     let mut state = lock(shared);
@@ -1144,7 +1136,7 @@ fn apply_worker_message(shared: &SharedState, msg: WorkerMessage) {
         WorkerMessage::Cancelled => {
             for &id in &session_ids {
                 if let Some(job) = state.queue.job_by_id_mut(id)
-                    && !is_terminal(&job.status)
+                    && !job.status.is_terminal()
                 {
                     job.status = JobStatus::Skipped {
                         reason: "Cancelled".to_string(),
@@ -1163,7 +1155,7 @@ fn apply_worker_message(shared: &SharedState, msg: WorkerMessage) {
         state
             .queue
             .job_by_id(id)
-            .is_none_or(|job| is_terminal(&job.status))
+            .is_none_or(|job| job.status.is_terminal())
     });
     let encode_worker = if all_done {
         state.encoding_active = false;
@@ -2129,7 +2121,7 @@ pub(crate) mod tests {
         let (mut saved, _) = crate::queue::state::load(&queue_file);
         assert!(matches!(saved.state.jobs[0].status, JobStatus::Pending));
         crate::queue::state::resume(&mut saved);
-        assert!(!is_terminal(&saved.state.jobs[0].status));
+        assert!(!saved.state.jobs[0].status.is_terminal());
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -36,6 +36,7 @@
 - Selecting a folder with no videos no longer leaves the file explorer waiting for results.
 - Concurrent launches now wait for one daemon to initialize. `--status` reports when it is still starting. A busy port, invalid configuration or unavailable `browse_root` no longer triggers queue recovery or staging cleanup.
 - On Windows, `--stop` and `--restart` check that the stop event still belongs to the selected daemon before signalling it.
+- The error for an output file that appears during an encode uses the interface language on filesystems without hard links too.
 
 ### Breaking changes
 

@@ -1,5 +1,7 @@
+use crate::analyzer::ffprobe::parse_timestamp_secs;
 use crate::encoder::command_builder::{EncodingParams, build_ffmpeg_args};
 use crate::i18n::{Msg, t};
+use crate::utils::child::pid_alive;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -26,8 +28,6 @@ fn partial_output_path(output: &str, tag: &str) -> String {
     };
     parent.join(name).to_string_lossy().into_owned()
 }
-
-pub(crate) use crate::utils::child::pid_alive;
 
 /// Scratch files left next to `output` by an encode that never finished, as
 /// produced by [`partial_output_path`]. The match is by shape — both halves of
@@ -140,9 +140,8 @@ pub fn encode_video(
     };
     let mut encode_params = params.clone();
     encode_params.output.clone_from(&partial);
-    let args = build_ffmpeg_args(&encode_params);
+    let mut args = build_ffmpeg_args(&encode_params);
 
-    // Create progress file
     let progress_file = match crate::utils::scratch_path(&format!("av1c_progress_{tag}.txt")) {
         Ok(path) => path,
         Err(e) => {
@@ -156,7 +155,6 @@ pub fn encode_video(
     }
 
     // Insert progress args after -nostdin
-    let mut args = args;
     args.insert(2, "-progress".to_string());
     args.insert(3, progress_file.to_string_lossy().to_string());
 
@@ -178,7 +176,6 @@ pub fn encode_video(
         }
     };
 
-    // Start FFmpeg
     let mut ffmpeg = Command::new("ffmpeg");
     ffmpeg
         .args(&args)
@@ -205,7 +202,7 @@ pub fn encode_video(
             cancel_flag,
             &partial,
             &stderr_path,
-            params.remux_only.then(|| params.input.clone()).as_ref(),
+            params.remux_only.then_some(params.input.as_str()),
             params.lang,
         )
     }))
@@ -215,7 +212,6 @@ pub fn encode_video(
         EncodeResult::Error("encode panicked".to_string())
     });
 
-    // Cleanup
     let _ = std::fs::remove_file(&progress_file);
     let _ = std::fs::remove_file(&stderr_path);
 
@@ -271,7 +267,7 @@ fn publish_partial(partial: &str, output: &str, lang: crate::i18n::Language) -> 
                     }
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    Err(t(crate::i18n::Language::English, Msg::ErrOutputAppeared).to_string())
+                    Err(t(lang, Msg::ErrOutputAppeared).to_string())
                 }
                 Err(e) => Err(format!("Failed to move the encoded file into place: {e}")),
             }
@@ -280,7 +276,6 @@ fn publish_partial(partial: &str, output: &str, lang: crate::i18n::Language) -> 
 }
 
 /// Run the encoding loop with progress updates
-///
 #[allow(clippy::too_many_arguments)]
 fn run_encode_loop(
     child: &mut Child,
@@ -291,7 +286,7 @@ fn run_encode_loop(
     cancel_flag: &AtomicBool,
     output: &str,
     stderr_path: &Path,
-    remux_input: Option<&String>,
+    remux_input: Option<&str>,
     lang: crate::i18n::Language,
 ) -> EncodeResult {
     // For remux jobs, estimate the final output size from the source file size.
@@ -301,7 +296,6 @@ fn run_encode_loop(
         .filter(|&len| len > 0);
 
     loop {
-        // Check cancellation
         if cancel_flag.load(Ordering::Acquire) {
             crate::utils::child::kill_and_wait(child);
             let _ = std::fs::remove_file(output);
@@ -343,7 +337,6 @@ fn run_encode_loop(
             }
         }
 
-        // Check if FFmpeg finished
         match child.try_wait() {
             Ok(Some(status)) => {
                 crate::utils::child::ChildGuard::unregister(child.id());
@@ -496,19 +489,7 @@ fn parse_progress_time_secs(line: &str) -> Option<f64> {
 }
 
 fn parse_out_time_secs(line: &str) -> Option<f64> {
-    let value = line.strip_prefix("out_time=")?.trim();
-    let mut parts = value.split(':');
-
-    let hours = parts.next()?.parse::<f64>().ok()?;
-    let minutes = parts.next()?.parse::<f64>().ok()?;
-    let seconds = parts.next()?.parse::<f64>().ok()?;
-
-    if parts.next().is_some() {
-        return None;
-    }
-
-    let total = hours * 3600.0 + minutes * 60.0 + seconds;
-    (total > 0.0).then_some(total)
+    parse_timestamp_secs(line.strip_prefix("out_time=")?).filter(|secs| *secs > 0.0)
 }
 
 #[cfg(test)]
@@ -553,6 +534,30 @@ mod tests {
         .unwrap();
         assert_eq!(std::fs::read(&output).unwrap(), b"encoded");
         assert!(!partial.exists());
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A missing partial makes the hard link fail, which takes the copy path.
+    #[test]
+    fn the_copy_fallback_reports_an_existing_output_in_the_interface_language() {
+        let dir = std::env::temp_dir().join(format!("av1c_publish_lang_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let output = dir.join("out.mkv");
+        std::fs::write(&output, b"someone else's file").unwrap();
+
+        let lang = crate::i18n::Language::Italian;
+        let result = publish_partial(
+            dir.join("missing.mkv").to_str().unwrap(),
+            output.to_str().unwrap(),
+            lang,
+        );
+        assert_eq!(
+            result,
+            Err(crate::i18n::t(lang, crate::i18n::Msg::ErrOutputAppeared).to_string())
+        );
+        assert_eq!(std::fs::read(&output).unwrap(), b"someone else's file");
 
         let _ = std::fs::remove_dir_all(dir);
     }

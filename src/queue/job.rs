@@ -377,7 +377,7 @@ impl EncodingJob {
 /// and a file reachable by two routes is listed once.
 #[cfg(all(test, unix))]
 pub fn collect_video_files(dir: &Path, paths: &mut Vec<PathBuf>) {
-    collect_video_files_impl(dir, paths, None, None);
+    let _ = collect_video_files_result(dir, paths, None, None);
 }
 
 pub fn collect_video_files_cancellable_result(
@@ -398,16 +398,7 @@ pub fn collect_video_files_within(
     let Ok(root) = root.canonicalize() else {
         return;
     };
-    collect_video_files_impl(dir, paths, Some(&root), cancel);
-}
-
-fn collect_video_files_impl(
-    dir: &Path,
-    paths: &mut Vec<PathBuf>,
-    root: Option<&Path>,
-    cancel: Option<&std::sync::atomic::AtomicBool>,
-) {
-    let _ = collect_video_files_result(dir, paths, root, cancel);
+    let _ = collect_video_files_result(dir, paths, Some(&root), cancel);
 }
 
 fn collect_video_files_result(
@@ -480,28 +471,22 @@ fn output_key(path: &Path) -> PathBuf {
 /// Make every generated output distinct from every queued source and output.
 /// Terminal, encoding, and verifying jobs keep their output path.
 pub fn make_output_paths_unique(jobs: &mut [EncodingJob]) {
+    let keeps_output = |status: &JobStatus| {
+        status.is_terminal()
+            || matches!(
+                status,
+                JobStatus::Searching { .. } | JobStatus::Encoding { .. } | JobStatus::Verifying
+            )
+    };
     let mut used: HashSet<PathBuf> = jobs.iter().map(|job| output_key(&job.path)).collect();
     used.extend(
         jobs.iter()
-            .filter(|job| {
-                job.status.is_terminal()
-                    || matches!(
-                        job.status,
-                        JobStatus::Searching { .. }
-                            | JobStatus::Encoding { .. }
-                            | JobStatus::Verifying
-                    )
-            })
+            .filter(|job| keeps_output(&job.status))
             .filter_map(|job| job.output_path.as_deref().map(output_key)),
     );
 
     for job in jobs {
-        if job.status.is_terminal()
-            || matches!(
-                job.status,
-                JobStatus::Searching { .. } | JobStatus::Encoding { .. } | JobStatus::Verifying
-            )
-        {
+        if keeps_output(&job.status) {
             continue;
         }
         let Some(output) = job.output_path.clone() else {
@@ -609,7 +594,6 @@ pub(crate) fn language_canonical(tag: &str) -> Option<&'static str> {
 /// Select audio and subtitle tracks based on configured language preferences,
 /// then apply the configured audio default to whatever was selected.
 pub fn auto_select_tracks(job: &mut EncodingJob, config: &TrackPresetConfig, audio: &AudioConfig) {
-    // Audio tracks
     let preferred_audio: Vec<usize> = job
         .audio_tracks
         .iter()
@@ -632,7 +616,6 @@ pub fn auto_select_tracks(job: &mut EncodingJob, config: &TrackPresetConfig, aud
         job.audio_tracks.first().map_or_default(|t| vec![t.index])
     };
 
-    // Subtitle tracks
     let preferred_subs: Vec<usize> = job
         .subtitle_tracks
         .iter()

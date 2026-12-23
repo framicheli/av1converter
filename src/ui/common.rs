@@ -170,8 +170,6 @@ pub fn create_menu_item(
     ListItem::new(format!("{prefix}{text}")).style(style)
 }
 
-pub use crate::i18n::quality_description as get_quality_description;
-
 #[cfg(test)]
 mod tests {
     use super::{truncate_end, wrapped_rows};

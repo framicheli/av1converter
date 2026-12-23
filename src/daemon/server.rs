@@ -15,7 +15,7 @@ const MAX_BODY: u64 = 1024 * 1024;
 /// Bind the HTTP server, failing early (e.g. port already in use).
 pub fn bind(listen: &str) -> Result<Server, AppError> {
     Server::http(listen)
-        .map_err(|e| AppError::CommandExecution(format!("Failed to bind web server: {e}")))
+        .map_err(|e| AppError::CommandExecution(format!("Failed to bind HTTP server: {e}")))
 }
 
 /// Accept loop. Several of these run at once; state mutations only hold the
@@ -136,7 +136,6 @@ fn blocks_on_shutdown(method: &Method, path: &str) -> bool {
     method == &Method::Post
 }
 
-#[allow(clippy::too_many_lines)]
 fn handle_request(
     mut request: Request,
     shared: &SharedState,

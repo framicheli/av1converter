@@ -630,7 +630,6 @@ fn main() -> io::Result<()> {
         std::process::exit(1);
     });
 
-    // Setup terminal
     enable_raw_mode()?;
     let mut stdout = io::stdout();
     if let Err(e) = execute!(stdout, EnterAlternateScreen) {
@@ -646,7 +645,6 @@ fn main() -> io::Result<()> {
         }
     };
 
-    // Create app and run
     let mut app = create_app(config, addr, &first);
     if io::stdout().is_terminal() {
         spawn_terminal_watch();
@@ -654,7 +652,6 @@ fn main() -> io::Result<()> {
     let res = run_app(&mut terminal, &mut app);
     utils::remove_scratch_dir_if_empty();
 
-    // Restore terminal
     let restore = restore_terminal();
     res?;
     restore
@@ -899,9 +896,7 @@ fn handle_dv_dialog_key(app: &mut App, key: KeyCode) {
 }
 
 fn execute_confirm_action(app: &mut App, action: ConfirmAction) {
-    // The dialog was already taken before this call. Cancel is gated on live
-    // work: a confirm that raced with completion is a no-op, and the missing
-    // dialog is not itself treated as stale.
+    // Confirming a cancel after the work has finished does nothing.
     let still_active = match action {
         ConfirmAction::CancelEncoding => app.encoding_active,
         ConfirmAction::CancelAnalysis => app.analysis_active(),
@@ -912,23 +907,17 @@ fn execute_confirm_action(app: &mut App, action: ConfirmAction) {
         return;
     }
     match action {
-        ConfirmAction::CancelEncoding => {
-            app.cancel_encoding();
-        }
+        ConfirmAction::CancelEncoding => app.cancel_encoding(),
         ConfirmAction::CancelDisc => app.cancel_disc_operation(),
         ConfirmAction::ExitApp => app.should_quit = true,
         ConfirmAction::DiscardConfigChanges => {
             app.discard_settings();
             app.navigate_to_home();
         }
-        ConfirmAction::CancelAnalysis => {
-            app.cancel_analysis();
-        }
+        ConfirmAction::CancelAnalysis => app.cancel_analysis(),
         ConfirmAction::NewConversion => app.new_conversion(),
         ConfirmAction::RemoveRip(index) => app.remove_job(index),
-        ConfirmAction::ClearFinishedRips => {
-            app.clear_finished();
-        }
+        ConfirmAction::ClearFinishedRips => app.clear_finished(),
     }
 }
 
@@ -1077,7 +1066,7 @@ fn handle_track_config_key(app: &mut App, key: KeyCode) {
 
     match key {
         KeyCode::Char('A') => app.apply_track_config_to_remaining(),
-        KeyCode::Esc => app.cancel_track_config(),
+        KeyCode::Esc => app.navigate_to_queue(),
         KeyCode::Left | KeyCode::Char('h') => app.step_track_config_job(false),
         KeyCode::Right | KeyCode::Char('l') => app.step_track_config_job(true),
         KeyCode::Tab => {
@@ -1209,18 +1198,7 @@ fn handle_queue_key(app: &mut App, key: KeyCode) {
         KeyCode::Up | KeyCode::Char('k') => app.queue_move_cursor(false),
         KeyCode::Down | KeyCode::Char('j') => app.queue_move_cursor(true),
         KeyCode::Char('K') => app.queue_move_selected_up(),
-        KeyCode::Char('C') if app.can_clear_finished() => {
-            if app
-                .queue
-                .jobs
-                .iter()
-                .any(|job| job.temporary && job.status.is_terminal())
-            {
-                app.confirm_dialog = Some((ConfirmAction::ClearFinishedRips, false));
-            } else {
-                app.clear_finished();
-            }
-        }
+        KeyCode::Char('C') if app.can_clear_finished() => app.request_clear_finished(),
         KeyCode::Char('x') | KeyCode::Delete if app.can_remove_job(app.queue_cursor) => {
             if app.queue.jobs[app.queue_cursor].temporary {
                 app.confirm_dialog = Some((ConfirmAction::RemoveRip(app.queue_cursor), false));
@@ -1415,7 +1393,6 @@ fn commit_config_edit(app: &mut App) {
         ConfigField::SubtitleLanguages => {
             app.config.tracks.preferred_subtitle_languages = parse_lang_list(&value);
         }
-        // Validated network fields.
         ConfigField::DaemonBindAddress => {
             if value.parse::<std::net::IpAddr>().is_err() {
                 app.set_timed_error(t(app.config.language, Msg::InvalidAddress), 5);

@@ -19,11 +19,6 @@ pub struct EncodingParams {
     /// The source carries HDR10+ dynamic metadata.
     pub hdr10_plus: bool,
     pub tracks: OutputTracks,
-    /// Source frame rate. Not passed to ffmpeg: timestamps pass through.
-    #[allow(dead_code)]
-    pub frame_rate_num: u32,
-    #[allow(dead_code)]
-    pub frame_rate_den: u32,
     pub svt_preset: u8,
     pub nvenc_preset: String,
     pub remux_only: bool,
@@ -81,8 +76,6 @@ impl EncodingParams {
             hdr10_static: metadata.hdr10_static,
             hdr10_plus: metadata.hdr10_plus,
             tracks,
-            frame_rate_num: metadata.frame_rate_num,
-            frame_rate_den: metadata.frame_rate_den,
             svt_preset: config.performance.svt_preset,
             nvenc_preset: config.performance.nvenc_preset.clone(),
             remux_only,
@@ -124,7 +117,7 @@ impl EncodingParams {
 
     /// Dolby Vision profile 5 converted to HDR10 through a libplacebo
     /// tone-mapping pass; the source pixels are in Dolby's IPT color space
-    fn needs_dv_tonemap(&self) -> bool {
+    pub fn needs_dv_tonemap(&self) -> bool {
         self.hdr_type == HdrType::DolbyVision
             && self.dv_mode == DvMode::ToHdr10
             && self.dv_profile == Some(5)
@@ -213,12 +206,9 @@ pub fn build_ffmpeg_args(params: &EncodingParams) -> Vec<String> {
         args.extend(build_audio_args(&params.tracks.audio));
         args.extend(build_subtitle_args(&params.subtitle_codecs));
     } else {
-        // Video encoder
         args.extend(["-c:v".to_string(), params.encoder.ffmpeg_name().to_string()]);
 
-        // Build the video filter chain as an explicit filter graph.
-        let vf = build_video_filter(params);
-        args.extend(["-vf".to_string(), vf]);
+        args.extend(["-vf".to_string(), build_video_filter(params)]);
 
         // Source timestamps pass through unchanged, variable frame rate included.
         args.extend(["-fps_mode".to_string(), "passthrough".to_string()]);
@@ -228,7 +218,6 @@ pub fn build_ffmpeg_args(params: &EncodingParams) -> Vec<String> {
         args.extend(build_audio_args(&params.tracks.audio));
         args.extend(build_subtitle_args(&params.subtitle_codecs));
 
-        // Encoder-specific quality parameters
         args.extend(get_quality_params(params));
 
         // HDR/color parameters (metadata only, filter is handled above)
@@ -283,10 +272,6 @@ pub fn build_sample_args(
 /// Per-stream audio codec options, in output stream order. Every mapped stream
 /// gets an explicit `-c:a:N`, never a global `-c:a` with overrides.
 fn build_audio_args(plan: &[AudioStreamPlan]) -> Vec<String> {
-    if plan.is_empty() {
-        return Vec::new();
-    }
-
     let mut args = Vec::new();
     for (n, stream) in plan.iter().enumerate() {
         match stream.opus_kbps {
@@ -481,16 +466,14 @@ fn build_video_filter(params: &EncodingParams) -> String {
     let mut filters: Vec<String> = params.picture_chain().into_iter().collect();
     filters.push("format=yuv420p10le".to_string());
 
-    if params.hdr_type == HdrType::DolbyVision {
-        // Cross-compatible profiles (7/8) have a PQ or HLG (8.4) BT.2020 base
-        // layer, or a BT.709 SDR one (8.2), often left untagged in the source.
-        // Keep-DV profile 5 stays in Dolby's own space and is left alone.
-        if params.dv_profile != Some(5) {
-            let [primaries, trc, matrix] = params.dv_base_color();
-            filters.push(format!(
-                "setparams=colorspace={matrix}:color_primaries={primaries}:color_trc={trc}"
-            ));
-        }
+    // Cross-compatible profiles (7/8) have a PQ or HLG (8.4) BT.2020 base
+    // layer, or a BT.709 SDR one (8.2), often left untagged in the source.
+    // Keep-DV profile 5 stays in Dolby's own space and is left alone.
+    if params.hdr_type == HdrType::DolbyVision && params.dv_profile != Some(5) {
+        let [primaries, trc, matrix] = params.dv_base_color();
+        filters.push(format!(
+            "setparams=colorspace={matrix}:color_primaries={primaries}:color_trc={trc}"
+        ));
     }
 
     filters.join(",")
@@ -534,8 +517,6 @@ mod tests {
             hdr10_static: None,
             hdr10_plus: false,
             tracks: OutputTracks::default(),
-            frame_rate_num: 24000,
-            frame_rate_den: 1001,
             svt_preset: 6,
             nvenc_preset: "p4".to_string(),
             remux_only: false,

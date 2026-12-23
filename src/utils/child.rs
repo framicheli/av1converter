@@ -3,17 +3,12 @@
 
 use std::collections::HashMap;
 use std::process::{Child, Command};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{LazyLock, Mutex};
 
-static LIVE: OnceLock<Mutex<HashMap<u32, Option<u64>>>> = OnceLock::new();
-
-fn live() -> &'static Mutex<HashMap<u32, Option<u64>>> {
-    LIVE.get_or_init(|| Mutex::new(HashMap::new()))
-}
+static LIVE: LazyLock<Mutex<HashMap<u32, Option<u64>>>> = LazyLock::new(Mutex::default);
 
 fn lock() -> std::sync::MutexGuard<'static, HashMap<u32, Option<u64>>> {
-    live()
-        .lock()
+    LIVE.lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
@@ -127,7 +122,7 @@ fn pid_exists_windows(pid: u32) -> bool {
 
 #[cfg(unix)]
 pub(crate) fn kill_pid(pid: u32) {
-    // Negative pid: the group created by [`configure`].
+    // Negative pid: the group created by [`spawn`].
     let _ = unsafe { libc::kill(-pid.cast_signed(), libc::SIGKILL) };
 }
 

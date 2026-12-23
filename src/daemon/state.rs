@@ -1,6 +1,6 @@
 use crate::config::AppConfig;
 use crate::disc::{DiscDrive, DiscSource, DiscTitle};
-use crate::queue::{EncodingJob, JobStatus, QueueState};
+use crate::queue::{EncodingJob, QueueState};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -119,11 +119,6 @@ impl Default for DaemonQueue {
     fn default() -> Self {
         Self::new()
     }
-}
-
-/// Whether a job status is terminal (will never change again).
-pub fn is_terminal(status: &JobStatus) -> bool {
-    status.is_terminal()
 }
 
 /// One `run_worker` invocation. Worker messages carry an index into the
@@ -357,7 +352,7 @@ mod tests {
     fn moving_a_ready_job_keeps_its_id_attached() {
         let mut q = queue_with(2);
         for job in &mut q.state.jobs {
-            job.status = JobStatus::Ready;
+            job.status = crate::queue::JobStatus::Ready;
         }
 
         assert!(q.move_ready_up(2));

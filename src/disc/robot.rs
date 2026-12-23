@@ -175,7 +175,7 @@ fn stream_summary(attrs: &BTreeMap<u32, String>) -> String {
 /// The file name `MakeMKV` reports for `title` while ripping it, if this is that
 /// line. The name is taken as a bare file name by the caller, never as a path.
 pub fn output_file_name(fields: &[String], title: u32) -> Option<String> {
-    if num(fields, 0)? != title || num(fields, 1)? != attr::OUTPUT_FILE_NAME {
+    if num::<u32>(fields, 0)? != title || num::<u32>(fields, 1)? != attr::OUTPUT_FILE_NAME {
         return None;
     }
     fields
@@ -187,8 +187,8 @@ pub fn output_file_name(fields: &[String], title: u32) -> Option<String> {
 /// Overall completion from `PRGV:current,total,max`, as a percentage.
 #[allow(clippy::cast_precision_loss)] // progress counters are well under 2^53
 pub fn progress_percent(fields: &[String]) -> Option<f64> {
-    let total: u64 = num64(fields, 1)?;
-    let max: u64 = num64(fields, 2)?;
+    let total: u64 = num(fields, 1)?;
+    let max: u64 = num(fields, 2)?;
     if max == 0 {
         return None;
     }
@@ -207,11 +207,7 @@ fn parse_duration(value: &str) -> Duration {
     Duration::from_secs(secs)
 }
 
-fn num(fields: &[String], index: usize) -> Option<u32> {
-    fields.get(index)?.trim().parse().ok()
-}
-
-fn num64(fields: &[String], index: usize) -> Option<u64> {
+fn num<T: std::str::FromStr>(fields: &[String], index: usize) -> Option<T> {
     fields.get(index)?.trim().parse().ok()
 }
 

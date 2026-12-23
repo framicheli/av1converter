@@ -788,8 +788,6 @@ fn bool_display(lang: crate::i18n::Language, v: bool) -> String {
     t(lang, if v { Msg::Yes } else { Msg::No }).to_string()
 }
 
-// ── Rendering ────────────────────────────────────────────────────────────────
-
 /// Localized label for a dependency report key.
 fn dep_label(key: &str) -> Msg {
     match key {

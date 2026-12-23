@@ -1,8 +1,8 @@
-use super::common::{get_quality_description, translate_reason, wrapped_rows};
+use super::common::{translate_reason, wrapped_rows};
 use super::dashboard::{self, filename, stage};
 use super::icons::Icon;
 use crate::app::App;
-use crate::i18n::{Language, Msg, t};
+use crate::i18n::{Language, Msg, quality_description, t};
 use crate::queue::{EncodingJob, JobStatus};
 use crate::utils::{format_duration, format_file_size};
 use ratatui::{
@@ -63,11 +63,7 @@ pub fn render_finish(f: &mut Frame, app: &mut App) {
     } else {
         body
     };
-    let Some(job) = app
-        .queue
-        .jobs
-        .get(app.finish_cursor.min(count.saturating_sub(1)))
-    else {
+    let Some(job) = app.queue.jobs.get(app.finish_cursor) else {
         return;
     };
     let panel = palette
@@ -204,7 +200,7 @@ fn result_lines(app: &App, job: &EncodingJob, width: usize) -> Vec<Line<'static>
     match &job.status {
         JobStatus::DoneWithVmaf { score } => lines.push(field(
             "VMAF",
-            format!("{score:.1} ({})", get_quality_description(lang, *score)),
+            format!("{score:.1} ({})", quality_description(lang, *score)),
             p.vmaf(*score),
         )),
         JobStatus::QualityWarning {

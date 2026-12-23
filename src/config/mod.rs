@@ -387,8 +387,7 @@ impl AppConfig {
     fn load_from_file(path: &std::path::Path) -> Result<Self, AppError> {
         let content = std::fs::read_to_string(path)
             .map_err(|e| AppError::Config(format!("Failed to read config file: {e}")))?;
-        let config: AppConfig = toml::from_str(&content)?;
-        Ok(config)
+        Ok(toml::from_str(&content)?)
     }
 
     /// Get the default configuration file path

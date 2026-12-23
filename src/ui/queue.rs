@@ -1,4 +1,4 @@
-use super::common::{translate_reason, wrapped_rows};
+use super::common::{translate_reason, truncate_end, wrapped_rows};
 use super::dashboard::{self, filename, progress, stage};
 use crate::app::{App, DiscState};
 use crate::i18n::{Language, Msg, t};
@@ -168,10 +168,7 @@ fn create_queue_item(
         } if room >= 36 => {
             let first = message.lines().next().unwrap_or_default();
             (
-                format!(
-                    ": {}",
-                    super::common::truncate_end(first, (room - 26).min(36))
-                ),
+                format!(": {}", truncate_end(first, (room - 26).min(36))),
                 color,
             )
         }
@@ -285,13 +282,10 @@ fn render_detail(f: &mut Frame, app: &App, area: Rect, job: &EncodingJob) -> u16
     let mut rest = Rect::new(start.x, start.y, start.width, inner.bottom() - start.y);
     let explanation = outcome(job, lang);
     let reserved = if explanation.is_some() { 3 } else { 0 };
-    if rest.height > reserved {
-        let info = media_info(job, lang, rest.height.saturating_sub(reserved));
-        for line in info {
-            f.render_widget(Line::styled(line, Style::new().fg(p.muted)), rest);
-            rest.y += 1;
-            rest.height -= 1;
-        }
+    for line in media_info(job, lang, rest.height.saturating_sub(reserved)) {
+        f.render_widget(Line::styled(line, Style::new().fg(p.muted)), rest);
+        rest.y += 1;
+        rest.height -= 1;
     }
     let Some(text) = explanation else { return 0 };
     let max_scroll = wrapped_rows(&text, rest.width).saturating_sub(rest.height);

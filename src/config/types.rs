@@ -160,7 +160,7 @@ pub struct EncodingPreset {
 impl EncodingPreset {
     /// Shift every quality value by `delta` (a higher value means lower quality
     /// and smaller files). Film grain synthesis is left untouched.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    #[allow(clippy::cast_sign_loss)]
     fn shifted(&self, delta: i16) -> EncodingPreset {
         // Clamped to 0..=63 before the cast to u8.
         let adj = |v: u8| -> u8 { (i16::from(v) + delta).clamp(0, 63) as u8 };
@@ -243,26 +243,6 @@ impl From<PartialPresets> for EncodingPresetsConfig {
     }
 }
 
-fn default_full_hd_dv() -> EncodingPreset {
-    EncodingPreset {
-        crf: 20,
-        film_grain: 3,
-        nvenc_cq: 21,
-        qsv_quality: 20,
-        amf_quality: 21,
-    }
-}
-
-fn default_uhd_dv() -> EncodingPreset {
-    EncodingPreset {
-        crf: 20,
-        film_grain: 4,
-        nvenc_cq: 20,
-        qsv_quality: 20,
-        amf_quality: 20,
-    }
-}
-
 impl EncodingPresetsConfig {
     /// Balanced presets — identical to the built-in defaults.
     pub fn medium() -> Self {
@@ -338,7 +318,13 @@ impl Default for EncodingPresetsConfig {
                 qsv_quality: 23,
                 amf_quality: 23,
             },
-            full_hd_dv: default_full_hd_dv(),
+            full_hd_dv: EncodingPreset {
+                crf: 20,
+                film_grain: 3,
+                nvenc_cq: 21,
+                qsv_quality: 20,
+                amf_quality: 21,
+            },
             uhd: EncodingPreset {
                 crf: 23,
                 film_grain: 4,
@@ -353,7 +339,13 @@ impl Default for EncodingPresetsConfig {
                 qsv_quality: 22,
                 amf_quality: 22,
             },
-            uhd_dv: default_uhd_dv(),
+            uhd_dv: EncodingPreset {
+                crf: 20,
+                film_grain: 4,
+                nvenc_cq: 20,
+                qsv_quality: 20,
+                amf_quality: 20,
+            },
         }
     }
 }
@@ -439,10 +431,9 @@ impl DaemonConfig {
 
     /// Bind addresses that expose the daemon beyond this machine.
     pub fn binds_publicly(&self) -> bool {
-        match self.bind_address.parse::<std::net::IpAddr>() {
-            Ok(ip) => !ip.is_loopback(),
-            Err(_) => false,
-        }
+        self.bind_address
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| !ip.is_loopback())
     }
 
     /// Public bind without the explicit insecure-LAN opt-in.

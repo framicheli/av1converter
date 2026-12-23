@@ -175,7 +175,7 @@ fn vmaf_graph(
 /// only that stretch of the original is the reference. Honours `cancel_flag`
 /// as encoding does: the ffmpeg process is killed and its log file cleaned
 /// up.
-#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 pub fn calculate_vmaf(
     original: &Path,
     encoded: &Path,
@@ -283,7 +283,6 @@ pub fn calculate_vmaf(
         return Err(vmaf_failure(stderr));
     }
 
-    // Read result then remove
     let vmaf_data = std::fs::File::open(&json_output)
         .map(std::io::BufReader::new)
         .map_err(|e| AppError::Vmaf(format!("Failed to read VMAF output: {e}")))

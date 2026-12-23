@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use tracing::warn;
 
 /// Overall queue state
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct QueueState {
     pub jobs: Vec<EncodingJob>,
@@ -30,20 +30,7 @@ pub struct QueueState {
 
 impl QueueState {
     pub fn new() -> Self {
-        Self {
-            jobs: Vec::new(),
-            current_job_index: 0,
-            config_job_index: 0,
-            start_time: None,
-            end_time: None,
-            total_jobs_to_encode: 0,
-            converted_count: 0,
-            skipped_count: 0,
-            cancelled_count: 0,
-            error_count: 0,
-            encoding_progress_done: 0,
-            cleared_saved_bytes: 0,
-        }
+        Self::default()
     }
 
     pub fn elapsed_time(&self) -> Option<Duration> {
@@ -99,17 +86,7 @@ impl QueueState {
 
     /// Check if all jobs are in a terminal state
     pub fn all_completed(&self) -> bool {
-        self.jobs.iter().all(|j| {
-            matches!(
-                j.status,
-                JobStatus::Done
-                    | JobStatus::DoneWithVmaf { .. }
-                    | JobStatus::DoneVmafFailed { .. }
-                    | JobStatus::Skipped { .. }
-                    | JobStatus::Error { .. }
-                    | JobStatus::QualityWarning { .. }
-            )
-        })
+        self.jobs.iter().all(|job| job.status.is_terminal())
     }
 
     /// Net byte change across completed jobs, including removed jobs.
@@ -128,7 +105,7 @@ impl QueueState {
         )
     }
 
-    /// Move a ready job up one queue position. Work in every other state stays pinned.
+    /// Whether the job at `index` and the one above it are both ready.
     pub fn can_move_ready_up(&self, index: usize) -> bool {
         index > 0
             && self
@@ -141,6 +118,7 @@ impl QueueState {
                 .is_some_and(|job| matches!(job.status, JobStatus::Ready))
     }
 
+    /// Move a ready job up one queue position. Work in every other state stays pinned.
     pub fn move_ready_up(&mut self, index: usize) -> Option<usize> {
         let previous = index.checked_sub(1)?;
         if !self.can_move_ready_up(index) {
@@ -177,12 +155,6 @@ impl QueueState {
     }
 }
 
-impl Default for QueueState {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 /// The queue as it is written to disk, carrying the stable HTTP ids across a
 /// restart.
 #[derive(Serialize, Deserialize)]
@@ -206,7 +178,7 @@ impl Default for PersistedQueue {
 
 impl PersistedQueue {
     /// Whether the id list lines up with the jobs it indexes: one unique id
-    /// per job, all below `next_id`. [`load`] discards a file that fails this.
+    /// per job. [`load`] discards a file that fails this.
     fn is_consistent(&self) -> bool {
         let unique: std::collections::HashSet<_> = self.ids.iter().collect();
         self.ids.len() == self.state.jobs.len() && unique.len() == self.ids.len()
@@ -283,9 +255,7 @@ pub fn load(path: &Path) -> (PersistedQueue, Option<PathBuf>) {
     }
     let preserved = preserve_unreadable(path);
     let bak = path.with_extension("json.bak");
-    if bak != *path
-        && let Some(queue) = read_queue(&bak)
-    {
+    if let Some(queue) = read_queue(&bak) {
         warn!("Recovered the queue from {}", bak.display());
         return (queue, preserved);
     }
@@ -347,8 +317,7 @@ fn preserve_unreadable(path: &Path) -> Option<PathBuf> {
 /// Reconcile a queue reloaded from disk with a process that has just started.
 ///
 /// In-flight states settle by whether the job carries metadata, not by the
-/// status it was frozen in: a session start stamps `Pending` on every job it
-/// claims.
+/// status it was frozen in.
 ///
 /// - `Encoding` — the `.part` scratch file is deleted and the job re-queued to
 ///   encode from the start. The destination is untouched: the scratch file is

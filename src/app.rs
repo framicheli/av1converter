@@ -5,6 +5,7 @@ use crate::config::appearance::Appearance;
 use crate::config::{AppConfig, Encoder};
 use crate::daemon::client::{ClientError, ClientEvent, ClientRequest, RequestKind};
 use crate::disc::{DiscDrive, DiscSource, DiscTitle};
+use crate::i18n::{Msg, t};
 use crate::queue::{EncodingJob, JobStatus, QueueState, is_video_file};
 use crate::ui::theme::ColorDepth;
 use crate::utils::DependencyStatus;
@@ -330,8 +331,7 @@ impl App {
         }
         app.session.was_analyzing = app.analysis_active();
         if let Some(kept) = &first.unreadable_queue {
-            let msg = crate::i18n::t(app.config.language, crate::i18n::Msg::QueueUnreadable)
-                .replace("{path}", kept);
+            let msg = t(app.config.language, Msg::QueueUnreadable).replace("{path}", kept);
             app.set_message(&msg);
         }
         app.load_appearance();
@@ -367,7 +367,6 @@ impl App {
 
     /// The status line shown while the attached daemon is blocked.
     fn blocked_status(&self) -> Option<String> {
-        use crate::i18n::{Msg, t};
         let remote = &self.session;
         let lang = self.config.language;
         if let Some(version) = &remote.version_mismatch {
@@ -428,9 +427,8 @@ impl App {
             if let Some(status) = &after {
                 // A failed save and loss of connection can arrive in the same poll.
                 if mixed_save_failed {
-                    let message =
-                        crate::i18n::t(self.config.language, crate::i18n::Msg::AppearanceOnlySaved)
-                            .replace("{error}", status);
+                    let message = t(self.config.language, Msg::AppearanceOnlySaved)
+                        .replace("{error}", status);
                     self.set_timed_error(&message, 6);
                 } else {
                     self.set_message(status);
@@ -460,11 +458,8 @@ impl App {
                     ClientError::Http { status: 401, .. } => self.session.token_rejected = true,
                     ClientError::Http { error, .. } => self.set_timed_error(error, 5),
                     ClientError::Unreachable(_) | ClientError::BadResponse(_) => {
-                        let message = crate::i18n::t(
-                            self.config.language,
-                            crate::i18n::Msg::DaemonRequestFailed,
-                        )
-                        .replace("{error}", &error.to_string());
+                        let message = t(self.config.language, Msg::DaemonRequestFailed)
+                            .replace("{error}", &error.to_string());
                         self.set_timed_error(&message, 5);
                     }
                 }
@@ -478,8 +473,7 @@ impl App {
             RequestKind::AddPreview => self.accept_previewed_files(&value),
             RequestKind::ClearFinished => {
                 let removed = value["removed"].as_u64().unwrap_or(0);
-                let message = crate::i18n::t(lang, crate::i18n::Msg::RemovedFinished)
-                    .replace("{n}", &removed.to_string());
+                let message = t(lang, Msg::RemovedFinished).replace("{n}", &removed.to_string());
                 self.set_timed_success(&message, 3);
             }
             RequestKind::SetTracks => self.tracks_applied(&value),
@@ -503,15 +497,15 @@ impl App {
             RequestKind::ServiceSet => {
                 let installed = value["enabled"].as_bool().unwrap_or(false);
                 let msg = if installed {
-                    crate::i18n::Msg::DaemonServiceInstalled
+                    Msg::DaemonServiceInstalled
                 } else {
-                    crate::i18n::Msg::DaemonServiceUninstalled
+                    Msg::DaemonServiceUninstalled
                 };
-                self.set_timed_success(crate::i18n::t(lang, msg), 5);
+                self.set_timed_success(t(lang, msg), 5);
             }
             RequestKind::Add | RequestKind::AddFolder => {
                 if value["added"].as_u64() == Some(0) {
-                    self.set_timed_message(crate::i18n::t(lang, crate::i18n::Msg::NothingAdded), 4);
+                    self.set_timed_message(t(lang, Msg::NothingAdded), 4);
                 }
             }
             RequestKind::Remove
@@ -615,8 +609,8 @@ impl App {
         }
         if apply_to_remaining {
             let count = applied["applied"].as_u64().unwrap_or(1);
-            let message = crate::i18n::t(self.config.language, crate::i18n::Msg::TracksApplied)
-                .replace("{n}", &count.to_string());
+            let message =
+                t(self.config.language, Msg::TracksApplied).replace("{n}", &count.to_string());
             self.navigate_to_queue();
             self.set_timed_success(&message, 4);
             return;
@@ -635,8 +629,7 @@ impl App {
         if restarted {
             self.leave_previous_run();
             if let Some(kept) = &snapshot.unreadable_queue {
-                let msg = crate::i18n::t(self.config.language, crate::i18n::Msg::QueueUnreadable)
-                    .replace("{path}", kept);
+                let msg = t(self.config.language, Msg::QueueUnreadable).replace("{path}", kept);
                 self.set_message(&msg);
             }
         }
@@ -693,10 +686,7 @@ impl App {
 
         if edited_index == Some(None) {
             let lang = self.config.language;
-            self.set_timed_error(
-                crate::i18n::t(lang, crate::i18n::Msg::JobRemovedByDaemon),
-                5,
-            );
+            self.set_timed_error(t(lang, Msg::JobRemovedByDaemon), 5);
             self.navigate_to_queue();
         }
         if was_encoding && !snapshot.encoding_active && self.follows_background_work() {
@@ -734,10 +724,7 @@ impl App {
         }
         if self.current_screen == Screen::TrackConfig {
             let lang = self.config.language;
-            self.set_timed_error(
-                crate::i18n::t(lang, crate::i18n::Msg::DaemonRestartedEditDiscarded),
-                5,
-            );
+            self.set_timed_error(t(lang, Msg::DaemonRestartedEditDiscarded), 5);
             self.navigate_to_queue();
         }
     }
@@ -803,10 +790,7 @@ impl App {
             (None, MessageKind::Info)
         } else {
             (
-                Some(
-                    crate::i18n::t(config.language, crate::i18n::Msg::EncoderUnavailable)
-                        .to_string(),
-                ),
+                Some(t(config.language, Msg::EncoderUnavailable).to_string()),
                 MessageKind::Warning,
             )
         };
@@ -994,7 +978,7 @@ impl App {
             return;
         }
         if self.saved_config.encoder != Encoder::SvtAv1 {
-            let msg = crate::i18n::t(self.config.language, crate::i18n::Msg::DvRequiresSvt);
+            let msg = t(self.config.language, Msg::DvRequiresSvt);
             self.set_timed_message(msg, 3);
             return;
         }
@@ -1264,12 +1248,10 @@ impl App {
                     self.enter_directory();
                 } else if is_video_file(&selected) {
                     if self.selected_files.is_empty() {
-                        // Single file
                         if self.append_jobs(vec![selected]) {
                             self.analyze_jobs();
                         }
                     } else {
-                        // Multi-file — include current file and go to confirmation
                         if !self.selected_files.contains(&selected) {
                             self.selected_files.push(selected);
                         }
@@ -1315,7 +1297,7 @@ impl App {
     }
 
     fn scan_folder(&mut self, folder: &Path, recursive: bool) {
-        let scanning = crate::i18n::t(self.config.language, crate::i18n::Msg::ScanningFiles);
+        let scanning = t(self.config.language, Msg::ScanningFiles);
         let remote = &mut self.session;
         if remote.pending_folder.is_some() {
             return;
@@ -1351,7 +1333,7 @@ impl App {
         self.clear_message();
         if paths.is_empty() {
             self.session.pending_folder = None;
-            let msg = crate::i18n::t(self.config.language, crate::i18n::Msg::NoVideoFiles);
+            let msg = t(self.config.language, Msg::NoVideoFiles);
             self.set_message(msg);
         } else if self.append_jobs(paths) {
             if self.queue.jobs.len() - self.batch_start == 1 {
@@ -1478,10 +1460,6 @@ impl App {
         self.send_track_selection(true);
     }
 
-    pub fn cancel_track_config(&mut self) {
-        self.navigate_to_queue();
-    }
-
     /// Move to the previous (`forward = false`) or next (`forward = true`)
     /// configurable job in the batch, skipping jobs that never get a track
     /// config step (errored or skipped during analysis). No-op at either end.
@@ -1503,8 +1481,7 @@ impl App {
             };
             idx = next;
 
-            let configurable = self.is_track_configurable(idx);
-            if configurable {
+            if self.is_track_configurable(idx) {
                 self.queue.config_job_index = idx;
                 self.reset_track_config_cursor();
                 return;
@@ -1623,7 +1600,7 @@ impl App {
             return;
         }
         if self.disc_selected.is_empty() {
-            self.set_message(crate::i18n::t(lang, crate::i18n::Msg::DiscNothingSelected));
+            self.set_message(t(lang, Msg::DiscNothingSelected));
             return;
         }
         let body = match &self.disc_source {
@@ -1714,26 +1691,30 @@ impl App {
         !self.work_active() && self.queue.jobs.iter().any(|job| job.status.is_terminal())
     }
 
-    pub fn clear_finished(&self) {
-        let confirm = self
-            .queue
-            .jobs
-            .iter()
-            .any(|job| job.temporary && job.status.is_terminal());
-        self.send_to_daemon(ClientRequest::ClearFinished(json!({"confirm": confirm})));
-    }
-
-    pub fn new_conversion(&mut self) {
-        if self
-            .queue
+    /// Whether clearing finished jobs would delete ripped titles.
+    fn has_finished_rips(&self) -> bool {
+        self.queue
             .jobs
             .iter()
             .any(|job| job.temporary && job.status.is_terminal())
-        {
+    }
+
+    pub fn clear_finished(&self) {
+        let confirm = self.has_finished_rips();
+        self.send_to_daemon(ClientRequest::ClearFinished(json!({"confirm": confirm})));
+    }
+
+    /// Clear finished jobs, asking first when ripped titles would be deleted.
+    pub fn request_clear_finished(&mut self) {
+        if self.has_finished_rips() {
             self.confirm_dialog = Some((ConfirmAction::ClearFinishedRips, false));
         } else {
             self.clear_finished();
         }
+    }
+
+    pub fn new_conversion(&mut self) {
+        self.request_clear_finished();
         self.navigate_to_home();
     }
 }
@@ -1888,7 +1869,6 @@ pub(crate) mod tests {
         let (_queue, kept) = crate::queue::state::load(&queue_file);
         let kept = kept.expect("the file is kept");
         let expected = {
-            use crate::i18n::{Msg, t};
             t(AppConfig::default().language, Msg::QueueUnreadable)
                 .replace("{path}", &kept.display().to_string())
         };
@@ -1969,10 +1949,7 @@ pub(crate) mod tests {
         assert_eq!(app.current_screen, Screen::Queue);
         assert_eq!(
             app.message.as_deref(),
-            Some(crate::i18n::t(
-                app.config.language,
-                crate::i18n::Msg::JobRemovedByDaemon
-            ))
+            Some(t(app.config.language, Msg::JobRemovedByDaemon))
         );
         assert_eq!(app.message_kind, MessageKind::Error);
     }
@@ -2182,10 +2159,7 @@ pub(crate) mod tests {
         app.process_client_events();
 
         assert!(!remote(&app).reachable);
-        let retrying = crate::i18n::t(
-            app.config.language,
-            crate::i18n::Msg::DaemonUnreachableRetrying,
-        );
+        let retrying = t(app.config.language, Msg::DaemonUnreachableRetrying);
         assert_eq!(app.message.as_deref(), Some(retrying));
 
         events
@@ -2392,7 +2366,7 @@ pub(crate) mod tests {
         assert_eq!(
             app.message.as_deref(),
             Some(
-                crate::i18n::t(app.config.language, crate::i18n::Msg::RemovedFinished)
+                t(app.config.language, Msg::RemovedFinished)
                     .replace("{n}", "1")
                     .as_str()
             )
@@ -2837,7 +2811,7 @@ pub(crate) mod tests {
         assert_eq!(
             app.message.as_deref(),
             Some(
-                crate::i18n::t(app.config.language, crate::i18n::Msg::TracksApplied)
+                t(app.config.language, Msg::TracksApplied)
                     .replace("{n}", "2")
                     .as_str()
             )
@@ -2854,7 +2828,7 @@ pub(crate) mod tests {
         app.queue.jobs[0].path.clone_from(&file);
         app.queue.jobs[0].temporary = true;
 
-        app.cancel_track_config();
+        app.navigate_to_queue();
 
         assert!(file.exists());
         assert_eq!(app.queue.jobs.len(), 2);
@@ -3348,10 +3322,7 @@ pub(crate) mod tests {
         assert!(!app.folder_scan_active());
         assert_eq!(
             app.message.as_deref(),
-            Some(crate::i18n::t(
-                app.config.language,
-                crate::i18n::Msg::NoVideoFiles
-            ))
+            Some(t(app.config.language, Msg::NoVideoFiles))
         );
     }
 
@@ -3496,7 +3467,7 @@ pub(crate) mod tests {
         assert_eq!(
             app.message.as_deref(),
             Some(
-                crate::i18n::t(app.config.language, crate::i18n::Msg::DaemonVersionMismatch)
+                t(app.config.language, Msg::DaemonVersionMismatch)
                     .replace("{daemon}", "0.0.1-old")
                     .replace("{tui}", env!("CARGO_PKG_VERSION"))
                     .as_str()
@@ -3511,7 +3482,7 @@ pub(crate) mod tests {
         events.send(ClientEvent::TokenRejected).unwrap();
         app.process_client_events();
 
-        let rejected = crate::i18n::t(app.config.language, crate::i18n::Msg::DaemonTokenRejected);
+        let rejected = t(app.config.language, Msg::DaemonTokenRejected);
         assert!(app.daemon_blocked());
         assert!(remote(&app).reachable);
         assert_eq!(app.message.as_deref(), Some(rejected));
@@ -3538,10 +3509,7 @@ pub(crate) mod tests {
         assert!(remote(&app).token_rejected);
         assert_eq!(
             app.message.as_deref(),
-            Some(crate::i18n::t(
-                app.config.language,
-                crate::i18n::Msg::DaemonTokenRejected
-            ))
+            Some(t(app.config.language, Msg::DaemonTokenRejected))
         );
     }
 
@@ -3648,10 +3616,7 @@ pub(crate) mod tests {
             );
             assert_eq!(
                 app.message.as_deref(),
-                Some(crate::i18n::t(
-                    app.config.language,
-                    crate::i18n::Msg::NothingAdded
-                ))
+                Some(t(app.config.language, Msg::NothingAdded))
             );
 
             let (mut app, _sent, events) = attached_app();

@@ -1,9 +1,8 @@
-use super::state::{SharedState, is_terminal, lock};
+use super::state::{SharedState, lock};
 use crate::analyzer::{DvMode, HdrType};
 use crate::config::{AppConfig, Encoder};
 use crate::disc::worker::DiscEvent;
 use crate::i18n::{Msg, t};
-pub use crate::queue::job::resolved_dv_mode;
 use crate::queue::job::{apply_to_remaining, apply_track_config};
 use crate::queue::{
     EncodingJob, JobStatus, collect_video_files_cancellable_result, collect_video_files_within,
@@ -508,9 +507,9 @@ pub fn queue_remove(shared: &SharedState, body: &Value) -> (u16, Value) {
         return (400, json!({"error": "missing 'id'"}));
     };
     let mut state = lock(shared);
-    if state.queue.job_by_id(id).is_none() {
+    let Some(job) = state.queue.job_by_id(id) else {
         return (404, json!({"error": "unknown job id"}));
-    }
+    };
     if state.in_active_session(id) {
         return (
             409,
@@ -519,25 +518,14 @@ pub fn queue_remove(shared: &SharedState, body: &Value) -> (u16, Value) {
     }
     // A `Ripping` job is owned by the disc worker and stays while the
     // extraction runs.
-    if state
-        .queue
-        .job_by_id(id)
-        .is_some_and(|job| matches!(job.status, JobStatus::Ripping { .. }))
-    {
+    if matches!(job.status, JobStatus::Ripping { .. }) {
         return (
             409,
             json!({"error": t(state.config.language, Msg::ErrJobRipping)}),
         );
     }
-    let was_ready = state
-        .queue
-        .job_by_id(id)
-        .is_some_and(|job| matches!(job.status, JobStatus::Ready));
-    let staged = state
-        .queue
-        .job_by_id(id)
-        .filter(|job| job.temporary)
-        .map(|job| job.path.clone());
+    let was_ready = matches!(job.status, JobStatus::Ready);
+    let staged = job.temporary.then(|| job.path.clone());
     state.queue.remove(id);
     if was_ready {
         let remaining_ready = state
@@ -638,7 +626,7 @@ pub fn queue_clear_finished(shared: &SharedState, body: &Value) -> (u16, Value) 
     let finished: Vec<(u64, Option<PathBuf>)> = state
         .queue
         .jobs_with_ids()
-        .filter(|(_, job)| is_terminal(&job.status))
+        .filter(|(_, job)| job.status.is_terminal())
         .map(|(id, job)| (id, job.temporary.then(|| job.path.clone())))
         .collect();
     let confirmed = body.get("confirm").and_then(Value::as_bool) == Some(true);
@@ -647,7 +635,7 @@ pub fn queue_clear_finished(shared: &SharedState, body: &Value) -> (u16, Value) 
         return (
             409,
             json!({
-                "error": crate::i18n::t(lang, crate::i18n::Msg::ClearFinishedRipPrompt),
+                "error": t(lang, Msg::ClearFinishedRipPrompt),
                 "needs_confirm": true,
             }),
         );
@@ -769,7 +757,7 @@ fn redacted(config: &AppConfig) -> Value {
 pub fn discs_list(shared: &SharedState) -> (u16, Value) {
     // The listing claims the drive the same way a scan or rip does: one
     // makemkvcon at a time.
-    let config = {
+    let (config, cancel) = {
         let mut state = lock(shared);
         if state
             .shutting_down
@@ -793,7 +781,6 @@ pub fn discs_list(shared: &SharedState) -> (u16, Value) {
         state.disc.cancel_flag = Some(cancel.clone());
         (state.config.clone(), cancel)
     };
-    let (config, cancel) = config;
     let _claim = DiscClaim(shared.clone());
 
     let bin = match crate::disc::find_makemkvcon(&config) {
@@ -1137,7 +1124,7 @@ fn merged_settings(
         .as_deref()
         .filter(|dir| !dir.is_empty());
     if directory.is_none() && !config.output.same_directory {
-        return Err(crate::i18n::t(config.language, Msg::OutputDirectoryInvalid).to_string());
+        return Err(t(config.language, Msg::OutputDirectoryInvalid).to_string());
     }
     // Ripped files encode into the output directory whatever `same_directory` says.
     // A directory unchanged from the live config, under the same browse root, is
@@ -1154,7 +1141,7 @@ fn merged_settings(
             } else {
                 Msg::OutputDirectoryOutsideBrowseRoot
             };
-            return Err(crate::i18n::t(config.language, msg).to_string());
+            return Err(t(config.language, msg).to_string());
         };
         config.output.output_directory = Some(path.to_string_lossy().into_owned());
     }
@@ -1172,7 +1159,7 @@ fn restore_live_settings(live: &AppConfig, error: &str) -> (u16, Value) {
                 500,
                 json!({"error": format!(
                     "{}: {e}",
-                    crate::i18n::t(live.language, Msg::SettingsRestoreFailed)
+                    t(live.language, Msg::SettingsRestoreFailed)
                 )}),
             )
         }
@@ -1200,7 +1187,7 @@ pub fn settings_post(shared: &SharedState, body: &Value, local_request: bool) ->
             .jobs
             .iter()
             // Finished jobs may have had their source deleted.
-            .filter(|job| !is_terminal(&job.status))
+            .filter(|job| !job.status.is_terminal())
             .map(|job| (job.path.clone(), job.output_path.clone(), job.temporary))
             .collect();
         (state.config.clone(), paths, state.bound_publicly)
@@ -1212,7 +1199,7 @@ pub fn settings_post(shared: &SharedState, body: &Value, local_request: bool) ->
     if bound_publicly && config.daemon.browse_root.is_empty() {
         return (
             400,
-            json!({"error": crate::i18n::t(config.language, Msg::BrowseRootRequired)}),
+            json!({"error": t(config.language, Msg::BrowseRootRequired)}),
         );
     }
     if let Some(error) = crate::config::queue_conflict(&live, &config, &job_paths, within_root) {
@@ -1237,7 +1224,7 @@ pub fn settings_post(shared: &SharedState, body: &Value, local_request: bool) ->
         .jobs
         .iter()
         .filter(|job| {
-            !is_terminal(&job.status) && !job_paths.iter().any(|(path, ..)| *path == job.path)
+            !job.status.is_terminal() && !job_paths.iter().any(|(path, ..)| *path == job.path)
         })
         .map(|job| (job.path.clone(), job.output_path.clone(), job.temporary))
         .collect();
@@ -1252,10 +1239,7 @@ pub fn settings_post(shared: &SharedState, body: &Value, local_request: bool) ->
     let output_changed = state.config.output != config.output;
     let mut saved = redacted(&config);
     if output_directory_missing {
-        saved["_warning"] = json!(crate::i18n::t(
-            config.language,
-            crate::i18n::Msg::OutputDirectoryMissing
-        ));
+        saved["_warning"] = json!(t(config.language, Msg::OutputDirectoryMissing));
     }
     state.config = config;
     if let Some(available) = encoder_available {

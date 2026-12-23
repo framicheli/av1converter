@@ -310,7 +310,6 @@ pub fn run_encoding_pipeline(
         None
     };
 
-    // Encoding parameters
     let mut params = EncodingParams::from_metadata(
         input,
         output,
@@ -351,7 +350,8 @@ pub fn run_encoding_pipeline(
         total_frames *= 0.8;
     }
 
-    let tone_mapped = skips_vmaf(&params);
+    // Tone-mapped pixels differ from the source by design.
+    let tone_mapped = params.needs_dv_tonemap();
     if tone_mapped && config.quality.vmaf_enabled {
         info!("Skipping VMAF: DV profile 5 tone-mapped output is not comparable");
     }
@@ -411,7 +411,6 @@ pub fn run_encoding_pipeline(
             return FullEncodeResult::Cancelled;
         }
 
-        // Notify the UI for VMAF verification phase
         let vmaf_threshold = if verifies {
             if let Some(cb) = hooks.before_vmaf.as_mut() {
                 cb();
@@ -786,21 +785,12 @@ fn run_vmaf_check(
     }
 }
 
-/// DV profile 5 → HDR10 is a tone-mapping pass: the output pixels differ from
-/// the source and VMAF is not comparable.
-fn skips_vmaf(params: &EncodingParams) -> bool {
-    params.hdr_type == HdrType::DolbyVision
-        && params.dv_profile == Some(5)
-        && params.dv_mode == DvMode::ToHdr10
-}
-
 #[cfg(test)]
 mod tests {
     use super::verifier;
     use super::{
         DvMode, EncodingParams, HdrType, KeepReason, SourceIdentity, VideoMetadata, flush_to_disk,
         hdr10_plus_keep_reason, is_yuv420_within_10_bit, keep_source_reason, picture_keep_reason,
-        skips_vmaf,
     };
     use crate::analyzer::picture::{Crop, FieldTreatment, PictureFilter};
     use crate::config::VideoConfig;
@@ -1106,7 +1096,7 @@ mod tests {
             Vec::new(),
         );
         assert_eq!(params.dv_mode, DvMode::ToHdr10);
-        assert!(skips_vmaf(&params));
+        assert!(params.needs_dv_tonemap());
     }
 
     #[test]

@@ -13,16 +13,16 @@ mod queue;
 pub mod theme;
 mod track_config;
 
-pub use config_screen::{render_config_screen, render_deps_screen};
-pub use confirm_dialog::render_confirm_dialog;
-pub use disc::{render_disc_drives, render_disc_titles};
-pub use dv_dialog::render_dv_dialog;
-pub use explorer::render_explorer;
-pub use file_confirm::render_file_confirm;
-pub use finish::render_finish;
-pub use home::render_home;
-pub use queue::render_queue;
-pub use track_config::render_track_config;
+use config_screen::{render_config_screen, render_deps_screen};
+use confirm_dialog::render_confirm_dialog;
+use disc::{render_disc_drives, render_disc_titles};
+use dv_dialog::render_dv_dialog;
+use explorer::render_explorer;
+use file_confirm::render_file_confirm;
+use finish::render_finish;
+use home::render_home;
+use queue::render_queue;
+use track_config::render_track_config;
 
 pub fn terminal_too_small(screen: crate::app::Screen, area: ratatui::layout::Rect) -> bool {
     let (width, height) = min_size(screen);

@@ -14,7 +14,7 @@ impl DependencyStatus {
 
     /// Whether this `FFmpeg` build can run VMAF verification.
     pub fn vmaf_available() -> bool {
-        check_vmaf_available()
+        check_filter_available("libvmaf")
     }
 
     /// Whether this `FFmpeg` build can encode Opus. Like `libvmaf`, not part
@@ -96,11 +96,6 @@ fn check_encoder_available(name: &str) -> bool {
                 // flags. Descriptions are not matched.
                 .any(|l| l.split_whitespace().nth(1) == Some(name))
         })
-}
-
-/// Check if VMAF is available in `FFmpeg`
-fn check_vmaf_available() -> bool {
-    check_filter_available("libvmaf")
 }
 
 /// Check whether `FFmpeg` was built with a given filter

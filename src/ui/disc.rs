@@ -91,22 +91,11 @@ pub fn render_disc_titles(f: &mut Frame, app: &mut App) {
         .and_then(|source| source.label())
         .unwrap_or(t(lang, Msg::Unknown));
     let disc = truncate_end(disc, usize::from(area.width / 2));
+    let busy = |message| Some((palette.busy(Icon::Busy), t(lang, message), palette.warning));
     let state = match &app.disc_state {
-        DiscState::Scanning => Some((
-            palette.busy(Icon::Busy),
-            t(lang, Msg::DiscScanning),
-            palette.warning,
-        )),
-        DiscState::Discovering => Some((
-            palette.busy(Icon::Busy),
-            t(lang, Msg::DiscDiscovering),
-            palette.warning,
-        )),
-        DiscState::Cancelling => Some((
-            palette.busy(Icon::Busy),
-            t(lang, Msg::Cancelling),
-            palette.warning,
-        )),
+        DiscState::Scanning => busy(Msg::DiscScanning),
+        DiscState::Discovering => busy(Msg::DiscDiscovering),
+        DiscState::Cancelling => busy(Msg::Cancelling),
         DiscState::Failed(message) => {
             Some((palette.icon(Icon::Error), message.as_str(), palette.danger))
         }
