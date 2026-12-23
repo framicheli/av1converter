@@ -7,10 +7,10 @@ use crate::config::{AppConfig, AudioMode, CrfMode, EncodingPreset, QualityPreset
 use crate::i18n::{Msg, t};
 use ratatui::{
     Frame,
-    layout::{Constraint, Layout},
+    layout::{Constraint, Layout, Rect},
     style::Style,
     text::{Line, Span},
-    widgets::{List, ListItem, ListState, Paragraph, Wrap},
+    widgets::{Gauge, List, ListItem, ListState, Paragraph, Wrap},
 };
 
 /// How a config item's value is changed.
@@ -989,7 +989,7 @@ pub fn render_config_screen(f: &mut Frame, app: &App) {
 }
 
 /// A static example, never connected to job progress.
-fn render_theme_preview(f: &mut Frame, app: &App, area: ratatui::layout::Rect) {
+fn render_theme_preview(f: &mut Frame, app: &App, area: Rect) {
     let p = app.palette;
     let lang = app.config.language;
     let block = p
@@ -1031,9 +1031,7 @@ fn render_theme_preview(f: &mut Frame, app: &App, area: ratatui::layout::Rect) {
         labels,
     );
     f.render_widget(
-        ratatui::widgets::Gauge::default()
-            .gauge_style(p.progress())
-            .percent(60),
+        Gauge::default().gauge_style(p.progress()).percent(60),
         gauge,
     );
 }
@@ -1475,7 +1473,7 @@ mod tests {
             .iter()
             .position(|item| item.field == ConfigField::Theme)
             .unwrap();
-        app.preview_theme(Theme::CatppuccinLatte);
+        app.preview_appearance(|draft| draft.theme = Theme::CatppuccinLatte);
         assert_eq!(selected_config_hint(&app), Some(Msg::ThemeHint));
         for lang in crate::i18n::Language::ALL {
             app.config.language = lang;

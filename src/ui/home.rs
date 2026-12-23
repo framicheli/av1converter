@@ -8,7 +8,7 @@ use ratatui::{
     layout::{Constraint, Layout, Margin, Rect},
     style::Style,
     text::{Line, Span},
-    widgets::{Gauge, List, ListState, Padding, Paragraph},
+    widgets::{Gauge, List, ListItem, ListState, Padding, Paragraph},
 };
 
 /// Entries in the home menu, in keyboard navigation order.
@@ -88,7 +88,7 @@ fn render_menu(f: &mut Frame, app: &App, area: Rect, labels: [&str; MENU_ITEMS])
     let mut items = Vec::new();
     for (index, label) in labels.into_iter().enumerate() {
         if spaced && index != 0 {
-            items.push(ratatui::widgets::ListItem::new(""));
+            items.push(ListItem::new(""));
         }
         items.push(create_menu_item(p, label, index, app.home_index));
     }

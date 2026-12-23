@@ -617,7 +617,6 @@ impl App {
             let count = applied["applied"].as_u64().unwrap_or(1);
             let message = crate::i18n::t(self.config.language, crate::i18n::Msg::TracksApplied)
                 .replace("{n}", &count.to_string());
-            self.detail_scroll = 0;
             self.navigate_to_queue();
             self.set_timed_success(&message, 4);
             return;
@@ -1440,7 +1439,6 @@ impl App {
             self.queue.config_job_index = idx;
             self.reset_track_config_cursor();
         } else {
-            self.detail_scroll = 0;
             self.navigate_to_queue();
         }
     }
@@ -1544,7 +1542,7 @@ impl App {
             self.current_screen = Screen::FileExplorer;
             return;
         }
-        let Some(drive) = self.disc_drives.get(index).cloned() else {
+        let Some(drive) = self.disc_drives.get(index) else {
             return;
         };
         self.request_disc_scan(json!({"drive": drive.id}));

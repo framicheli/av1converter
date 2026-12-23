@@ -135,7 +135,6 @@ pub fn render_disc_titles(f: &mut Frame, app: &mut App) {
         app.disc_titles.len(),
         |i, width| title_row(app, &app.disc_titles[i], i == app.disc_cursor, width),
     );
-
     app.disc_list_state = state;
 
     // Track summaries tell a feature from a commentary angle.

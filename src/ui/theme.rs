@@ -99,12 +99,8 @@ impl Theme {
     }
 
     pub fn cycle(self, forward: bool) -> Self {
-        let index = Self::ALL
-            .iter()
-            .position(|&id| id == self)
-            .expect("theme in cycle");
-        let len = Self::ALL.len();
-        Self::ALL[(index + if forward { 1 } else { len - 1 }) % len]
+        let step = if forward { 1 } else { Self::ALL.len() - 1 };
+        Self::ALL[(self as usize + step) % Self::ALL.len()]
     }
 
     /// Each swatch pairs an RGB value with a hand-picked xterm-256 equivalent.

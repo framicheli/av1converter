@@ -3,8 +3,6 @@
 use super::{App, AppConfig, Appearance, ClientError, ClientRequest, Value};
 use crate::i18n::{Msg, t};
 use crate::ui::config_screen::visible_config_items;
-#[cfg(test)]
-use crate::ui::theme::Theme;
 
 /// Slow enough to change few cells per second over SSH.
 const MOTION_STEP_MS: u128 = 250;
@@ -50,11 +48,6 @@ impl App {
         if self.message_kind == super::MessageKind::Success {
             self.clear_message();
         }
-    }
-
-    #[cfg(test)]
-    pub fn preview_theme(&mut self, theme: Theme) {
-        self.preview_appearance(|draft| draft.theme = theme);
     }
 
     /// Choose the animation step for the next regular redraw. A stale snapshot
@@ -205,14 +198,14 @@ mod tests {
     use crate::app::tests::{attached_app, snapshot_with};
     use crate::app::{MessageKind, Screen};
     use crate::daemon::client::{ClientEvent, RequestKind};
-    use crate::ui::theme::ColorDepth;
+    use crate::ui::theme::{ColorDepth, Theme};
 
     #[test]
     fn settings_fetch_and_reconnect_preserve_the_preview() {
         let (mut app, sent, events) = attached_app();
         app.navigate_to_configuration();
         app.color_depth = ColorDepth::TrueColor;
-        app.preview_theme(Theme::Nord);
+        app.preview_appearance(|draft| draft.theme = Theme::Nord);
         let mut incoming = app.config.clone();
         incoming.output.suffix = "_from_daemon".into();
         events
@@ -253,7 +246,7 @@ mod tests {
     #[test]
     fn a_local_write_failure_blocks_the_daemon_save_and_keeps_both_drafts() {
         let (mut app, sent, _events) = attached_app();
-        app.preview_theme(Theme::Nord);
+        app.preview_appearance(|draft| draft.theme = Theme::Nord);
         app.config.output.suffix = "_draft".into();
         std::fs::create_dir_all(Appearance::path()).unwrap();
         save_config(&mut app);
@@ -268,7 +261,7 @@ mod tests {
     #[test]
     fn a_refused_mixed_save_keeps_the_local_result_and_only_retries_daemon_settings() {
         let (mut app, sent, events) = attached_app();
-        app.preview_theme(Theme::Dracula);
+        app.preview_appearance(|draft| draft.theme = Theme::Dracula);
         app.config.output.suffix = "_draft".into();
         save_config(&mut app);
         let ClientRequest::SettingsSet(body) = sent.try_recv().unwrap() else {
@@ -301,7 +294,7 @@ mod tests {
     fn token_rejection_reports_the_saved_local_half_too() {
         let (mut app, _sent, events) = attached_app();
         app.config.output.suffix = "_draft".into();
-        app.preview_theme(Theme::Nord);
+        app.preview_appearance(|draft| draft.theme = Theme::Nord);
         save_config(&mut app);
         events
             .send(ClientEvent::Reply {
@@ -326,11 +319,11 @@ mod tests {
     fn a_delayed_save_reply_cannot_erase_newer_edits_or_report_them_saved() {
         let (mut app, sent, events) = attached_app();
         app.config.output.suffix = "_first".into();
-        app.preview_theme(Theme::Nord);
+        app.preview_appearance(|draft| draft.theme = Theme::Nord);
         let submitted = app.config.clone();
         save_config(&mut app);
         app.config.output.suffix = "_second".into();
-        app.preview_theme(Theme::Gruvbox);
+        app.preview_appearance(|draft| draft.theme = Theme::Gruvbox);
         save_config(&mut app);
         assert_eq!(sent.try_iter().count(), 1);
         events
@@ -360,7 +353,7 @@ mod tests {
         app.config.output.suffix = "_sent".into();
         let submitted = app.config.clone();
         save_config(&mut app);
-        app.preview_theme(Theme::Nord);
+        app.preview_appearance(|draft| draft.theme = Theme::Nord);
         app.discard_settings();
         events
             .send(ClientEvent::Reply {

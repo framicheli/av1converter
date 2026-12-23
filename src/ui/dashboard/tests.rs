@@ -208,7 +208,7 @@ fn empty_blocked_and_unsaved_states_never_offer_invalid_actions() {
     assert!(empty.contains("Queue is empty"));
     assert!(!empty.contains("Enter"));
     assert!(!empty.contains("0%"));
-    app.preview_theme(Theme::Nord);
+    app.preview_appearance(|draft| draft.theme = Theme::Nord);
     events
         .send(ClientEvent::Unreachable("offline".into()))
         .unwrap();

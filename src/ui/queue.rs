@@ -9,7 +9,7 @@ use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::Style,
     text::{Line, Span},
-    widgets::{Gauge, List, ListItem, ListState, Padding, Paragraph, Wrap},
+    widgets::{Gauge, ListItem, ListState, Padding, Paragraph, Wrap},
 };
 use std::fmt::Write;
 
@@ -118,25 +118,20 @@ fn render_files(f: &mut Frame, app: &mut App, area: Rect) {
         );
         return;
     }
-    // Rows are one line each. Format only visible filenames, even for large batches.
-    let inner = panel.inner(area);
-    let height = usize::from(inner.height.max(1));
     let cursor = app.queue_cursor.min(jobs.len() - 1);
-    let top = app
-        .queue_offset
-        .min(cursor)
-        .min(jobs.len().saturating_sub(height))
-        .max((cursor + 1).saturating_sub(height));
-    app.queue_offset = top;
-    let selected = cursor - top;
-    let items = jobs[top..]
-        .iter()
-        .take(height)
-        .enumerate()
-        .map(|(i, job)| create_queue_item(app, job, i == selected, usize::from(inner.width)));
-    let list = List::new(items).block(panel).highlight_style(p.selected());
-    let mut state = ListState::default().with_selected(Some(selected));
-    f.render_stateful_widget(list, area, &mut state);
+    let mut state = ListState::default()
+        .with_offset(app.queue_offset)
+        .with_selected(Some(cursor));
+    dashboard::rows(
+        f,
+        area,
+        panel,
+        p.selected(),
+        &mut state,
+        jobs.len(),
+        |i, width| create_queue_item(app, &jobs[i], i == cursor, usize::from(width)),
+    );
+    app.queue_offset = state.offset();
 }
 
 /// The file name of a queue row, followed by the crop and deinterlace its encode applies.

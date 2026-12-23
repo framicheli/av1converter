@@ -48,17 +48,12 @@ impl Appearance {
     pub fn save(&self) -> Result<(), AppError> {
         let path = Self::path();
         AppConfig::ensure_config_dir(&path)?;
-        let mut current = if let Ok(saved) = Self::load() {
-            saved
+        let mut current = self.clone();
+        if let Ok(saved) = Self::load() {
+            current.extra = saved.extra;
         } else {
             AppConfig::backup_unreadable(&path)?;
-            self.clone()
-        };
-        let extra = std::mem::take(&mut current.extra);
-        current = Self {
-            extra,
-            ..self.clone()
-        };
+        }
         AppConfig::write_private_toml(&path, &current, false)
     }
 }
