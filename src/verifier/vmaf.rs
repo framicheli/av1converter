@@ -304,6 +304,25 @@ pub fn calculate_vmaf(
     Ok(VmafOutcome::Scored(result))
 }
 
+// JSON deserialization structures
+
+#[derive(Debug, Deserialize)]
+struct VmafJson {
+    pooled_metrics: PooledMetrics,
+}
+
+#[derive(Debug, Deserialize)]
+struct PooledMetrics {
+    vmaf: MetricStats,
+}
+
+#[derive(Debug, Deserialize)]
+struct MetricStats {
+    mean: f64,
+    min: f64,
+    max: f64,
+}
+
 #[cfg(test)]
 mod tests {
     #[cfg(unix)]
@@ -490,23 +509,4 @@ mod tests {
             r"C\\:\\\\Temp\\\\v.json"
         );
     }
-}
-
-// JSON deserialization structures
-
-#[derive(Debug, Deserialize)]
-struct VmafJson {
-    pooled_metrics: PooledMetrics,
-}
-
-#[derive(Debug, Deserialize)]
-struct PooledMetrics {
-    vmaf: MetricStats,
-}
-
-#[derive(Debug, Deserialize)]
-struct MetricStats {
-    mean: f64,
-    min: f64,
-    max: f64,
 }

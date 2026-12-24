@@ -2,7 +2,7 @@
 name = "av1converter"
 version = "4.0.0"
 edition = "2024"
-rust-version = "1.100"
+rust-version = "1.101"
 description = "Batch convert video files to AV1 with FFmpeg, from a terminal UI backed by a persistent daemon"
 license = "MIT"
 repository = "https://github.com/framicheli/av1converter"
@@ -11,27 +11,27 @@ keywords = ["av1", "video", "ffmpeg", "encoding", "tui"]
 categories = ["command-line-utilities", "multimedia::video"]
 
 [dependencies]
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
 ratatui = "0.30.2"
 crossterm = "0.29"
-toml = "1.2"
-getrandom = "0.4.3"
+toml = "1.2.3"
+getrandom = "0.4.4"
 
 # Daemon
 tiny_http = "0.12"
-ctrlc = { version = "3.5", features = ["termination"] }
+ctrlc = { version = "3.5.4", features = ["termination"] }
 
 # Logging
-tracing = "0.1.44"
-tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
-tracing-appender = "0.2.5"
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+tracing-appender = "0.2.6"
 
 [target.'cfg(unix)'.dependencies]
-libc = "0.2.191"
+libc = "0.2.192"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = [
+windows-sys = { version = "0.101.0", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Storage_FileSystem",
