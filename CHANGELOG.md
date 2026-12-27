@@ -35,9 +35,10 @@
 - The file browser no longer lists hidden files and folders. Press `.` to show or hide them.
 - Settings shows only the preset and quality values of the selected encoder. The values of the others are kept.
 - Settings lines up its values, marks unsaved changes with `*` and shows `‹ ›` around a value that `←` and `→` change.
+- Settings warns that turning on **Behind a reverse proxy** makes the Daemon and Disc settings read-only in the terminal too, and says how to undo it.
 - Settings says that **Run at Startup** applies immediately, without saving.
 - All terminal sessions share the daemon’s queue. Leaving track configuration keeps the job waiting, and closing a terminal leaves staged rips intact.
-- Building from source now requires Rust 1.100.
+- Building from source now requires Rust 1.101.
 - `av1converter --start`, `--status` and `--install-service` print the bare listening address; no printed URL carries the access token any more.
 
 ### Fixed
@@ -61,7 +62,7 @@
 - `Esc` on Home returns to an active disc rip even before the first title reaches the queue.
 - Queue `Enter` skips already confirmed jobs when another job needs track confirmation. Use `t` to edit the highlighted job.
 - Quitting from Dependencies or the settings folder browser now warns about unsaved settings, even during a conversion.
-- The Nix package and development shell now use Rust 1.100 from the pinned `nixpkgs` instead of its older default compiler.
+- The Nix package and development shell now pick a compiler from the pinned `nixpkgs` that meets the minimum Rust version, and stop with an explanation when it has none.
 - `x` and `Delete` remove finished and cancelled jobs from the queue while another file is encoding.
 - Selecting a folder with no videos no longer leaves the file explorer waiting for results.
 - Concurrent launches now wait for one daemon to initialize. `--status` reports when it is still starting. A busy port, invalid configuration or unavailable `browse_root` no longer triggers queue recovery or staging cleanup.

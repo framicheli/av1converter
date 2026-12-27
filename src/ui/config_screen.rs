@@ -942,8 +942,12 @@ pub(super) fn config_keys(app: &App) -> Vec<(&'static str, Msg)> {
             ("Esc", Msg::Cancel),
         ];
     }
+    row_keys(app, selected_config_item(app))
+}
+
+fn row_keys(app: &App, item: Option<&ConfigItem>) -> Vec<(&'static str, Msg)> {
     let mut keys = vec![("↑↓", Msg::Navigate), ("Tab", Msg::NextSection)];
-    if let Some(item) = selected_config_item(app)
+    if let Some(item) = item
         && !app.daemon_blocked()
         && !(app.host_settings_read_only() && is_host_field(item.field))
     {
@@ -973,11 +977,25 @@ pub(super) fn config_keys(app: &App) -> Vec<(&'static str, Msg)> {
     keys
 }
 
+/// The footer, padded to the tallest one of any row, so the list keeps its
+/// height as the cursor moves and while a value is typed.
+fn config_footer(app: &App, width: u16) -> Vec<Line<'static>> {
+    let mut footer = dashboard::footer(app, width, &config_keys(app));
+    let tallest = visible_config_items(&app.config)
+        .into_iter()
+        .map(|item| dashboard::help_footer(app, width, &row_keys(app, Some(item))).len())
+        .max()
+        .unwrap_or(0);
+    footer.resize(tallest.max(footer.len()), Line::default());
+    footer
+}
+
 pub fn render_config_screen(f: &mut Frame, app: &mut App) {
     let palette = app.palette;
     let lang = app.config.language;
     let item = selected_config_item(app);
-    let area = dashboard::page(f, app, Msg::Configuration, &config_keys(app), 8);
+    let footer = config_footer(app, dashboard::page_width(f));
+    let area = dashboard::page_with_footer(f, app, Msg::Configuration, footer, 8);
 
     let hints: Vec<Line> = selected_config_hints(app)
         .into_iter()
@@ -1094,6 +1112,8 @@ fn config_hints(app: &App, field: ConfigField) -> Vec<(Msg, bool)> {
         ConfigField::VideoDeleteHdr10PlusSource => {
             return vec![(Msg::DeleteHdr10PlusSourceWarning, true)];
         }
+        // Once saved, this TUI can no longer turn it off.
+        ConfigField::DaemonBehindProxy => return vec![(Msg::DescBehindProxy, true)],
         ConfigField::DaemonAllowInsecureLan => {
             return vec![
                 (Msg::InsecureLanWarning, true),
@@ -1137,7 +1157,6 @@ fn config_hints(app: &App, field: ConfigField) -> Vec<(Msg, bool)> {
         ConfigField::DaemonAutostart => Msg::CfgDaemonAutostartHint,
         ConfigField::DaemonBrowseRoot => Msg::DescBrowseRoot,
         ConfigField::DaemonAuthToken => Msg::DescAccessToken,
-        ConfigField::DaemonBehindProxy => Msg::DescBehindProxy,
         ConfigField::DiscMakemkvconPath => Msg::DescMakemkvconPath,
         ConfigField::DiscStagingDirectory => Msg::DescStagingDirectory,
     };
@@ -1811,6 +1830,7 @@ mod tests {
                 Msg::DeleteProcessedSourceWarning,
                 Msg::DeleteHdr10PlusSourceWarning,
                 Msg::InsecureLanWarning,
+                Msg::DescBehindProxy,
             ]
         );
         select(&mut app, ConfigField::DeleteSource);
@@ -1869,17 +1889,48 @@ mod tests {
 
     #[test]
     fn the_list_keeps_its_height_on_every_row() {
-        let mut app = full_settings(Encoder::SvtAv1);
-        // Wide enough for a one-line footer on every row.
-        let mut bottoms: Vec<_> = (0..visible_config_items(&app.config).len())
-            .map(|index| {
-                app.config_selected = index;
-                let lines = screen(&mut app, 120, 24);
-                lines.iter().position(|line| line.contains('╰')).unwrap()
-            })
-            .collect();
-        bottoms.dedup();
-        assert_eq!(bottoms.len(), 1, "{bottoms:?}");
+        let bottom = |app: &mut App, width| {
+            let lines = screen(app, width, 24);
+            lines.iter().position(|line| line.contains('╰')).unwrap()
+        };
+        for encoder in [Encoder::SvtAv1, Encoder::Nvenc] {
+            let mut app = full_settings(encoder);
+            for lang in crate::i18n::Language::ALL {
+                app.config.language = lang;
+                app.saved_config.language = lang;
+                for width in [80, 100, 120] {
+                    app.config_selected = 0;
+                    let expected = bottom(&mut app, width);
+                    for index in 0..visible_config_items(&app.config).len() {
+                        app.config_selected = index;
+                        assert_eq!(
+                            bottom(&mut app, width),
+                            expected,
+                            "{lang:?} {width} {index}"
+                        );
+                    }
+                    select(&mut app, ConfigField::OutputSuffix);
+                    crate::handle_key(&mut app, crossterm::event::KeyCode::Enter);
+                    assert!(app.config_edit_buffer.is_some());
+                    assert_eq!(bottom(&mut app, width), expected, "{lang:?} {width} typing");
+                    crate::handle_key(&mut app, crossterm::event::KeyCode::Esc);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_proxy_description_says_how_to_undo_it() {
+        for lang in crate::i18n::Language::ALL {
+            let text = t(lang, Msg::DescBehindProxy);
+            for part in [
+                t(lang, Msg::GroupDaemon),
+                t(lang, Msg::CfgGroupDisc),
+                "config.toml",
+            ] {
+                assert!(text.contains(part), "{lang:?} {part}: {text}");
+            }
+        }
     }
 
     fn remote_attach(local: bool) -> App {

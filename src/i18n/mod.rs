@@ -2654,21 +2654,23 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
         },
         Msg::DescBehindProxy => match lang {
             En => {
-                "Turn on when a reverse proxy on this computer forwards to the daemon. Every client then counts as remote."
+                "Turn on when a reverse proxy on this computer forwards to the daemon. Every client then counts as remote, so the Daemon and Disc settings become read-only here too. To turn it off, stop the daemon and edit config.toml."
             }
             It => {
-                "Attiva se un reverse proxy su questo computer inoltra al daemon. Ogni client viene allora considerato remoto."
+                "Attiva se un reverse proxy su questo computer inoltra al daemon. Ogni client conta allora come remoto, quindi le impostazioni Daemon e Disco diventano di sola lettura anche qui. Per disattivarlo, ferma il daemon e modifica config.toml."
             }
             Es => {
-                "Actívalo si un proxy inverso en este equipo reenvía al daemon. Todos los clientes se consideran entonces remotos."
+                "Actívalo si un proxy inverso en este equipo reenvía al daemon. Todos los clientes cuentan entonces como remotos, así que los ajustes de Daemon y Disco pasan a ser de solo lectura también aquí. Para desactivarlo, detén el daemon y edita config.toml."
             }
             Fr => {
-                "À activer si un reverse proxy sur cet ordinateur redirige vers le daemon. Tous les clients sont alors considérés comme distants."
+                "À activer si un reverse proxy sur cet ordinateur redirige vers le daemon. Tous les clients comptent alors comme distants : les paramètres Daemon et Disque passent en lecture seule ici aussi. Pour désactiver, arrêtez le daemon et modifiez config.toml."
             }
             De => {
-                "Aktivieren, wenn ein Reverse-Proxy auf diesem Computer an den Daemon weiterleitet. Alle Clients gelten dann als entfernt."
+                "Aktivieren, wenn ein Reverse-Proxy auf diesem Computer an den Daemon weiterleitet. Alle Clients gelten dann als entfernt, daher sind die Einstellungen unter Daemon und Disc auch hier schreibgeschützt. Zum Ausschalten den Daemon stoppen und config.toml bearbeiten."
             }
-            Zh => "当本机上的反向代理转发到守护进程时启用。此后所有客户端都视为远程。",
+            Zh => {
+                "当本机上的反向代理转发到守护进程时启用。此后所有客户端都视为远程，因此这里的守护进程和光盘设置也会变为只读。要关闭它，请停止守护进程并编辑 config.toml。"
+            }
         },
         Msg::DescMakemkvconPath => match lang {
             En => "Location of makemkvcon. Leave blank to find it automatically.",

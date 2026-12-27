@@ -23,10 +23,26 @@ pub(super) fn page(
     keys: &[(&'static str, Msg)],
     content_rows: u16,
 ) -> Rect {
+    let help = footer(app, page_width(f), keys);
+    page_with_footer(f, app, title, help, content_rows)
+}
+
+/// The width inside the margins of a page.
+pub(super) fn page_width(f: &Frame) -> u16 {
+    f.area().width.saturating_sub(2)
+}
+
+/// [`page`] with a footer the screen has laid out itself.
+pub(super) fn page_with_footer(
+    f: &mut Frame,
+    app: &App,
+    title: Msg,
+    help: Vec<Line<'static>>,
+    content_rows: u16,
+) -> Rect {
     let area = f
         .area()
         .inner(Margin::new(1, u16::from(f.area().height >= 24)));
-    let help = footer(app, area.width, keys);
     let footer_rows = u16::try_from(help.len()).unwrap_or_default();
     let spare = area.height.saturating_sub(1 + footer_rows + content_rows);
     let notices = notice_rows(app, area.width);
@@ -46,11 +62,22 @@ pub(super) fn page(
 
 /// The usable shortcuts, with the help key before going back and quitting.
 pub(super) fn footer(app: &App, width: u16, keys: &[(&'static str, Msg)]) -> Vec<Line<'static>> {
-    let mut keys = usable(app, keys);
-    if !app.is_typing() {
-        let end = keys.iter().position(|(key, _)| matches!(*key, "Esc" | "q"));
-        keys.insert(end.unwrap_or(keys.len()), ("?", Msg::Help));
+    if app.is_typing() {
+        shortcuts(app, width, &usable(app, keys))
+    } else {
+        help_footer(app, width, keys)
     }
+}
+
+/// The footer shown while no text is being typed.
+pub(super) fn help_footer(
+    app: &App,
+    width: u16,
+    keys: &[(&'static str, Msg)],
+) -> Vec<Line<'static>> {
+    let mut keys = usable(app, keys);
+    let end = keys.iter().position(|(key, _)| matches!(*key, "Esc" | "q"));
+    keys.insert(end.unwrap_or(keys.len()), ("?", Msg::Help));
     shortcuts(app, width, &keys)
 }
 

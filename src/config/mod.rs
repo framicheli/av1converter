@@ -458,6 +458,12 @@ impl AppConfig {
         if let Some(directory) = self.output.output_directory.as_mut() {
             expand_home(directory);
         }
+        for path in [
+            &mut self.disc.makemkvcon_path,
+            &mut self.disc.staging_directory,
+        ] {
+            *path = crate::utils::non_blank(path.as_deref()).map(str::to_owned);
+        }
     }
 
     /// Validate values that settings interfaces accept from users.
@@ -671,6 +677,22 @@ mod tests {
         cfg.output.output_directory = Some(" /data/out ".to_string());
         cfg.sanitize();
         assert_eq!(cfg.output.output_directory.as_deref(), Some("/data/out"));
+    }
+
+    #[test]
+    fn blank_disc_paths_count_as_unset() {
+        let mut cfg = AppConfig::default();
+        cfg.disc.makemkvcon_path = Some("  ".to_string());
+        cfg.disc.staging_directory = Some("  ".to_string());
+        cfg.sanitize();
+        assert_eq!(cfg.disc.makemkvcon_path, None);
+        assert_eq!(cfg.disc.staging_directory, None);
+
+        cfg.disc.makemkvcon_path = Some(" /opt/makemkvcon ".to_string());
+        cfg.disc.staging_directory = Some(" /data/rips ".to_string());
+        cfg.sanitize();
+        assert_eq!(cfg.disc.makemkvcon_path.as_deref(), Some("/opt/makemkvcon"));
+        assert_eq!(cfg.disc.staging_directory.as_deref(), Some("/data/rips"));
     }
 
     #[test]

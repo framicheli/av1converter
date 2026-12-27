@@ -4,7 +4,7 @@
 
 ## Cargo
 
-Installing with Cargo or building from source requires Rust 1.100 or later.
+Installing with Cargo or building from source requires Rust 1.101 or later.
 
 ```bash
 cargo install av1converter
@@ -66,7 +66,7 @@ Download the archive for your platform from the [release page](https://github.co
 - **Linux and macOS:** Extract the `.tar.gz` archive, rename the executable to `av1converter` and put it in a directory on your `PATH`.
 - **Windows x64:** Extract `av1converter-x86_64-pc-windows-msvc.exe.zip`. Rename the extracted file to `av1converter.exe` and add its folder to your user `Path`. Open a new PowerShell window and run `av1converter --version`. Make sure `ffmpeg.exe` and `ffprobe.exe` are also on your `Path`.
 
-To build from source with Rust 1.100 or later:
+To build from source with Rust 1.101 or later:
 
 ```bash
 git clone https://github.com/framicheli/av1converter.git

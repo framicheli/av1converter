@@ -122,7 +122,7 @@ vulkaninfo --summary                             # Vulkan driver (DV profile 5 o
 | Fedora                         | `sudo dnf install ./av1converter-VERSION-1.x86_64.rpm` (needs RPM Fusion)                                                        |
 | Binary or source               | Download from the [release page](https://github.com/framicheli/av1converter/releases), or `cargo build --release`                |
 
-See [docs/installation.md](docs/installation.md) for details and for uninstalling (`av1converter --purge` removes configuration and daemon state). Building from source requires Rust 1.100 or later.
+See [docs/installation.md](docs/installation.md) for details and for uninstalling (`av1converter --purge` removes configuration and daemon state). Building from source requires Rust 1.101 or later.
 
 ## Usage
 

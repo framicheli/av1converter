@@ -61,7 +61,7 @@ For SSH, connect to the daemon host as the user who started it and run `av1conve
 - If the daemon rejects the TUI's access token, the TUI re-reads `daemon.auth_token` from config.toml once and otherwise shows a token message with the same key limits.
 - A TUI from a different release refuses to attach and prints both versions with a hint to run `av1converter --restart`; a daemon restarted into a different release while attached shows the same message and blocks actions.
 - After `--stop`, an open TUI waits for a new launch or explicit `--start`. It never starts a replacement itself.
-- When the daemon sees the TUI as a remote client (it listens on a specific non-loopback address, or `behind_proxy` is on), the TUI shows the `[daemon]` and `[disc]` settings and autostart dimmed and read-only.
+- When the daemon sees the TUI as a remote client (it listens on a specific non-loopback address, or `behind_proxy` is on), the TUI shows the `[daemon]` and `[disc]` settings and autostart dimmed and read-only. To turn `behind_proxy` off again, stop the daemon, edit `config.toml` and start it.
 
 ## Logs and queue file
 
