@@ -14,19 +14,19 @@ impl DependencyStatus {
 
     /// Whether this `FFmpeg` build can run VMAF verification.
     pub fn vmaf_available() -> bool {
-        check_filter_available("libvmaf")
+        ffmpeg_lists("-filters", "libvmaf")
     }
 
     /// Whether this `FFmpeg` build can encode Opus. Like `libvmaf`, not part
     /// of [`DependencyStatus::check`].
     pub fn libopus_available() -> bool {
-        check_encoder_available("libopus")
+        Self::encoder_available("libopus")
     }
 
     /// Whether this `FFmpeg` build has the named encoder, e.g. the video
     /// encoder the configuration selected.
     pub fn encoder_available(ffmpeg_name: &str) -> bool {
-        check_encoder_available(ffmpeg_name)
+        ffmpeg_lists("-encoders", ffmpeg_name)
     }
 
     /// An error when this `FFmpeg` build knows `codec` but cannot decode it.
@@ -84,29 +84,16 @@ fn check_command(cmd: &str, args: &[&str]) -> bool {
         .is_ok_and(|s| s.success())
 }
 
-/// Check whether `FFmpeg` was built with a given encoder
-fn check_encoder_available(name: &str) -> bool {
+/// Whether the table `ffmpeg <flag>` prints has an entry called `name`.
+fn ffmpeg_lists(flag: &str, name: &str) -> bool {
     Command::new("ffmpeg")
-        .args(["-hide_banner", "-encoders"])
+        .args(["-hide_banner", flag])
         .output()
         .is_ok_and(|o| {
             String::from_utf8_lossy(&o.stdout)
                 .lines()
-                // The encoder name is the second column, after the capability
-                // flags. Descriptions are not matched.
-                .any(|l| l.split_whitespace().nth(1) == Some(name))
-        })
-}
-
-/// Check whether `FFmpeg` was built with a given filter
-fn check_filter_available(name: &str) -> bool {
-    Command::new("ffmpeg")
-        .args(["-filters"])
-        .output()
-        .is_ok_and(|o| {
-            // The filter name is the second column, after the capability flags.
-            String::from_utf8_lossy(&o.stdout)
-                .lines()
+                // The name is the second column, after the capability flags.
+                // Descriptions are not matched.
                 .any(|l| l.split_whitespace().nth(1) == Some(name))
         })
 }
@@ -140,7 +127,7 @@ pub fn dependency_report() -> Vec<DependencyReport> {
         ),
         ("libvmaf", DependencyStatus::vmaf_available()),
         ("libopus", DependencyStatus::libopus_available()),
-        ("libplacebo", check_filter_available("libplacebo")),
+        ("libplacebo", ffmpeg_lists("-filters", "libplacebo")),
         ("makemkv", check_command("makemkvcon", &["--version"])),
     ]
     .into_iter()

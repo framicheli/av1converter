@@ -375,12 +375,7 @@ impl EncodingJob {
 /// Recursively collect video files under `dir`. Symlinks are followed, and
 /// directories and files are tracked by resolved path: link cycles terminate
 /// and a file reachable by two routes is listed once.
-#[cfg(all(test, unix))]
-pub fn collect_video_files(dir: &Path, paths: &mut Vec<PathBuf>) {
-    let _ = collect_video_files_result(dir, paths, None, None);
-}
-
-pub fn collect_video_files_cancellable_result(
+pub fn collect_video_files(
     dir: &Path,
     paths: &mut Vec<PathBuf>,
     cancel: &std::sync::atomic::AtomicBool,
@@ -594,17 +589,13 @@ pub(crate) fn language_canonical(tag: &str) -> Option<&'static str> {
 /// Select audio and subtitle tracks based on configured language preferences,
 /// then apply the configured audio default to whatever was selected.
 pub fn auto_select_tracks(job: &mut EncodingJob, config: &TrackPresetConfig, audio: &AudioConfig) {
+    let preferred = |language: Option<&str>, wanted: &[String]| {
+        language.is_some_and(|l| wanted.iter().any(|p| language_matches(p, l)))
+    };
     let preferred_audio: Vec<usize> = job
         .audio_tracks
         .iter()
-        .filter(|t| {
-            t.language.as_deref().is_some_and(|l| {
-                config
-                    .preferred_audio_languages
-                    .iter()
-                    .any(|p| language_matches(p, l))
-            })
-        })
+        .filter(|t| preferred(t.language.as_deref(), &config.preferred_audio_languages))
         .map(|t| t.index)
         .collect();
 
@@ -619,14 +610,7 @@ pub fn auto_select_tracks(job: &mut EncodingJob, config: &TrackPresetConfig, aud
     let preferred_subs: Vec<usize> = job
         .subtitle_tracks
         .iter()
-        .filter(|t| {
-            t.language.as_deref().is_some_and(|l| {
-                config
-                    .preferred_subtitle_languages
-                    .iter()
-                    .any(|p| language_matches(p, l))
-            })
-        })
+        .filter(|t| preferred(t.language.as_deref(), &config.preferred_subtitle_languages))
         .map(|t| t.index)
         .collect();
 
@@ -1015,7 +999,8 @@ mod tests {
         std::os::unix::fs::symlink(&inner, root.join("alias")).unwrap();
 
         let mut found = Vec::new();
-        collect_video_files(&root, &mut found);
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        collect_video_files(&root, &mut found, &cancel).unwrap();
         assert_eq!(found.len(), 1, "one file, whatever route reaches it");
         assert!(found[0].ends_with("clip.mkv"));
 
@@ -1076,7 +1061,7 @@ mod tests {
         let cancel = std::sync::atomic::AtomicBool::new(true);
         let mut found = Vec::new();
 
-        collect_video_files_cancellable_result(&dir, &mut found, &cancel).unwrap();
+        collect_video_files(&dir, &mut found, &cancel).unwrap();
 
         assert_eq!(found, Vec::<std::path::PathBuf>::new());
         let _ = std::fs::remove_dir_all(dir);
@@ -1095,7 +1080,7 @@ mod tests {
         let cancel = std::sync::atomic::AtomicBool::new(false);
         let mut found = Vec::new();
 
-        let result = collect_video_files_cancellable_result(&root, &mut found, &cancel);
+        let result = collect_video_files(&root, &mut found, &cancel);
 
         std::fs::set_permissions(root.join("a"), std::fs::Permissions::from_mode(0o755)).unwrap();
         let _ = std::fs::remove_dir_all(&root);

@@ -48,16 +48,8 @@ impl Language {
         }
     }
 
-    /// The next language in [`Language::ALL`], wrapping around.
-    pub fn next(self) -> Language {
-        let i = Self::ALL.iter().position(|&l| l == self).unwrap_or(0);
-        Self::ALL[(i + 1) % Self::ALL.len()]
-    }
-
-    /// The previous language in [`Language::ALL`], wrapping around.
-    pub fn prev(self) -> Language {
-        let i = Self::ALL.iter().position(|&l| l == self).unwrap_or(0);
-        Self::ALL[(i + Self::ALL.len() - 1) % Self::ALL.len()]
+    pub fn cycle(self, forward: bool) -> Self {
+        crate::utils::cycle(&Self::ALL, self as usize, forward)
     }
 }
 

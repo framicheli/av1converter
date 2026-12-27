@@ -38,6 +38,27 @@ fn disc_span(source: &DiscSource) -> tracing::Span {
     tracing::info_span!("disc", drive = %source.to_arg())
 }
 
+/// The result of `step`, or `None` once its failure, cancellation or panic has
+/// been reported for the title at `index`.
+fn attempt<T>(
+    tx: &Sender<DiscEvent>,
+    index: usize,
+    panicked: &str,
+    step: impl FnOnce() -> Result<T, DiscError>,
+) -> Option<T> {
+    let event = match std::panic::catch_unwind(AssertUnwindSafe(step)) {
+        Ok(Ok(value)) => return Some(value),
+        Ok(Err(DiscError::Cancelled)) => DiscEvent::Cancelled,
+        Ok(Err(error)) => DiscEvent::Error { index, error },
+        Err(_) => DiscEvent::Error {
+            index,
+            error: DiscError::Failed(panicked.to_string()),
+        },
+    };
+    let _ = tx.send(event);
+    None
+}
+
 /// Scan `source` and report its titles.
 pub fn spawn_scan(
     bin: PathBuf,
@@ -48,18 +69,11 @@ pub fn spawn_scan(
     let cancel = cancel.clone();
     thread::spawn(move || {
         let _span = disc_span(&source).entered();
-        let scanned = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        if let Some(scan) = attempt(&tx, 0, "the disc scan panicked", || {
             super::scan_titles(&bin, &source, &cancel)
-        }));
-        let _ = tx.send(match scanned {
-            Ok(Ok(scan)) => DiscEvent::TitlesFound(scan),
-            Ok(Err(DiscError::Cancelled)) => DiscEvent::Cancelled,
-            Ok(Err(error)) => DiscEvent::Error { index: 0, error },
-            Err(_) => DiscEvent::Error {
-                index: 0,
-                error: DiscError::Failed("the disc scan panicked".to_string()),
-            },
-        });
+        }) {
+            let _ = tx.send(DiscEvent::TitlesFound(scan));
+        }
     })
 }
 
@@ -78,66 +92,24 @@ pub fn spawn_rips(
     let cancel = cancel.clone();
     thread::spawn(move || {
         let _span = disc_span(&source).entered();
-        let confirmed = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        let Some(source) = attempt(&tx, 0, "the title check panicked", || {
             staging::confirm_titles(&bin, &source, &titles, &cancel)
-        }));
-        let source = match confirmed {
-            Ok(Ok(source)) => source,
-            Ok(Err(DiscError::Cancelled)) => {
-                let _ = tx.send(DiscEvent::Cancelled);
-                return;
-            }
-            Ok(Err(error)) => {
-                let _ = tx.send(DiscEvent::Error { index: 0, error });
-                return;
-            }
-            Err(_) => {
-                let _ = tx.send(DiscEvent::Error {
-                    index: 0,
-                    error: DiscError::Failed("the title check panicked".to_string()),
-                });
-                return;
-            }
+        }) else {
+            return;
         };
         for (index, title) in titles.iter().enumerate() {
-            let progress_tx = tx.clone();
-            // A panic here ends the run with an error.
-            let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
-                staging::rip_to_staging(
-                    &bin,
-                    &config,
-                    &source,
-                    title,
-                    |progress| {
-                        let _ = progress_tx.send(DiscEvent::Ripping {
-                            index,
-                            progress: progress.percent,
-                        });
-                    },
-                    &cancel,
-                )
-            }));
-
-            match result {
-                Ok(Ok(path)) => {
-                    let _ = tx.send(DiscEvent::TitleReady { index, path });
-                }
-                Ok(Err(DiscError::Cancelled)) => {
-                    let _ = tx.send(DiscEvent::Cancelled);
-                    return;
-                }
-                Ok(Err(error)) => {
-                    let _ = tx.send(DiscEvent::Error { index, error });
-                    return;
-                }
-                Err(_) => {
-                    let _ = tx.send(DiscEvent::Error {
-                        index,
-                        error: DiscError::Failed("the rip panicked".to_string()),
-                    });
-                    return;
-                }
-            }
+            let on_progress = |progress: super::RipProgress| {
+                let _ = tx.send(DiscEvent::Ripping {
+                    index,
+                    progress: progress.percent,
+                });
+            };
+            let Some(path) = attempt(&tx, index, "the rip panicked", || {
+                staging::rip_to_staging(&bin, &config, &source, title, on_progress, &cancel)
+            }) else {
+                return;
+            };
+            let _ = tx.send(DiscEvent::TitleReady { index, path });
         }
         let _ = tx.send(DiscEvent::Finished);
     })

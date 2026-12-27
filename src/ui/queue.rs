@@ -110,12 +110,7 @@ fn render_files(f: &mut Frame, app: &mut App, area: Rect) {
     let title = format!(" {} · {} ", t(lang, Msg::Files), jobs.len());
     let panel = p.block(true).padding(Padding::horizontal(1)).title(title);
     if jobs.is_empty() {
-        let inner = panel.inner(area);
-        f.render_widget(panel, area);
-        f.render_widget(
-            Line::styled(t(lang, Msg::QueueEmpty), Style::new().fg(p.muted)).centered(),
-            inner.centered_vertically(Constraint::Length(1)),
-        );
+        dashboard::state_panel(f, area, panel, t(lang, Msg::QueueEmpty), p.muted);
         return;
     }
     let cursor = app.queue_cursor.min(jobs.len() - 1);

@@ -494,11 +494,6 @@ pub const CONFIG_ITEMS: &[ConfigItem] = &[
     },
 ];
 
-/// Whether a field is one of the per-resolution rate-factor rows.
-fn is_rf_field(field: ConfigField) -> bool {
-    matches!(field, ConfigField::Preset(_, _))
-}
-
 /// Daemon setting path; autostart and local appearance are not daemon config.
 fn config_field_path(field: ConfigField) -> Option<String> {
     let path = match field {
@@ -580,7 +575,7 @@ pub fn visible_config_items(config: &AppConfig) -> Vec<&'static ConfigItem> {
     let show_film_grain = matches!(config.encoder, crate::config::Encoder::SvtAv1);
     CONFIG_ITEMS
         .iter()
-        .filter(|item| show_rf || !is_rf_field(item.field))
+        .filter(|item| show_rf || !matches!(item.field, ConfigField::Preset(_, _)))
         .filter(|item| {
             show_film_grain
                 || !matches!(item.field, ConfigField::Preset(_, PresetMetric::FilmGrain))
@@ -597,6 +592,13 @@ pub fn visible_config_items(config: &AppConfig) -> Vec<&'static ConfigItem> {
             item.field != ConfigField::DaemonAutostart || crate::daemon::service::supported()
         })
         .collect()
+}
+
+/// The highlighted config row.
+pub fn selected_config_item(app: &App) -> Option<&'static ConfigItem> {
+    visible_config_items(&app.config)
+        .get(app.config_selected)
+        .copied()
 }
 
 /// Whether a picture row is shown: inverse telecine with deinterlacing on,
@@ -647,11 +649,14 @@ fn crf_mode_name(lang: crate::i18n::Language, mode: CrfMode) -> &'static str {
 }
 
 /// Localized display name for an audio mode.
-fn audio_mode_name(lang: crate::i18n::Language, mode: AudioMode) -> String {
-    match mode {
-        AudioMode::Copy => t(lang, Msg::CopyTracks).to_string(),
-        AudioMode::Opus => t(lang, Msg::CfgAudioModeOpus).to_string(),
-    }
+fn audio_mode_name(lang: crate::i18n::Language, mode: AudioMode) -> &'static str {
+    t(
+        lang,
+        match mode {
+            AudioMode::Copy => Msg::CopyTracks,
+            AudioMode::Opus => Msg::CfgAudioModeOpus,
+        },
+    )
 }
 
 /// Display a field from either the daemon draft or the local appearance preview.
@@ -698,7 +703,7 @@ fn get_config_value(config: &AppConfig, field: ConfigField, look: &Appearance) -
             bool_display(config.language, config.tracks.select_all_fallback)
         }
         ConfigField::AudioDefaultMode => {
-            audio_mode_name(config.language, config.audio.default_mode)
+            audio_mode_name(config.language, config.audio.default_mode).to_string()
         }
         ConfigField::OpusBitratePerChannel => config.audio.opus_bitrate_per_channel.to_string(),
         ConfigField::SkipAlreadyOpus => {
@@ -940,9 +945,7 @@ fn config_keys(app: &App, item: Option<&ConfigItem>) -> Vec<(&'static str, Msg)>
 pub fn render_config_screen(f: &mut Frame, app: &App) {
     let palette = app.palette;
     let lang = app.config.language;
-    let item = visible_config_items(&app.config)
-        .get(app.config_selected)
-        .copied();
+    let item = selected_config_item(app);
     let area = dashboard::page(f, app, Msg::Configuration, &config_keys(app, item), 8);
 
     let hint = selected_config_hint(app).map(|hint| t(lang, hint));
@@ -1036,9 +1039,7 @@ fn render_theme_preview(f: &mut Frame, app: &App, area: Rect) {
 
 /// Footer context for the current row.
 fn selected_config_hint(app: &App) -> Option<Msg> {
-    let field = visible_config_items(&app.config)
-        .get(app.config_selected)
-        .map(|item| item.field);
+    let field = selected_config_item(app).map(|item| item.field);
     if app.host_settings_read_only() && field.is_some_and(is_host_field) {
         return Some(Msg::HostSettingsReadOnly);
     }

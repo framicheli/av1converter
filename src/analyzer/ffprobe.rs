@@ -101,15 +101,11 @@ fn analyze_video_stream(input_path: &str, cancel: &AtomicBool) -> Result<VideoMe
         DependencyStatus::require_decoder(codec)?;
     }
 
-    // Check for Dolby Vision by inspecting the side_data_type field
     let dovi_entry = stream.side_data_list.as_ref().and_then(|list| {
         list.iter().find(|v| {
-            v.get("side_data_type")
-                .and_then(|t| t.as_str())
-                .is_some_and(|t| {
-                    t.eq_ignore_ascii_case("DOVI configuration record")
-                        || t.contains("Dolby Vision")
-                })
+            side_data_type(v).is_some_and(|t| {
+                t.eq_ignore_ascii_case("DOVI configuration record") || t.contains("Dolby Vision")
+            })
         })
     });
     let dv_profile = dovi_entry.and_then(|v| dovi_u8(v, "dv_profile"));
@@ -160,6 +156,10 @@ fn analyze_video_stream(input_path: &str, cancel: &AtomicBool) -> Result<VideoMe
     })
 }
 
+fn side_data_type(entry: &Value) -> Option<&str> {
+    entry.get("side_data_type")?.as_str()
+}
+
 /// Read a small integer field from a DOVI configuration record.
 fn dovi_u8(entry: &Value, key: &str) -> Option<u8> {
     let value = entry.get(key)?;
@@ -189,9 +189,7 @@ fn parse_rational(v: &Value) -> Option<f64> {
 /// Extract HDR10 static metadata from a ffprobe `side_data_list`, if present.
 fn parse_hdr10_static(side_data: &[Value]) -> Option<Hdr10StaticMetadata> {
     let mastering = side_data.iter().find(|v| {
-        v.get("side_data_type")
-            .and_then(|t| t.as_str())
-            .is_some_and(|t| t.eq_ignore_ascii_case("Mastering display metadata"))
+        side_data_type(v).is_some_and(|t| t.eq_ignore_ascii_case("Mastering display metadata"))
     })?;
 
     let coord = |key: &str| mastering.get(key).and_then(parse_rational);
@@ -203,9 +201,7 @@ fn parse_hdr10_static(side_data: &[Value]) -> Option<Hdr10StaticMetadata> {
     let min_luminance = coord("min_luminance")?;
 
     let cll = side_data.iter().find(|v| {
-        v.get("side_data_type")
-            .and_then(|t| t.as_str())
-            .is_some_and(|t| t.eq_ignore_ascii_case("Content light level metadata"))
+        side_data_type(v).is_some_and(|t| t.eq_ignore_ascii_case("Content light level metadata"))
     });
     let cll_val = |key: &str| {
         cll.and_then(|v| v.get(key))
@@ -230,9 +226,7 @@ fn parse_hdr10_static(side_data: &[Value]) -> Option<Hdr10StaticMetadata> {
 /// (SMPTE ST 2094-40).
 fn has_hdr10_plus(side_data: &[Value]) -> bool {
     side_data.iter().any(|v| {
-        v.get("side_data_type")
-            .and_then(Value::as_str)
-            .is_some_and(|t| t.contains("SMPTE2094-40") || t.contains("HDR10+"))
+        side_data_type(v).is_some_and(|t| t.contains("SMPTE2094-40") || t.contains("HDR10+"))
     })
 }
 
@@ -442,6 +436,17 @@ const SIDECAR_EXTENSIONS: [&str; 10] = [
     "srt", "ass", "ssa", "vtt", "sup", "idx", "sub", "smi", "sami", "txt",
 ];
 
+fn is_sidecar_extension(extension: &str) -> bool {
+    SIDECAR_EXTENSIONS
+        .iter()
+        .any(|known| extension.eq_ignore_ascii_case(known))
+}
+
+/// Whether `label` has the shape of a 2- or 3-letter language code.
+fn is_language_code(label: &str) -> bool {
+    (2..=3).contains(&label.len()) && label.chars().all(|c| c.is_ascii_alphabetic())
+}
+
 /// Subtitle streams of the sidecar files next to `input`, as
 /// [`sidecar_files`] lists them, indexed from `first_index`. Each track is
 /// titled with its file name. A file ffprobe finds no subtitle stream in is
@@ -549,10 +554,7 @@ fn canonical_language(tag: &str) -> String {
 /// is not a sidecar subtitle file for `stem`.
 fn sidecar_labels(name: &str, stem: &str) -> Option<(Option<String>, bool)> {
     let (base, extension) = name.rsplit_once('.')?;
-    if !SIDECAR_EXTENSIONS
-        .iter()
-        .any(|known| extension.eq_ignore_ascii_case(known))
-    {
+    if !is_sidecar_extension(extension) {
         return None;
     }
     let labels = if base == stem {
@@ -566,10 +568,7 @@ fn sidecar_labels(name: &str, stem: &str) -> Option<(Option<String>, bool)> {
         match label.to_ascii_lowercase().as_str() {
             "forced" => forced = true,
             "sdh" | "cc" | "default" => {}
-            _ if language.is_none()
-                && (2..=3).contains(&label.len())
-                && label.chars().all(|c| c.is_ascii_alphabetic()) =>
-            {
+            _ if language.is_none() && is_language_code(label) => {
                 language = Some(canonical_language(label));
             }
             _ => return None,
@@ -586,11 +585,7 @@ fn sidecar_labels(name: &str, stem: &str) -> Option<(Option<String>, bool)> {
 /// [`SIDECAR_EXTENSIONS`].
 fn loose_sidecar_labels(name: &str) -> Option<(Option<String>, bool)> {
     let (base, extension) = name.rsplit_once('.')?;
-    if extension.eq_ignore_ascii_case("txt")
-        || !SIDECAR_EXTENSIONS
-            .iter()
-            .any(|known| extension.eq_ignore_ascii_case(known))
-    {
+    if extension.eq_ignore_ascii_case("txt") || !is_sidecar_extension(extension) {
         return None;
     }
     let mut language = None;
@@ -600,9 +595,7 @@ fn loose_sidecar_labels(name: &str) -> Option<(Option<String>, bool)> {
             "forced" => forced = true,
             "sdh" | "cc" | "hi" | "default" => {}
             _ if language.is_some() => {}
-            _ if (2..=3).contains(&label.len())
-                && label.chars().all(|c| c.is_ascii_alphabetic()) =>
-            {
+            _ if is_language_code(label) => {
                 language = Some(canonical_language(label));
             }
             lower => language = language_from_name(lower).map(str::to_string),
@@ -691,7 +684,7 @@ fn probe_video_entry(path: &str, entry: &str, cancel: &AtomicBool) -> Option<Str
 }
 
 /// Streams of a file that an encode does not pick by track selection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct UnselectableStreams {
     /// Attached pictures such as cover art.
     pub pictures: usize,
@@ -720,11 +713,7 @@ pub fn probe_unselectable_streams(path: &str, cancel: &AtomicBool) -> Option<Uns
 }
 
 fn unselectable_streams(streams: &[RawStream]) -> UnselectableStreams {
-    let mut counts = UnselectableStreams {
-        pictures: 0,
-        attachments: 0,
-        other: 0,
-    };
+    let mut counts = UnselectableStreams::default();
     let mut videos = 0usize;
     for stream in streams {
         let picture = stream
@@ -745,7 +734,6 @@ fn unselectable_streams(streams: &[RawStream]) -> UnselectableStreams {
     counts
 }
 
-/// Run ffprobe with arguments
 fn run_ffprobe(args: &[&str], cancel: &AtomicBool) -> Result<String, AppError> {
     let mut command = Command::new("ffprobe");
     command.args(args);
@@ -834,8 +822,6 @@ fn read_capped(reader: &mut impl Read, limit: u64) -> std::io::Result<(Vec<u8>, 
     Ok((bytes, exceeded))
 }
 
-// JSON deserialization structures
-
 #[derive(Debug, Deserialize)]
 struct FfprobeOutput {
     streams: Vec<VideoStream>,
@@ -900,7 +886,6 @@ struct StreamTags {
     title: Option<String>,
 }
 
-/// Stream disposition flags
 #[derive(Debug, Deserialize)]
 struct StreamDisposition {
     forced: Option<u8>,

@@ -190,46 +190,37 @@ fn handle_request(
         ),
         (Method::Get, "/api/settings") => (200, api::settings_get(shared)),
         (Method::Get, "/api/settings/access") => (200, api::settings_access(local_request)),
-        (Method::Post, "/api/job/tracks") => match read_json_body(&mut request) {
-            Ok(body) => api::job_tracks_set(shared, &body),
-            Err(resp) => resp,
-        },
-        (Method::Post, "/api/queue/add") => match read_json_body(&mut request) {
-            Ok(body) => api::queue_add(shared, probe_tx, &body, shutdown),
-            Err(resp) => resp,
-        },
-        (Method::Post, "/api/queue/remove") => match read_json_body(&mut request) {
-            Ok(body) => api::queue_remove(shared, &body),
-            Err(resp) => resp,
-        },
-        (Method::Post, "/api/queue/move_up") => match read_json_body(&mut request) {
-            Ok(body) => api::queue_move_up(shared, &body),
-            Err(resp) => resp,
-        },
+        (Method::Post, "/api/job/tracks") => {
+            with_json_body(&mut request, |body| api::job_tracks_set(shared, body))
+        }
+        (Method::Post, "/api/queue/add") => with_json_body(&mut request, |body| {
+            api::queue_add(shared, probe_tx, body, shutdown)
+        }),
+        (Method::Post, "/api/queue/remove") => {
+            with_json_body(&mut request, |body| api::queue_remove(shared, body))
+        }
+        (Method::Post, "/api/queue/move_up") => {
+            with_json_body(&mut request, |body| api::queue_move_up(shared, body))
+        }
         (Method::Post, "/api/discs/list") => api::discs_list(shared),
-        (Method::Post, "/api/discs/scan") => match read_json_body(&mut request) {
-            Ok(body) => api::discs_scan(shared, disc_tx, &body),
-            Err(resp) => resp,
-        },
-        (Method::Post, "/api/discs/rip") => match read_json_body(&mut request) {
-            Ok(body) => api::discs_rip(shared, disc_tx, &body),
-            Err(resp) => resp,
-        },
+        (Method::Post, "/api/discs/scan") => {
+            with_json_body(&mut request, |body| api::discs_scan(shared, disc_tx, body))
+        }
+        (Method::Post, "/api/discs/rip") => {
+            with_json_body(&mut request, |body| api::discs_rip(shared, disc_tx, body))
+        }
         (Method::Post, "/api/discs/cancel") => api::discs_cancel(shared),
         (Method::Post, "/api/queue/cancel") => api::queue_cancel(shared),
         (Method::Post, "/api/queue/cancel_analysis") => api::queue_cancel_analysis(shared),
-        (Method::Post, "/api/queue/clear_finished") => match read_json_body(&mut request) {
-            Ok(body) => api::queue_clear_finished(shared, &body),
-            Err(resp) => resp,
-        },
-        (Method::Post, "/api/settings") => match read_json_body(&mut request) {
-            Ok(body) => api::settings_post(shared, &body, local_request),
-            Err(resp) => resp,
-        },
-        (Method::Post, "/api/settings/service") => match read_json_body(&mut request) {
-            Ok(body) => api::settings_service_post(shared, &body, local_request),
-            Err(resp) => resp,
-        },
+        (Method::Post, "/api/queue/clear_finished") => {
+            with_json_body(&mut request, |body| api::queue_clear_finished(shared, body))
+        }
+        (Method::Post, "/api/settings") => with_json_body(&mut request, |body| {
+            api::settings_post(shared, body, local_request)
+        }),
+        (Method::Post, "/api/settings/service") => with_json_body(&mut request, |body| {
+            api::settings_service_post(shared, body, local_request)
+        }),
         _ => (404, serde_json::json!({"error": "not found"})),
     };
 
@@ -240,15 +231,13 @@ fn respond_json(request: Request, status: u16, body: &serde_json::Value) {
     let response = secure_response(
         Response::from_string(body.to_string())
             .with_status_code(status)
-            .with_header(content_type("application/json")),
+            .with_header(
+                Header::from_bytes("Content-Type", "application/json").expect("valid header"),
+            ),
     );
     if let Err(e) = request.respond(response) {
         warn!("Failed to send HTTP response: {e}");
     }
-}
-
-fn content_type(mime: &str) -> Header {
-    Header::from_bytes(&b"Content-Type"[..], mime.as_bytes()).expect("valid header")
 }
 
 fn secure_response<R: Read>(mut response: Response<R>) -> Response<R> {
@@ -265,6 +254,15 @@ fn secure_response<R: Read>(mut response: Response<R>) -> Response<R> {
         response.add_header(Header::from_bytes(name, value).expect("valid security header"));
     }
     response
+}
+
+/// The response of `handler` to the request's JSON body, or the error the body
+/// was refused with.
+fn with_json_body(
+    request: &mut Request,
+    handler: impl FnOnce(&serde_json::Value) -> (u16, serde_json::Value),
+) -> (u16, serde_json::Value) {
+    read_json_body(request).map_or_else(|refused| refused, |body| handler(&body))
 }
 
 /// Read and parse a JSON request body, capped at [`MAX_BODY`].

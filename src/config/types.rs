@@ -26,16 +26,8 @@ impl QualityPreset {
         QualityPreset::Custom,
     ];
 
-    /// The next preset in [`QualityPreset::ALL`], wrapping around.
-    pub fn next(self) -> Self {
-        let i = Self::ALL.iter().position(|&p| p == self).unwrap_or(0);
-        Self::ALL[(i + 1) % Self::ALL.len()]
-    }
-
-    /// The previous preset in [`QualityPreset::ALL`], wrapping around.
-    pub fn prev(self) -> Self {
-        let i = Self::ALL.iter().position(|&p| p == self).unwrap_or(0);
-        Self::ALL[(i + Self::ALL.len() - 1) % Self::ALL.len()]
+    pub fn cycle(self, forward: bool) -> Self {
+        crate::utils::cycle(&Self::ALL, self as usize, forward)
     }
 
     /// The per-tier encoding presets for this quality level, or `None` for
@@ -68,16 +60,8 @@ impl CrfMode {
     /// All modes, in display/cycle order.
     pub const ALL: [CrfMode; 2] = [CrfMode::Fixed, CrfMode::Auto];
 
-    /// The next mode in [`CrfMode::ALL`], wrapping around.
-    pub fn next(self) -> Self {
-        let i = Self::ALL.iter().position(|&m| m == self).unwrap_or(0);
-        Self::ALL[(i + 1) % Self::ALL.len()]
-    }
-
-    /// The previous mode in [`CrfMode::ALL`], wrapping around.
-    pub fn prev(self) -> Self {
-        let i = Self::ALL.iter().position(|&m| m == self).unwrap_or(0);
-        Self::ALL[(i + Self::ALL.len() - 1) % Self::ALL.len()]
+    pub fn cycle(self, forward: bool) -> Self {
+        crate::utils::cycle(&Self::ALL, self as usize, forward)
     }
 }
 
@@ -90,10 +74,8 @@ pub struct QualityConfig {
     /// Whether to run VMAF after encoding
     pub vmaf_enabled: bool,
     /// Delete source file after encoding when VMAF score meets threshold
-    #[serde(default)]
     pub delete_source_on_success: bool,
     /// How each encode's CRF is chosen
-    #[serde(default)]
     pub crf_mode: CrfMode,
 }
 
@@ -400,19 +382,15 @@ pub struct DaemonConfig {
     pub port: u16,
     /// Directory the file browser is confined to. Empty means the whole
     /// filesystem.
-    #[serde(default)]
     pub browse_root: String,
     /// Shared secret required by the `/api` endpoints. Values shorter than 32
     /// bytes are replaced with a generated token when the daemon starts.
-    #[serde(default)]
     pub auth_token: String,
     /// Explicit opt-in to bind off-loopback over plain HTTP. Without it the
     /// daemon refuses a public bind address.
-    #[serde(default)]
     pub allow_insecure_lan: bool,
     /// Treats every request as remote, which makes the `[daemon]` and
     /// `[disc]` settings and autostart read-only in every remote client.
-    #[serde(default)]
     pub behind_proxy: bool,
 }
 
@@ -457,15 +435,14 @@ impl Default for DaemonConfig {
 
 /// Disc ripping configuration
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct DiscConfig {
     /// Path to `makemkvcon`. Unset resolves through `PATH` and then the
     /// platform's install location.
-    #[serde(default)]
     pub makemkvcon_path: Option<String>,
     /// Where ripped titles are staged until their encode finishes. A Blu-ray
     /// title needs 100 GB or more. Unset stages under the system temp
     /// directory.
-    #[serde(default)]
     pub staging_directory: Option<String>,
 }
 
@@ -485,16 +462,8 @@ impl AudioMode {
     /// All modes, in display/cycle order.
     pub const ALL: [AudioMode; 2] = [AudioMode::Copy, AudioMode::Opus];
 
-    /// The next mode in [`AudioMode::ALL`], wrapping around.
-    pub fn next(self) -> Self {
-        let i = Self::ALL.iter().position(|&m| m == self).unwrap_or(0);
-        Self::ALL[(i + 1) % Self::ALL.len()]
-    }
-
-    /// The previous mode in [`AudioMode::ALL`], wrapping around.
-    pub fn prev(self) -> Self {
-        let i = Self::ALL.iter().position(|&m| m == self).unwrap_or(0);
-        Self::ALL[(i + Self::ALL.len() - 1) % Self::ALL.len()]
+    pub fn cycle(self, forward: bool) -> Self {
+        crate::utils::cycle(&Self::ALL, self as usize, forward)
     }
 }
 

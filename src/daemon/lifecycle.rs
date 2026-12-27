@@ -88,11 +88,7 @@ fn locked_pid(path: &std::path::Path) -> Option<u32> {
         let _ = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) };
         return None;
     }
-    let error = io::Error::last_os_error();
-    if !error
-        .raw_os_error()
-        .is_some_and(|code| code == libc::EAGAIN || code == libc::EWOULDBLOCK)
-    {
+    if io::Error::last_os_error().kind() != io::ErrorKind::WouldBlock {
         return None;
     }
     let mut contents = String::new();
@@ -170,9 +166,7 @@ fn lock_pid_file(path: &std::path::Path, pid: u32) -> io::Result<File> {
             .write(true)
             .open(path)?;
         if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-            let busy = io::Error::last_os_error()
-                .raw_os_error()
-                .is_some_and(|code| code == libc::EAGAIN || code == libc::EWOULDBLOCK);
+            let busy = io::Error::last_os_error().kind() == io::ErrorKind::WouldBlock;
             if busy && Instant::now() < deadline && locked_pid(path).is_none() {
                 std::thread::sleep(Duration::from_millis(20));
                 continue;

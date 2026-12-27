@@ -26,8 +26,7 @@ impl Icons {
     }
 
     pub fn cycle(self, forward: bool) -> Self {
-        let step = if forward { 1 } else { Self::ALL.len() - 1 };
-        Self::ALL[(self as usize + step) % Self::ALL.len()]
+        crate::utils::cycle(&Self::ALL, self as usize, forward)
     }
 }
 

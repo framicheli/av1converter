@@ -128,6 +128,13 @@ impl QueueState {
         Some(previous)
     }
 
+    pub fn ready_count(&self) -> usize {
+        self.jobs
+            .iter()
+            .filter(|job| matches!(job.status, JobStatus::Ready))
+            .count()
+    }
+
     /// Count `jobs` skipped with the "Cancelled" reason.
     pub fn count_cancelled(&mut self, jobs: usize) {
         self.skipped_count += jobs;

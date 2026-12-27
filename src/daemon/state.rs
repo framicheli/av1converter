@@ -115,12 +115,6 @@ impl DaemonQueue {
     }
 }
 
-impl Default for DaemonQueue {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 /// One `run_worker` invocation. Worker messages carry an index into the
 /// session's job batch; `job_ids` maps them back to stable queue ids.
 pub struct EncodeSession {

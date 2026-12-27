@@ -1,4 +1,3 @@
-use crate::i18n::{Msg, t};
 pub mod command_builder;
 pub mod crf_search;
 #[cfg(test)]
@@ -12,6 +11,7 @@ use crate::analyzer::picture::{self, PictureFilter, PictureRequest};
 use crate::analyzer::{DvMode, HdrType, VideoMetadata};
 use crate::config::{AppConfig, VideoConfig};
 use crate::error::AppError;
+use crate::i18n::{Msg, t};
 use crate::queue::SourceIdentity;
 use crate::tracks::OutputTracks;
 use crate::utils::DependencyStatus;
@@ -115,8 +115,7 @@ impl KeepReason {
     }
 
     /// The translated message shown in the UIs.
-    pub fn msg(self) -> crate::i18n::Msg {
-        use crate::i18n::Msg;
+    pub fn msg(self) -> Msg {
         match self {
             Self::DolbyVisionConverted => Msg::KeepDvConverted,
             Self::AudioTranscoded => Msg::KeepAudioTranscoded,
@@ -748,8 +747,6 @@ fn run_vmaf_check(
             FullEncodeResult::Cancelled
         }
         Ok(verifier::VmafOutcome::Scored(vmaf)) => {
-            info!("VMAF score: {:.2} ({})", vmaf.score, vmaf.quality_grade());
-
             if !vmaf.meets_threshold(threshold) {
                 if vmaf.min_score < threshold && vmaf.score >= threshold {
                     warn!(

@@ -34,8 +34,8 @@ pub enum WorkerMessage {
     /// Source file was deleted after successful encoding
     SourceDeleted(usize),
     /// Source file was kept: VMAF mean and/or min was below the threshold
-    /// (index, mean, min)
-    SourceKeptLowVmaf(usize, f64, f64),
+    /// (index, mean)
+    SourceKeptLowVmaf(usize, f64),
     /// Source file was kept although VMAF met the threshold
     SourceKept(usize, KeepReason),
     /// The crop and deinterlace the encode applies, sent before it starts
@@ -224,7 +224,7 @@ fn report_low_vmaf(
     deletion_enabled: bool,
 ) {
     if deletion_enabled {
-        let _ = tx.send(WorkerMessage::SourceKeptLowVmaf(index, mean, min));
+        let _ = tx.send(WorkerMessage::SourceKeptLowVmaf(index, mean));
     }
     let _ = tx.send(WorkerMessage::QualityWarning(index, mean, min, threshold));
 }
@@ -400,7 +400,7 @@ mod tests {
         assert_eq!(messages.len(), 3);
         assert!(matches!(
             messages[0],
-            WorkerMessage::SourceKeptLowVmaf(3, 96.0, 80.0)
+            WorkerMessage::SourceKeptLowVmaf(3, 96.0)
         ));
         assert!(matches!(
             messages[1],

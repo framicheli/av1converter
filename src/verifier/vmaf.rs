@@ -1,6 +1,7 @@
 use crate::analyzer::HdrType;
 use crate::analyzer::picture::PictureFilter;
 use crate::error::AppError;
+use crate::i18n::{Language, quality_description};
 use serde::Deserialize;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -100,24 +101,6 @@ impl VmafResult {
     pub fn meets_threshold(&self, threshold: f64) -> bool {
         self.score >= threshold && self.min_score >= threshold
     }
-
-    /// Get human-readable quality grade
-    pub fn quality_grade(&self) -> &'static str {
-        let s = self.score;
-        if s >= 95.0 {
-            "Excellent"
-        } else if s >= 90.0 {
-            "Very Good"
-        } else if s >= 80.0 {
-            "Good"
-        } else if s >= 70.0 {
-            "Fair"
-        } else if s >= 60.0 {
-            "Poor"
-        } else {
-            "Bad"
-        }
-    }
 }
 
 impl std::fmt::Display for VmafResult {
@@ -126,7 +109,7 @@ impl std::fmt::Display for VmafResult {
             f,
             "VMAF: {:.2} ({}) [min: {:.2}, max: {:.2}]",
             self.score,
-            self.quality_grade(),
+            quality_description(Language::English, self.score),
             self.min_score,
             self.max_score
         )
@@ -303,8 +286,6 @@ pub fn calculate_vmaf(
 
     Ok(VmafOutcome::Scored(result))
 }
-
-// JSON deserialization structures
 
 #[derive(Debug, Deserialize)]
 struct VmafJson {

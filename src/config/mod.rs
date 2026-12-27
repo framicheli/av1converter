@@ -19,7 +19,6 @@ use tracing::{info, warn};
 #[serde(default)]
 pub struct AppConfig {
     /// UI language
-    #[serde(default)]
     pub language: Language,
     /// Selected encoder
     pub encoder: Encoder,
@@ -39,16 +38,12 @@ pub struct AppConfig {
     /// Track selection presets
     pub tracks: TrackPresetConfig,
     /// Audio transcoding settings
-    #[serde(default)]
     pub audio: AudioConfig,
     /// Crop and deinterlace settings
-    #[serde(default)]
     pub video: VideoConfig,
     /// Daemon settings
-    #[serde(default)]
     pub daemon: DaemonConfig,
     /// Disc ripping settings
-    #[serde(default)]
     pub disc: DiscConfig,
 }
 
@@ -842,10 +837,10 @@ mod tests {
 
     #[test]
     fn crf_modes_cycle_both_ways() {
-        assert_eq!(CrfMode::Fixed.next(), CrfMode::Auto);
-        assert_eq!(CrfMode::Auto.next(), CrfMode::Fixed);
-        assert_eq!(CrfMode::Fixed.prev(), CrfMode::Auto);
-        assert_eq!(CrfMode::Auto.prev(), CrfMode::Fixed);
+        assert_eq!(CrfMode::Fixed.cycle(true), CrfMode::Auto);
+        assert_eq!(CrfMode::Auto.cycle(true), CrfMode::Fixed);
+        assert_eq!(CrfMode::Fixed.cycle(false), CrfMode::Auto);
+        assert_eq!(CrfMode::Auto.cycle(false), CrfMode::Fixed);
     }
 
     #[test]

@@ -236,10 +236,12 @@ fn stop_daemon_entry() {
         println!("{}", t(lang, Msg::DaemonNotRunning));
         return;
     };
+    stop_or_exit(pid, lang);
+}
+
+fn stop_or_exit(pid: u32, lang: i18n::Language) {
     match daemon::lifecycle::stop(pid) {
-        Ok(()) => {
-            println!("{} (PID {pid})", t(lang, Msg::DaemonStopped));
-        }
+        Ok(()) => println!("{} (PID {pid})", t(lang, Msg::DaemonStopped)),
         Err(e) => {
             eprintln!("{} {e}", t(lang, Msg::DaemonStopFailed));
             std::process::exit(1);
@@ -254,13 +256,7 @@ fn restart_daemon_entry() -> io::Result<()> {
     let lang = config.language;
 
     if let Some(pid) = daemon::lifecycle::running_pid() {
-        match daemon::lifecycle::stop(pid) {
-            Ok(()) => println!("{} (PID {pid})", t(lang, Msg::DaemonStopped)),
-            Err(e) => {
-                eprintln!("{} {e}", t(lang, Msg::DaemonStopFailed));
-                std::process::exit(1);
-            }
-        }
+        stop_or_exit(pid, lang);
     }
 
     run_daemon_entry(false)
@@ -897,13 +893,7 @@ fn handle_dv_dialog_key(app: &mut App, key: KeyCode) {
 
 fn execute_confirm_action(app: &mut App, action: ConfirmAction) {
     // Confirming a cancel after the work has finished does nothing.
-    let still_active = match action {
-        ConfirmAction::CancelEncoding => app.encoding_active,
-        ConfirmAction::CancelAnalysis => app.analysis_active(),
-        ConfirmAction::CancelDisc => app.disc_operation_active(),
-        _ => true,
-    };
-    if !still_active {
+    if app.cancel_is_stale(action) {
         return;
     }
     match action {
@@ -1268,7 +1258,7 @@ fn handle_config_key(app: &mut App, key: KeyCode) {
 
     match key {
         KeyCode::Left | KeyCode::Right | KeyCode::Char('h' | 'l' | 'b') | KeyCode::Enter
-            if host_row_locked(app, app.config_selected) => {}
+            if host_row_locked(app) => {}
         KeyCode::Esc => {
             if app.config_is_dirty() {
                 app.confirm_dialog = Some((ConfirmAction::DiscardConfigChanges, false));
@@ -1289,11 +1279,8 @@ fn handle_config_key(app: &mut App, key: KeyCode) {
             adjust_config_value(app, app.config_selected, true);
         }
         KeyCode::Enter => {
-            use crate::ui::config_screen::{ConfigItemKind, visible_config_items};
-            if visible_config_items(&app.config)
-                .get(app.config_selected)
-                .is_some_and(|item| item.kind == ConfigItemKind::Text)
-            {
+            use crate::ui::config_screen::{ConfigItemKind, selected_config_item};
+            if selected_config_item(app).is_some_and(|item| item.kind == ConfigItemKind::Text) {
                 start_config_edit(app);
             }
         }
@@ -1304,22 +1291,18 @@ fn handle_config_key(app: &mut App, key: KeyCode) {
     }
 }
 
-/// Whether the Configuration row at `index` is a host setting the attached
+/// Whether the selected Configuration row is a host setting the attached
 /// daemon keeps read-only for this app.
-fn host_row_locked(app: &App, index: usize) -> bool {
+fn host_row_locked(app: &App) -> bool {
     app.host_settings_read_only()
-        && ui::config_screen::visible_config_items(&app.config)
-            .get(index)
+        && ui::config_screen::selected_config_item(app)
             .is_some_and(|item| ui::config_screen::is_host_field(item.field))
 }
 
 /// Open the folder explorer for the selected path setting.
 fn browse_config_folder(app: &mut App) {
-    use crate::ui::config_screen::{ConfigField, visible_config_items};
-    let Some(item) = visible_config_items(&app.config)
-        .get(app.config_selected)
-        .copied()
-    else {
+    use crate::ui::config_screen::{ConfigField, selected_config_item};
+    let Some(item) = selected_config_item(app) else {
         return;
     };
     let start = match item.field {
@@ -1333,11 +1316,8 @@ fn browse_config_folder(app: &mut App) {
 
 /// Begin editing the currently selected text-editable config field.
 fn start_config_edit(app: &mut App) {
-    use crate::ui::config_screen::{ConfigField, visible_config_items};
-    let Some(item) = visible_config_items(&app.config)
-        .get(app.config_selected)
-        .copied()
-    else {
+    use crate::ui::config_screen::{ConfigField, selected_config_item};
+    let Some(item) = selected_config_item(app) else {
         return;
     };
     let buffer = match item.field {
@@ -1371,14 +1351,11 @@ fn start_config_edit(app: &mut App) {
 
 /// Write the edit buffer back to the appropriate config field.
 fn commit_config_edit(app: &mut App) {
-    use crate::ui::config_screen::{ConfigField, visible_config_items};
+    use crate::ui::config_screen::{ConfigField, selected_config_item};
     let Some(buf) = app.config_edit_buffer.clone() else {
         return;
     };
-    let Some(item) = visible_config_items(&app.config)
-        .get(app.config_selected)
-        .copied()
-    else {
+    let Some(item) = selected_config_item(app) else {
         return;
     };
     let value = buf.trim().to_string();
@@ -1401,15 +1378,11 @@ fn commit_config_edit(app: &mut App) {
             app.config.daemon.bind_address = value;
         }
         ConfigField::DaemonPort => {
-            let Ok(port) = value.parse::<u16>() else {
+            let Ok(port) = value.parse::<std::num::NonZeroU16>() else {
                 app.set_timed_error(t(app.config.language, Msg::InvalidPort), 5);
                 return;
             };
-            if port == 0 {
-                app.set_timed_error(t(app.config.language, Msg::InvalidPort), 5);
-                return;
-            }
-            app.config.daemon.port = port;
+            app.config.daemon.port = port.get();
         }
         // An empty browse root turns confinement off; an empty token is
         // regenerated when the daemon starts.
@@ -1509,11 +1482,7 @@ fn adjust_config_value(app: &mut App, index: usize, increase: bool) {
         }
         ConfigField::Motion => app.preview_appearance(|draft| draft.motion = !draft.motion),
         ConfigField::Language => {
-            app.config.language = if increase {
-                app.config.language.next()
-            } else {
-                app.config.language.prev()
-            };
+            app.config.language = app.config.language.cycle(increase);
         }
         ConfigField::Encoder => {
             use crate::config::Encoder;
@@ -1522,16 +1491,8 @@ fn adjust_config_value(app: &mut App, index: usize, increase: bool) {
                 .iter()
                 .position(|e| *e == app.config.encoder)
                 .unwrap_or(0);
-            let next = if increase {
-                (current + 1) % encoders.len()
-            } else {
-                (current + encoders.len() - 1) % encoders.len()
-            };
-            app.config.encoder = encoders[next];
-            let count = ui::config_screen::visible_config_items(&app.config).len();
-            if app.config_selected >= count {
-                app.config_selected = count.saturating_sub(1);
-            }
+            app.config.encoder = utils::cycle(&encoders, current, increase);
+            app.clamp_settings_cursor();
         }
         ConfigField::VmafThreshold => {
             let delta = if increase { 1.0 } else { -1.0 };
@@ -1546,11 +1507,7 @@ fn adjust_config_value(app: &mut App, index: usize, increase: bool) {
                 !app.config.quality.delete_source_on_success;
         }
         ConfigField::CrfMode => {
-            app.config.quality.crf_mode = if increase {
-                app.config.quality.crf_mode.next()
-            } else {
-                app.config.quality.crf_mode.prev()
-            };
+            app.config.quality.crf_mode = app.config.quality.crf_mode.cycle(increase);
         }
         ConfigField::SvtPreset => {
             if increase {
@@ -1567,12 +1524,8 @@ fn adjust_config_value(app: &mut App, index: usize, increase: bool) {
                 .iter()
                 .position(|p| *p == app.config.performance.nvenc_preset)
                 .unwrap_or(3); // default to p4 index
-            let next = if increase {
-                (current + 1) % presets.len()
-            } else {
-                (current + presets.len() - 1) % presets.len()
-            };
-            app.config.performance.nvenc_preset = presets[next].to_string();
+            app.config.performance.nvenc_preset =
+                utils::cycle(&presets, current, increase).to_string();
         }
         ConfigField::QualityPreset => cycle_quality_preset(app, increase),
         ConfigField::OutputContainer => {
@@ -1581,12 +1534,7 @@ fn adjust_config_value(app: &mut App, index: usize, increase: bool) {
                 .iter()
                 .position(|c| *c == app.config.output.container)
                 .unwrap_or(0);
-            let next = if increase {
-                (current + 1) % containers.len()
-            } else {
-                (current + containers.len() - 1) % containers.len()
-            };
-            app.config.output.container = containers[next].to_string();
+            app.config.output.container = utils::cycle(&containers, current, increase).to_string();
         }
         ConfigField::SameDirectory => {
             app.config.output.same_directory = !app.config.output.same_directory;
@@ -1601,11 +1549,7 @@ fn adjust_config_value(app: &mut App, index: usize, increase: bool) {
             apply_autostart(app, !daemon::service::installed());
         }
         ConfigField::AudioDefaultMode => {
-            app.config.audio.default_mode = if increase {
-                app.config.audio.default_mode.next()
-            } else {
-                app.config.audio.default_mode.prev()
-            };
+            app.config.audio.default_mode = app.config.audio.default_mode.cycle(increase);
         }
         ConfigField::OpusBitratePerChannel => {
             use crate::config::AudioConfig;
@@ -1666,19 +1610,12 @@ fn adjust_config_value(app: &mut App, index: usize, increase: bool) {
 /// user's own values. Toggling visibility of the RF rows can shrink the list,
 /// and the selection index is clamped afterward.
 fn cycle_quality_preset(app: &mut App, increase: bool) {
-    let next = if increase {
-        app.config.quality_preset.next()
-    } else {
-        app.config.quality_preset.prev()
-    };
+    let next = app.config.quality_preset.cycle(increase);
     app.config.quality_preset = next;
     if let Some(presets) = next.presets() {
         app.config.presets = presets;
     }
-    let count = ui::config_screen::visible_config_items(&app.config).len();
-    if app.config_selected >= count {
-        app.config_selected = count.saturating_sub(1);
-    }
+    app.clamp_settings_cursor();
 }
 
 /// Select the mutable preset for a resolution tier.

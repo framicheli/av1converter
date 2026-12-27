@@ -30,12 +30,7 @@ pub const ACTIVE_RIP_WINDOW: Duration = Duration::from_mins(30);
 
 /// The configured staging directory, if one is set.
 fn configured_root(config: &AppConfig) -> Option<&str> {
-    config
-        .disc
-        .staging_directory
-        .as_deref()
-        .map(str::trim)
-        .filter(|dir| !dir.is_empty())
+    crate::utils::non_blank(config.disc.staging_directory.as_deref())
 }
 
 /// The staging root: the configured directory, or a per-user one under the
@@ -72,12 +67,7 @@ fn prepare_private_root(root: &Path) -> std::io::Result<()> {
 /// The directory encoded output goes to. A rip refuses to start without one;
 /// a staged rip ignores `same_directory`.
 pub fn require_destination(config: &AppConfig) -> Result<PathBuf, DiscError> {
-    let configured = config
-        .output
-        .output_directory
-        .as_deref()
-        .map(str::trim)
-        .filter(|dir| !dir.is_empty())
+    let configured = crate::utils::non_blank(config.output.output_directory.as_deref())
         .ok_or(DiscError::NoDestination)?;
     let path = PathBuf::from(configured);
     if path.is_dir() {

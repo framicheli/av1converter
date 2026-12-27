@@ -304,6 +304,16 @@ pub struct App {
     pub session: RemoteSession,
 }
 
+/// `cursor` moved one row down (`forward`) or up in a list of `len` rows,
+/// stopping at either end.
+fn step_cursor(cursor: usize, len: usize, forward: bool) -> usize {
+    if forward {
+        (cursor + 1).min(len.saturating_sub(1))
+    } else {
+        cursor.saturating_sub(1)
+    }
+}
+
 impl App {
     /// An app attached to the daemon, showing its first snapshot; sends `SettingsAccess`.
     pub fn attached(
@@ -763,20 +773,7 @@ impl App {
                     PathBuf::from,
                 )
         });
-        let mut list_state = ListState::default();
-        list_state.select(Some(0));
-        let mut audio_list_state = ListState::default();
-        audio_list_state.select(Some(0));
-        let mut subtitle_list_state = ListState::default();
-        subtitle_list_state.select(Some(0));
-        let mut file_confirm_list_state = ListState::default();
-        file_confirm_list_state.select(Some(0));
-        let mut finish_list_state = ListState::default();
-        finish_list_state.select(Some(0));
-        let mut disc_drive_list_state = ListState::default();
-        disc_drive_list_state.select(Some(0));
-        let mut disc_list_state = ListState::default();
-        disc_list_state.select(Some(0));
+        let list_state = ListState::default().with_selected(Some(0));
 
         let deps = DependencyStatus::check();
         let vmaf_deps = DependencyStatus::vmaf_available();
@@ -816,19 +813,19 @@ impl App {
             track_focus: TrackFocus::Audio,
             audio_cursor: 0,
             subtitle_cursor: 0,
-            audio_list_state,
-            subtitle_list_state,
+            audio_list_state: list_state,
+            subtitle_list_state: list_state,
             home_index: 0,
             selected_files: Vec::new(),
             batch_start: 0,
             file_confirm_scroll: 0,
-            file_confirm_list_state,
+            file_confirm_list_state: list_state,
             disc_drives: Vec::new(),
             disc_drive_cursor: 0,
-            disc_drive_list_state,
+            disc_drive_list_state: list_state,
             disc_titles: Vec::new(),
             disc_cursor: 0,
-            disc_list_state,
+            disc_list_state: list_state,
             disc_selected: Vec::new(),
             disc_state: DiscState::Ready,
             disc_source: None,
@@ -852,7 +849,7 @@ impl App {
             deps_selected: 0,
             config,
             finish_cursor: 0,
-            finish_list_state,
+            finish_list_state: list_state,
             session,
         }
     }
@@ -895,8 +892,7 @@ impl App {
         if let Some(expiry) = self.message_expiry
             && Instant::now() >= expiry
         {
-            self.message = None;
-            self.message_expiry = None;
+            self.clear_message();
         }
     }
 
@@ -1070,17 +1066,21 @@ impl App {
     /// Drop cancel confirms once the matching work is idle. Enter and y then
     /// no longer cancel finished work after auto-navigation to Finish.
     pub fn dismiss_stale_cancel_confirm(&mut self) {
-        let Some((action, _)) = self.confirm_dialog else {
-            return;
-        };
-        let stale = match action {
+        if self
+            .confirm_dialog
+            .is_some_and(|(action, _)| self.cancel_is_stale(action))
+        {
+            self.confirm_dialog = None;
+        }
+    }
+
+    /// Whether `action` cancels work that has already finished.
+    pub fn cancel_is_stale(&self, action: ConfirmAction) -> bool {
+        match action {
             ConfirmAction::CancelEncoding => !self.encoding_active,
             ConfirmAction::CancelAnalysis => !self.analysis_active(),
             ConfirmAction::CancelDisc => !self.disc_operation_active(),
             _ => false,
-        };
-        if stale {
-            self.confirm_dialog = None;
         }
     }
 
@@ -1113,7 +1113,7 @@ impl App {
             .jobs
             .iter()
             .take(self.session.ids.len())
-            .any(|job| matches!(job.status, JobStatus::Analyzing | JobStatus::Pending))
+            .any(|job| job.status.awaits_analysis())
     }
 
     pub fn work_active(&self) -> bool {
@@ -1123,13 +1123,7 @@ impl App {
     /// Move the queue list cursor up (`forward = false`) or down (`forward =
     /// true`), clamped within the job list bounds.
     pub fn queue_move_cursor(&mut self, forward: bool) {
-        if forward {
-            if self.queue_cursor < self.queue.jobs.len().saturating_sub(1) {
-                self.queue_cursor += 1;
-            }
-        } else if self.queue_cursor > 0 {
-            self.queue_cursor -= 1;
-        }
+        self.queue_cursor = step_cursor(self.queue_cursor, self.queue.jobs.len(), forward);
         self.detail_scroll = 0;
     }
 
@@ -1142,13 +1136,7 @@ impl App {
     /// Move the Finish screen results-list cursor up (`forward = false`) or
     /// down (`forward = true`), clamped within the job list bounds.
     pub fn finish_move_cursor(&mut self, forward: bool) {
-        if forward {
-            if self.finish_cursor < self.queue.jobs.len().saturating_sub(1) {
-                self.finish_cursor += 1;
-            }
-        } else if self.finish_cursor > 0 {
-            self.finish_cursor -= 1;
-        }
+        self.finish_cursor = step_cursor(self.finish_cursor, self.queue.jobs.len(), forward);
         self.detail_scroll = 0;
     }
 
@@ -1403,9 +1391,6 @@ impl App {
     }
 
     pub fn confirm_track_config(&mut self) {
-        if !self.is_track_configurable(self.queue.config_job_index) {
-            return;
-        }
         self.send_track_selection(false);
     }
 
@@ -1428,6 +1413,9 @@ impl App {
     /// Sends the current job's track choices to the daemon, once per reply.
     fn send_track_selection(&mut self, apply_to_remaining: bool) {
         let index = self.queue.config_job_index;
+        if !self.is_track_configurable(index) {
+            return;
+        }
         let id = self.daemon_id(index);
         let remote = &mut self.session;
         let (Some(id), Some(job)) = (id, self.queue.jobs.get(index)) else {
@@ -1453,10 +1441,6 @@ impl App {
     /// Apply the current job's track choices to every job still awaiting its
     /// tracks, matching tracks by position, then confirm the current job.
     pub fn apply_track_config_to_remaining(&mut self) {
-        let index = self.queue.config_job_index;
-        if !self.is_track_configurable(index) {
-            return;
-        }
         self.send_track_selection(true);
     }
 

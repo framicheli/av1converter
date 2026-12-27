@@ -76,6 +76,7 @@ fn abort_startup(shutdown: &Arc<AtomicBool>) {
 /// Blocks until SIGINT/SIGTERM.
 #[allow(clippy::too_many_lines)]
 pub fn run_daemon(mut config: AppConfig, migrate: bool) -> Result<(), AppError> {
+    let lang = config.language;
     let encoder_name = config.encoder.ffmpeg_name();
     let deps = state::Capabilities {
         ffmpeg: DependencyStatus::check(),
@@ -93,25 +94,21 @@ pub fn run_daemon(mut config: AppConfig, migrate: bool) -> Result<(), AppError> 
         warn!("Audio is set to Opus but this FFmpeg build has no libopus; encoding will fail");
     }
     if !deps.encoder {
-        println!(
-            "{} ({encoder_name})",
-            t(config.language, Msg::EncoderUnavailable)
-        );
+        println!("{} ({encoder_name})", t(lang, Msg::EncoderUnavailable));
         warn!("This FFmpeg build has no {encoder_name}; every encode will fail");
     }
 
-    let lang = config.language;
     let listen = config.daemon.listen_address();
 
     // Plain HTTP: the token and media paths travel unencrypted.
     if config.daemon.refuses_public_bind() {
         return Err(AppError::CommandExecution(
-            t(config.language, Msg::DaemonPublicHttpRefused).to_string(),
+            t(lang, Msg::DaemonPublicHttpRefused).to_string(),
         ));
     }
     if config.daemon.binds_publicly() && config.daemon.browse_root.trim().is_empty() {
         return Err(AppError::CommandExecution(
-            t(config.language, Msg::BrowseRootRequired).to_string(),
+            t(lang, Msg::BrowseRootRequired).to_string(),
         ));
     }
     if config.daemon.binds_publicly() {
@@ -1115,7 +1112,7 @@ fn apply_worker_message(shared: &SharedState, msg: WorkerMessage) {
                 job.source_deleted = true;
             }
         }
-        WorkerMessage::SourceKeptLowVmaf(idx, vmaf, _min) => {
+        WorkerMessage::SourceKeptLowVmaf(idx, vmaf) => {
             if let Some(job) = id_for(idx).and_then(|id| state.queue.job_by_id_mut(id)) {
                 job.source_kept_vmaf = Some(vmaf);
             }

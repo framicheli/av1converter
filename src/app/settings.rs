@@ -87,7 +87,7 @@ impl App {
         }
     }
 
-    fn clamp_settings_cursor(&mut self) {
+    pub fn clamp_settings_cursor(&mut self) {
         let last = visible_config_items(&self.config).len().saturating_sub(1);
         self.config_selected = self.config_selected.min(last);
     }

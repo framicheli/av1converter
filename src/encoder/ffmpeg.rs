@@ -89,17 +89,12 @@ fn path_occupied(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok()
 }
 
-/// Progress callback type
 pub type ProgressCallback = Box<dyn FnMut(f64) + Send>;
 
-/// Encoding result
 #[derive(Debug)]
 pub enum EncodeResult {
-    /// Encoding completed successfully
     Success,
-    /// Encoding was cancelled
     Cancelled,
-    /// Encoding failed
     Error(String),
 }
 

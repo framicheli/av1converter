@@ -7,6 +7,7 @@
 //! [`split_fields`].
 
 use super::{DiscDrive, DiscTitle};
+use crate::utils::non_blank;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -64,11 +65,7 @@ pub fn parse_drive(fields: &[String]) -> Option<DiscDrive> {
     Some(DiscDrive {
         id,
         name: name.to_string(),
-        disc_label: fields
-            .get(5)
-            .map(|label| label.trim())
-            .filter(|label| !label.is_empty())
-            .map(str::to_string),
+        disc_label: non_blank(fields.get(5).map(String::as_str)).map(str::to_string),
     })
 }
 
@@ -112,11 +109,7 @@ impl TitleScan {
 
     /// What `MakeMKV` calls this disc — "Blu-ray disc", "DVD disc".
     pub fn disc_type(&self) -> Option<String> {
-        self.disc
-            .get(&attr::TYPE)
-            .map(|value| value.trim())
-            .filter(|value| !value.is_empty())
-            .map(str::to_string)
+        non_blank(self.disc.get(&attr::TYPE).map(String::as_str)).map(str::to_string)
     }
 
     pub fn finish(self) -> Vec<DiscTitle> {
@@ -178,10 +171,7 @@ pub fn output_file_name(fields: &[String], title: u32) -> Option<String> {
     if num::<u32>(fields, 0)? != title || num::<u32>(fields, 1)? != attr::OUTPUT_FILE_NAME {
         return None;
     }
-    fields
-        .get(3)
-        .filter(|name| !name.trim().is_empty())
-        .map(|name| name.trim().to_string())
+    non_blank(fields.get(3).map(String::as_str)).map(str::to_string)
 }
 
 /// Overall completion from `PRGV:current,total,max`, as a percentage.

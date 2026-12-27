@@ -1,13 +1,14 @@
-use super::state::{SharedState, lock};
+use super::state::{DaemonState, SharedState, lock};
 use crate::analyzer::{DvMode, HdrType};
 use crate::config::{AppConfig, Encoder};
 use crate::disc::worker::DiscEvent;
 use crate::i18n::{Msg, t};
 use crate::queue::job::{apply_to_remaining, apply_track_config};
 use crate::queue::{
-    EncodingJob, JobStatus, collect_video_files_cancellable_result, collect_video_files_within,
-    is_video_file, make_output_paths_unique,
+    EncodingJob, JobStatus, collect_video_files, collect_video_files_within, is_video_file,
+    make_output_paths_unique,
 };
+use crate::utils::non_blank;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -434,7 +435,7 @@ pub fn queue_add(
                 return (400, json!({"error": t(lang, Msg::ErrNotDirectory)}));
             }
             if browse_root.is_empty() {
-                let _ = collect_video_files_cancellable_result(&path, &mut files, shutdown);
+                let _ = collect_video_files(&path, &mut files, shutdown);
             } else {
                 collect_video_files_within(
                     &path,
@@ -528,13 +529,7 @@ pub fn queue_remove(shared: &SharedState, body: &Value) -> (u16, Value) {
     let staged = job.temporary.then(|| job.path.clone());
     state.queue.remove(id);
     if was_ready {
-        let remaining_ready = state
-            .queue
-            .state
-            .jobs
-            .iter()
-            .filter(|job| matches!(job.status, JobStatus::Ready))
-            .count();
+        let remaining_ready = state.queue.state.ready_count();
         state.queue.state.total_jobs_to_encode = state.queue.state.encoding_progress_done
             + usize::from(state.encoding_active)
             + remaining_ready;
@@ -574,13 +569,7 @@ pub fn queue_cancel(shared: &SharedState) -> (u16, Value) {
         session
             .cancel_flag
             .store(true, std::sync::atomic::Ordering::Release);
-        let ready = state
-            .queue
-            .state
-            .jobs
-            .iter()
-            .filter(|job| matches!(job.status, JobStatus::Ready))
-            .count();
+        let ready = state.queue.state.ready_count();
         state.queue.state.total_jobs_to_encode =
             state.queue.state.encoding_progress_done + 1 + ready;
         let mut skipped = 0;
@@ -607,7 +596,7 @@ pub fn queue_cancel_analysis(shared: &SharedState) -> (u16, Value) {
         .store(true, std::sync::atomic::Ordering::Release);
     let mut skipped = 0;
     for job in &mut state.queue.state.jobs {
-        if matches!(job.status, JobStatus::Analyzing | JobStatus::Pending) {
+        if job.status.awaits_analysis() {
             job.status = JobStatus::Skipped {
                 reason: "Cancelled".to_string(),
             };
@@ -752,6 +741,23 @@ fn redacted(config: &AppConfig) -> Value {
 // named by an id this server handed out, and a disc folder or image by a path
 // confined to `browse_root`.
 
+/// Why no disc operation can start now: the daemon is stopping, or the drive
+/// is in use.
+fn disc_refusal(state: &DaemonState) -> Option<(u16, Value)> {
+    if state
+        .shutting_down
+        .load(std::sync::atomic::Ordering::SeqCst)
+    {
+        return Some((503, json!({"error": "daemon is shutting down"})));
+    }
+    state.disc.active.then(|| {
+        (
+            409,
+            json!({"error": t(state.config.language, Msg::DiscOperationRunning)}),
+        )
+    })
+}
+
 /// Every drive `MakeMKV` reports, and the label of whatever is loaded. The ids
 /// in the response are the only ones the other endpoints accept.
 pub fn discs_list(shared: &SharedState) -> (u16, Value) {
@@ -759,17 +765,8 @@ pub fn discs_list(shared: &SharedState) -> (u16, Value) {
     // makemkvcon at a time.
     let (config, cancel) = {
         let mut state = lock(shared);
-        if state
-            .shutting_down
-            .load(std::sync::atomic::Ordering::SeqCst)
-        {
-            return (503, json!({"error": "daemon is shutting down"}));
-        }
-        if state.disc.active {
-            return (
-                409,
-                json!({"error": t(state.config.language, Msg::DiscOperationRunning)}),
-            );
+        if let Some(refusal) = disc_refusal(&state) {
+            return refusal;
         }
         state.disc.active = true;
         state.disc.listing = true;
@@ -777,7 +774,7 @@ pub fn discs_list(shared: &SharedState) -> (u16, Value) {
         state.disc.titles.clear();
         state.disc.disc_type = None;
         state.disc.scanned_source = None;
-        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cancel = Arc::new(AtomicBool::new(false));
         state.disc.cancel_flag = Some(cancel.clone());
         (state.config.clone(), cancel)
     };
@@ -864,19 +861,10 @@ pub fn discs_scan(shared: &SharedState, disc_tx: &Sender<DiscEvent>, body: &Valu
     };
 
     let mut state = lock(shared);
-    if state
-        .shutting_down
-        .load(std::sync::atomic::Ordering::SeqCst)
-    {
-        return (503, json!({"error": "daemon is shutting down"}));
+    if let Some(refusal) = disc_refusal(&state) {
+        return refusal;
     }
-    if state.disc.active {
-        return (
-            409,
-            json!({"error": t(state.config.language, Msg::DiscOperationRunning)}),
-        );
-    }
-    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let cancel = Arc::new(AtomicBool::new(false));
     if let Some(previous) = state.disc_worker.take() {
         // `active` was false, so the previous run has settled; its handle is
         // joined before the next run is armed.
@@ -972,17 +960,8 @@ pub fn discs_rip(shared: &SharedState, disc_tx: &Sender<DiscEvent>, body: &Value
     };
 
     let mut state = lock(shared);
-    if state
-        .shutting_down
-        .load(std::sync::atomic::Ordering::SeqCst)
-    {
-        return (503, json!({"error": "daemon is shutting down"}));
-    }
-    if state.disc.active {
-        return (
-            409,
-            json!({"error": t(state.config.language, Msg::DiscOperationRunning)}),
-        );
+    if let Some(refusal) = disc_refusal(&state) {
+        return refusal;
     }
     if state.disc.scanned_source.as_ref() != Some(&source) {
         return (
@@ -991,12 +970,7 @@ pub fn discs_rip(shared: &SharedState, disc_tx: &Sender<DiscEvent>, body: &Value
         );
     }
     let config = state.config.clone();
-    if config
-        .output
-        .output_directory
-        .as_deref()
-        .is_none_or(|dir| dir.trim().is_empty())
-    {
+    if non_blank(config.output.output_directory.as_deref()).is_none() {
         return disc_failure(&crate::disc::DiscError::NoDestination, config.language);
     }
 
@@ -1015,7 +989,7 @@ pub fn discs_rip(shared: &SharedState, disc_tx: &Sender<DiscEvent>, body: &Value
         })
         .collect();
 
-    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let cancel = Arc::new(AtomicBool::new(false));
     if let Some(previous) = state.disc_worker.take() {
         let _ = previous.join();
     }
@@ -1101,16 +1075,10 @@ fn merged_settings(
         if config.daemon.auth_token.is_empty() {
             config.daemon.auth_token.clone_from(&live.daemon.auth_token);
         }
-        config.disc.makemkvcon_path = config
-            .disc
-            .makemkvcon_path
-            .take()
-            .and_then(|path| (!path.trim().is_empty()).then(|| path.trim().to_string()));
-        config.disc.staging_directory = config
-            .disc
-            .staging_directory
-            .take()
-            .and_then(|path| (!path.trim().is_empty()).then(|| path.trim().to_string()));
+        config.disc.makemkvcon_path =
+            non_blank(config.disc.makemkvcon_path.as_deref()).map(str::to_string);
+        config.disc.staging_directory =
+            non_blank(config.disc.staging_directory.as_deref()).map(str::to_string);
         config.normalize_changed_host_paths(live)?;
     } else {
         config.daemon = live.daemon.clone();
@@ -2327,7 +2295,7 @@ mod tests {
         #[test]
         fn cancelling_reaches_the_running_worker() {
             let shared = scanned(Some("/tmp".to_string()));
-            let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let flag = Arc::new(AtomicBool::new(false));
             {
                 let mut state = lock(&shared);
                 state.disc.active = true;
