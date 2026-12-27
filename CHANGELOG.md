@@ -16,7 +16,9 @@
 - Press `r` in the queue or results to retry a failed or cancelled file, or `R` to retry all of them. Files that have not changed keep their track choices.
 - Press `S` in the queue to skip the file being encoded without cancelling the others.
 - Results show the full path of each output. Press `y` to copy it.
-- `Home` and `End` jump to the first or last row of file, disc, queue, result and Dependencies lists. `PgUp` and `PgDn` move 10 rows in the file browser and file review.
+- Press `Enter` on a number in Settings to type it. The VMAF threshold takes decimals, such as `93.25`.
+- `Tab` and `Shift+Tab` in Settings go to the next or previous section.
+- `Home` and `End` jump to the first or last row of file, disc, queue, result, Settings and Dependencies lists. `PgUp` and `PgDn` move 10 rows in the file browser and file review.
 
 ### Changed
 
@@ -30,6 +32,7 @@
 - Results with both converted and failed files are headed **Finished with errors** instead of **Errors**.
 - Going up in the file browser highlights the folder you left. If the daemon refuses a folder, the current one stays open.
 - The file browser no longer lists hidden files and folders. Press `.` to show or hide them.
+- Settings shows only the preset and quality values of the selected encoder. The values of the others are kept.
 - Settings says that **Run at Startup** applies immediately, without saving.
 - All terminal sessions share the daemon’s queue. Leaving track configuration keeps the job waiting, and closing a terminal leaves staged rips intact.
 - Building from source now requires Rust 1.100.

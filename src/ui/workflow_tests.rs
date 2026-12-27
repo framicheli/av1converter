@@ -591,6 +591,40 @@ fn settings_name_the_section_and_keep_an_edited_value_on_screen() {
 }
 
 #[test]
+fn the_number_editor_shows_what_is_typed() {
+    use super::config_screen::{ConfigField, visible_config_items};
+    let mut app = crate::app::tests::empty_app();
+    app.clear_message();
+    app.current_screen = Screen::Configuration;
+    app.config_selected = visible_config_items(&app.config)
+        .iter()
+        .position(|item| item.field == ConfigField::VmafThreshold)
+        .unwrap();
+    for lang in Language::ALL {
+        app.config.language = lang;
+        let text = draw(&mut app, 80, 24);
+        for (key, label) in [
+            ("Tab", Msg::NextSection),
+            ("←→", Msg::Adjust),
+            ("Enter", Msg::EditValue),
+            ("s", Msg::Save),
+        ] {
+            let hint = format!("{key} {}", t(lang, label));
+            assert!(text.contains(&hint), "{lang:?} {hint}\n{text}");
+        }
+    }
+    crate::handle_key(&mut app, KeyCode::Enter);
+    for key in [KeyCode::Backspace, KeyCode::Backspace] {
+        crate::handle_key(&mut app, key);
+    }
+    for character in "93.2".chars() {
+        crate::handle_key(&mut app, KeyCode::Char(character));
+    }
+    let text = draw(&mut app, 80, 24);
+    assert!(text.contains(" 93.2|"), "{text}");
+}
+
+#[test]
 fn a_long_install_command_wraps_instead_of_leaving_the_screen() {
     let mut app = crate::app::tests::empty_app();
     app.clear_message();

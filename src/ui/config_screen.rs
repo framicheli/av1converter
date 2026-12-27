@@ -3,7 +3,9 @@ use super::dashboard;
 use super::icons::{Borders, Icon};
 use crate::app::App;
 use crate::config::appearance::Appearance;
-use crate::config::{AppConfig, AudioMode, CrfMode, EncodingPreset, QualityPreset};
+use crate::config::{
+    AppConfig, AudioConfig, AudioMode, CrfMode, Encoder, EncodingPreset, QualityPreset,
+};
 use crate::i18n::{Msg, t};
 use ratatui::{
     Frame,
@@ -18,7 +20,7 @@ use ratatui::{
 pub enum ConfigItemKind {
     /// ← → cycles through a fixed set of named options
     Cycle,
-    /// ← → increments / decrements a number
+    /// ← → increments / decrements a number; Enter opens an inline editor
     Numeric,
     /// ← → flips a boolean (Yes / No)
     Toggle,
@@ -570,16 +572,13 @@ pub fn is_host_field(field: ConfigField) -> bool {
 ///
 /// The per-tier rate-factor rows are only visible when the quality preset is
 /// [`QualityPreset::Custom`]; otherwise their values are driven by the preset.
+/// Rows of an encoder that is not selected are hidden and keep their values.
 pub fn visible_config_items(config: &AppConfig) -> Vec<&'static ConfigItem> {
     let show_rf = config.quality_preset == QualityPreset::Custom;
-    let show_film_grain = matches!(config.encoder, crate::config::Encoder::SvtAv1);
     CONFIG_ITEMS
         .iter()
         .filter(|item| show_rf || !matches!(item.field, ConfigField::Preset(_, _)))
-        .filter(|item| {
-            show_film_grain
-                || !matches!(item.field, ConfigField::Preset(_, PresetMetric::FilmGrain))
-        })
+        .filter(|item| field_encoder(item.field).is_none_or(|encoder| encoder == config.encoder))
         .filter(|item| {
             config.quality.vmaf_enabled
                 || !matches!(
@@ -592,6 +591,37 @@ pub fn visible_config_items(config: &AppConfig) -> Vec<&'static ConfigItem> {
             item.field != ConfigField::DaemonAutostart || crate::daemon::service::supported()
         })
         .collect()
+}
+
+/// The only encoder that uses `field`, if it is specific to one.
+fn field_encoder(field: ConfigField) -> Option<Encoder> {
+    match field {
+        ConfigField::SvtPreset
+        | ConfigField::Preset(_, PresetMetric::Crf | PresetMetric::FilmGrain) => {
+            Some(Encoder::SvtAv1)
+        }
+        ConfigField::NvencPreset | ConfigField::Preset(_, PresetMetric::NvencCq) => {
+            Some(Encoder::Nvenc)
+        }
+        ConfigField::Preset(_, PresetMetric::QsvQuality) => Some(Encoder::Qsv),
+        ConfigField::Preset(_, PresetMetric::AmfQuality) => Some(Encoder::Amf),
+        _ => None,
+    }
+}
+
+/// The lowest and highest value a numeric row accepts.
+pub fn number_range(field: ConfigField) -> Option<(u16, u16)> {
+    let max = match field {
+        ConfigField::VmafThreshold => 100,
+        ConfigField::SvtPreset => 13,
+        ConfigField::OpusBitratePerChannel => {
+            return Some((AudioConfig::MIN_PER_CHANNEL, AudioConfig::MAX_PER_CHANNEL));
+        }
+        ConfigField::Preset(_, PresetMetric::FilmGrain) => 50,
+        ConfigField::Preset(..) => u16::from(field_encoder(field)?.max_quality()),
+        _ => return None,
+    };
+    Some((0, max))
 }
 
 /// The highlighted config row.
@@ -660,7 +690,7 @@ fn audio_mode_name(lang: crate::i18n::Language, mode: AudioMode) -> &'static str
 }
 
 /// Display a field from either the daemon draft or the local appearance preview.
-fn get_config_value(config: &AppConfig, field: ConfigField, look: &Appearance) -> String {
+pub fn get_config_value(config: &AppConfig, field: ConfigField, look: &Appearance) -> String {
     match field {
         ConfigField::Theme => look.theme.name().to_owned(),
         ConfigField::Icons => look.icons.name().to_owned(),
@@ -926,7 +956,7 @@ pub(super) fn config_keys(app: &App) -> Vec<(&'static str, Msg)> {
             ("Esc", Msg::Cancel),
         ];
     }
-    let mut keys = vec![("↑↓", Msg::Navigate)];
+    let mut keys = vec![("↑↓", Msg::Navigate), ("Tab", Msg::NextSection)];
     if let Some(item) = selected_config_item(app)
         && !app.daemon_blocked()
         && !(app.host_settings_read_only() && is_host_field(item.field))
@@ -935,6 +965,9 @@ pub(super) fn config_keys(app: &App) -> Vec<(&'static str, Msg)> {
             keys.push(("Enter", Msg::EditText));
         } else {
             keys.push(("←→", Msg::Adjust));
+        }
+        if item.kind == ConfigItemKind::Numeric {
+            keys.push(("Enter", Msg::EditValue));
         }
         if matches!(
             item.field,
@@ -1107,7 +1140,7 @@ fn build_config_items(app: &App, row_width: usize) -> Vec<ListItem<'static>> {
             let value_width = row_width
                 .saturating_sub(Line::raw(&label).width())
                 .saturating_sub(Line::raw(hint).width());
-            let display_value = if is_selected && editing && is_text {
+            let display_value = if is_selected && editing {
                 edit_display(item.field, input_buffer, input_cursor, value_width)
             } else if is_text {
                 super::explorer::truncate_path_start(
@@ -1202,6 +1235,23 @@ fn edit_display(field: ConfigField, value: &str, cursor: usize, max_width: usize
         display.push(*character);
     }
     display
+}
+
+/// The first row of the section after the one at `selected`, or before it,
+/// wrapping at both ends.
+pub fn adjacent_section(config: &AppConfig, selected: usize, forward: bool) -> usize {
+    let mut section = None;
+    let firsts: Vec<usize> = visible_config_items(config)
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| {
+            let group = config_section(item.field);
+            section.replace(group) != Some(group)
+        })
+        .map(|(row, _)| row)
+        .collect();
+    let current = firsts.iter().rposition(|&row| row <= selected);
+    crate::utils::cycle(&firsts, current.unwrap_or(0), forward)
 }
 
 /// The section a row belongs to. Its heading is drawn above the first visible
@@ -1554,7 +1604,7 @@ mod tests {
                 .map(|item| config_section(item.field))
                 .collect();
             sections.dedup();
-            let expected = [
+            let mut expected = vec![
                 Msg::GroupGeneral,
                 Msg::GroupAppearance,
                 Msg::GroupPerformance,
@@ -1567,12 +1617,58 @@ mod tests {
                 Msg::GroupDaemon,
                 Msg::CfgGroupDisc,
             ];
+            // Only these two have a speed preset.
+            if !matches!(encoder, Encoder::SvtAv1 | Encoder::Nvenc) {
+                expected.retain(|section| *section != Msg::GroupPerformance);
+            }
             assert_eq!(sections, expected, "{encoder:?}");
             let headings = build_config_items(&app, 100)
                 .iter()
                 .filter(|item| item.height() == 2)
                 .count();
             assert_eq!(headings, expected.len(), "{encoder:?}");
+        }
+    }
+
+    #[test]
+    fn only_the_active_encoders_rows_are_shown() {
+        use crate::config::Encoder;
+        let mut config = AppConfig {
+            quality_preset: QualityPreset::Custom,
+            ..AppConfig::default()
+        };
+        for (encoder, metrics, speed) in [
+            (
+                Encoder::SvtAv1,
+                &[PresetMetric::Crf, PresetMetric::FilmGrain][..],
+                Some(ConfigField::SvtPreset),
+            ),
+            (
+                Encoder::Nvenc,
+                &[PresetMetric::NvencCq],
+                Some(ConfigField::NvencPreset),
+            ),
+            (Encoder::Qsv, &[PresetMetric::QsvQuality], None),
+            (Encoder::Amf, &[PresetMetric::AmfQuality], None),
+        ] {
+            config.encoder = encoder;
+            let fields: Vec<_> = visible_config_items(&config)
+                .iter()
+                .map(|item| item.field)
+                .collect();
+            let shown: Vec<_> = fields
+                .iter()
+                .filter_map(|field| match field {
+                    ConfigField::Preset(_, metric) => Some(*metric),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(shown.len(), 8 * metrics.len(), "{encoder:?}");
+            assert!(shown.iter().all(|metric| metrics.contains(metric)));
+            for field in [ConfigField::SvtPreset, ConfigField::NvencPreset] {
+                let expected = speed == Some(field);
+                assert_eq!(fields.contains(&field), expected, "{encoder:?} {field:?}");
+            }
         }
     }
 

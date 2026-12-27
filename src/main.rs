@@ -1365,6 +1365,10 @@ fn handle_config_key(app: &mut App, key: KeyCode) {
     }
 
     let config_item_count = ui::config_screen::visible_config_items(&app.config).len();
+    if let Some(row) = list_jump(key, app.config_selected, config_item_count, false) {
+        app.config_selected = row;
+        return;
+    }
 
     match key {
         KeyCode::Left | KeyCode::Right | KeyCode::Char('h' | 'l' | 'b') | KeyCode::Enter
@@ -1390,9 +1394,16 @@ fn handle_config_key(app: &mut App, key: KeyCode) {
         }
         KeyCode::Enter => {
             use crate::ui::config_screen::{ConfigItemKind, selected_config_item};
-            if selected_config_item(app).is_some_and(|item| item.kind == ConfigItemKind::Text) {
+            if selected_config_item(app).is_some_and(|item| {
+                matches!(item.kind, ConfigItemKind::Text | ConfigItemKind::Numeric)
+            }) {
                 start_config_edit(app);
             }
+        }
+        KeyCode::Tab | KeyCode::BackTab => {
+            let forward = key == KeyCode::Tab;
+            app.config_selected =
+                ui::config_screen::adjacent_section(&app.config, app.config_selected, forward);
         }
         KeyCode::Char('d') => app.navigate_to_dependencies(),
         KeyCode::Char('s') => save_config(app),
@@ -1453,6 +1464,9 @@ fn start_config_edit(app: &mut App) {
             .staging_directory
             .clone()
             .unwrap_or_default(),
+        field if ui::config_screen::number_range(field).is_some() => {
+            ui::config_screen::get_config_value(&app.config, field, &app.appearance)
+        }
         _ => return,
     };
     app.config_edit_cursor = buffer.chars().count();
@@ -1506,10 +1520,50 @@ fn commit_config_edit(app: &mut App) {
         ConfigField::DiscStagingDirectory => {
             app.config.disc.staging_directory = (!value.is_empty()).then_some(value);
         }
-        _ => {}
+        field => {
+            if let Some((min, max)) = ui::config_screen::number_range(field)
+                && !set_typed_number(&mut app.config, field, &value, min..=max)
+            {
+                let message = t(app.config.language, Msg::InvalidNumber)
+                    .replace("{min}", &min.to_string())
+                    .replace("{max}", &max.to_string());
+                app.set_timed_error(&message, 5);
+                return;
+            }
+        }
     }
     app.config_edit_buffer = None;
     app.config_edit_cursor = 0;
+}
+
+/// Store the number typed for `field` if it is within `range`. Only the VMAF
+/// threshold takes decimals, after a point or a comma.
+fn set_typed_number(
+    config: &mut config::AppConfig,
+    field: ui::config_screen::ConfigField,
+    text: &str,
+    range: std::ops::RangeInclusive<u16>,
+) -> bool {
+    use crate::ui::config_screen::ConfigField;
+    if field == ConfigField::VmafThreshold {
+        let range = f64::from(*range.start())..=f64::from(*range.end());
+        let typed = text.replace(',', ".").parse().ok();
+        let Some(value) = typed.filter(|value| range.contains(value)) else {
+            return false;
+        };
+        config.quality.vmaf_threshold = value;
+        return true;
+    }
+    let typed = text.parse().ok();
+    let Some(value) = typed.filter(|value| range.contains(value)) else {
+        return false;
+    };
+    if field == ConfigField::OpusBitratePerChannel {
+        config.audio.opus_bitrate_per_channel = value;
+    } else if let (Some(setting), Ok(value)) = (small_number_mut(config, field), value.try_into()) {
+        *setting = value;
+    }
+    true
 }
 
 fn config_byte_index(value: &str, cursor: usize) -> usize {
@@ -1580,6 +1634,7 @@ fn adjust_config_value(app: &mut App, index: usize, increase: bool) {
         return;
     };
 
+    let (min, max) = ui::config_screen::number_range(field).unwrap_or_default();
     match field {
         ConfigField::Theme => {
             app.preview_appearance(|draft| draft.theme = draft.theme.cycle(increase));
@@ -1607,7 +1662,7 @@ fn adjust_config_value(app: &mut App, index: usize, increase: bool) {
         ConfigField::VmafThreshold => {
             let delta = if increase { 1.0 } else { -1.0 };
             app.config.quality.vmaf_threshold =
-                (app.config.quality.vmaf_threshold + delta).clamp(0.0, 100.0);
+                (app.config.quality.vmaf_threshold + delta).clamp(min.into(), max.into());
         }
         ConfigField::VmafEnabled => {
             app.config.quality.vmaf_enabled = !app.config.quality.vmaf_enabled;
@@ -1619,13 +1674,13 @@ fn adjust_config_value(app: &mut App, index: usize, increase: bool) {
         ConfigField::CrfMode => {
             app.config.quality.crf_mode = app.config.quality.crf_mode.cycle(increase);
         }
-        ConfigField::SvtPreset => {
-            if increase {
-                app.config.performance.svt_preset =
-                    app.config.performance.svt_preset.saturating_add(1).min(13);
-            } else {
-                app.config.performance.svt_preset =
-                    app.config.performance.svt_preset.saturating_sub(1);
+        ConfigField::SvtPreset | ConfigField::Preset(..) => {
+            if let Some(value) = small_number_mut(&mut app.config, field) {
+                if !increase {
+                    *value = value.saturating_sub(1);
+                } else if u16::from(*value) < max {
+                    *value += 1;
+                }
             }
         }
         ConfigField::NvencPreset => {
@@ -1662,15 +1717,13 @@ fn adjust_config_value(app: &mut App, index: usize, increase: bool) {
             app.config.audio.default_mode = app.config.audio.default_mode.cycle(increase);
         }
         ConfigField::OpusBitratePerChannel => {
-            use crate::config::AudioConfig;
             let current = app.config.audio.opus_bitrate_per_channel;
             let next = if increase {
                 current.saturating_add(8)
             } else {
                 current.saturating_sub(8)
             };
-            app.config.audio.opus_bitrate_per_channel =
-                next.clamp(AudioConfig::MIN_PER_CHANNEL, AudioConfig::MAX_PER_CHANNEL);
+            app.config.audio.opus_bitrate_per_channel = next.clamp(min, max);
         }
         ConfigField::SkipAlreadyOpus => {
             app.config.audio.skip_already_opus = !app.config.audio.skip_already_opus;
@@ -1695,10 +1748,6 @@ fn adjust_config_value(app: &mut App, index: usize, increase: bool) {
         }
         ConfigField::SelectAllFallback => {
             app.config.tracks.select_all_fallback = !app.config.tracks.select_all_fallback;
-        }
-        ConfigField::Preset(tier, metric) => {
-            let preset = preset_for_tier_mut(&mut app.config.presets, tier);
-            adjust_preset_value(preset, metric, increase);
         }
         // Text fields are edited via Enter, not ← →
         ConfigField::OutputSuffix
@@ -1749,24 +1798,25 @@ fn preset_for_tier_mut(
     }
 }
 
-fn adjust_preset_value(
-    preset: &mut config::EncodingPreset,
-    metric: ui::config_screen::PresetMetric,
-    increase: bool,
-) {
-    use crate::ui::config_screen::PresetMetric;
-    let (value, maximum) = match metric {
-        PresetMetric::Crf => (&mut preset.crf, config::Encoder::SvtAv1.max_quality()),
-        PresetMetric::FilmGrain => (&mut preset.film_grain, 50),
-        PresetMetric::NvencCq => (&mut preset.nvenc_cq, config::Encoder::Nvenc.max_quality()),
-        PresetMetric::QsvQuality => (&mut preset.qsv_quality, config::Encoder::Qsv.max_quality()),
-        PresetMetric::AmfQuality => (&mut preset.amf_quality, config::Encoder::Amf.max_quality()),
+/// The one-byte number behind `field`: the SVT-AV1 preset or a per-tier value.
+fn small_number_mut(
+    config: &mut config::AppConfig,
+    field: ui::config_screen::ConfigField,
+) -> Option<&mut u8> {
+    use crate::ui::config_screen::{ConfigField, PresetMetric};
+    let (tier, metric) = match field {
+        ConfigField::SvtPreset => return Some(&mut config.performance.svt_preset),
+        ConfigField::Preset(tier, metric) => (tier, metric),
+        _ => return None,
     };
-    if increase {
-        *value = value.saturating_add(1).min(maximum);
-    } else {
-        *value = value.saturating_sub(1);
-    }
+    let preset = preset_for_tier_mut(&mut config.presets, tier);
+    Some(match metric {
+        PresetMetric::Crf => &mut preset.crf,
+        PresetMetric::FilmGrain => &mut preset.film_grain,
+        PresetMetric::NvencCq => &mut preset.nvenc_cq,
+        PresetMetric::QsvQuality => &mut preset.qsv_quality,
+        PresetMetric::AmfQuality => &mut preset.amf_quality,
+    })
 }
 
 #[cfg(test)]
@@ -2511,6 +2561,287 @@ mod tests {
         assert_eq!(app.config.daemon.port, original);
         assert_eq!(app.config_edit_buffer.as_deref(), Some("0"));
         assert_eq!(app.message_kind, app::MessageKind::Error);
+    }
+
+    /// Settings with custom SVT-AV1 values and the cursor on `field`.
+    fn settings_on(field: ui::config_screen::ConfigField) -> App {
+        use ui::config_screen::{ConfigField, PresetMetric};
+        let mut app = app::tests::empty_app();
+        app.clear_message();
+        app.current_screen = Screen::Configuration;
+        app.config.quality_preset = config::QualityPreset::Custom;
+        app.config.encoder = match field {
+            ConfigField::Preset(_, PresetMetric::NvencCq) => config::Encoder::Nvenc,
+            ConfigField::Preset(_, PresetMetric::QsvQuality) => config::Encoder::Qsv,
+            ConfigField::Preset(_, PresetMetric::AmfQuality) => config::Encoder::Amf,
+            _ => config::Encoder::SvtAv1,
+        };
+        select_config_row(&mut app, field);
+        app
+    }
+
+    /// Opens the editor, replaces its text with `text` and presses Enter.
+    fn type_value(app: &mut App, text: &str) {
+        handle_key(app, KeyCode::Enter);
+        for _ in 0..app.config_edit_cursor {
+            handle_key(app, KeyCode::Backspace);
+        }
+        for character in text.chars() {
+            handle_key(app, KeyCode::Char(character));
+        }
+        handle_key(app, KeyCode::Enter);
+    }
+
+    #[test]
+    fn a_typed_threshold_accepts_a_decimal_point_or_comma() {
+        for text in ["93.25", "93,25", " 93.25 "] {
+            let mut app = settings_on(ui::config_screen::ConfigField::VmafThreshold);
+            type_value(&mut app, text);
+            assert_eq!(app.config_edit_buffer, None, "{text}");
+            assert!((app.config.quality.vmaf_threshold - 93.25).abs() < f64::EPSILON);
+            // The editor starts from the current value.
+            handle_key(&mut app, KeyCode::Enter);
+            assert_eq!(app.config_edit_buffer.as_deref(), Some("93.25"));
+        }
+    }
+
+    #[test]
+    fn an_invalid_number_stays_in_the_editor() {
+        use ui::config_screen::{ConfigField, PresetMetric, PresetTier};
+        let crf = ConfigField::Preset(PresetTier::Uhd, PresetMetric::Crf);
+        for (field, texts, max) in [
+            (
+                ConfigField::VmafThreshold,
+                &["", "NaN", "inf", "-1", "100.5", "9.3.2"][..],
+                "100",
+            ),
+            (ConfigField::SvtPreset, &["", "14", "4.5", "-1"], "13"),
+            (ConfigField::OpusBitratePerChannel, &["15", "257"], "256"),
+            (crf, &["64", "300", "99999"], "63"),
+        ] {
+            for text in texts {
+                let mut app = settings_on(field);
+                let before = app.config.clone();
+                type_value(&mut app, text);
+                assert_eq!(app.config, before, "{text}");
+                assert_eq!(app.config_edit_buffer.as_deref(), Some(*text));
+                assert_eq!(app.message_kind, app::MessageKind::Error);
+                let message = app.message.clone().unwrap();
+                assert!(message.contains(max), "{message}");
+            }
+        }
+    }
+
+    #[test]
+    fn typed_numbers_reach_both_ends_of_their_range() {
+        type Read = fn(&config::AppConfig) -> u16;
+        use ui::config_screen::{ConfigField, PresetMetric, PresetTier};
+        let preset = |metric| ConfigField::Preset(PresetTier::UhdHdr, metric);
+        let quality = |encoder: config::Encoder| u16::from(encoder.max_quality());
+        let cases: [(ConfigField, u16, u16, Read); 7] = [
+            (ConfigField::SvtPreset, 0, 13, |config| {
+                config.performance.svt_preset.into()
+            }),
+            (ConfigField::OpusBitratePerChannel, 16, 256, |config| {
+                config.audio.opus_bitrate_per_channel
+            }),
+            (
+                preset(PresetMetric::Crf),
+                0,
+                quality(config::Encoder::SvtAv1),
+                |config| config.presets.uhd_hdr.crf.into(),
+            ),
+            (preset(PresetMetric::FilmGrain), 0, 50, |config| {
+                config.presets.uhd_hdr.film_grain.into()
+            }),
+            (
+                preset(PresetMetric::NvencCq),
+                0,
+                quality(config::Encoder::Nvenc),
+                |config| config.presets.uhd_hdr.nvenc_cq.into(),
+            ),
+            (
+                preset(PresetMetric::QsvQuality),
+                0,
+                quality(config::Encoder::Qsv),
+                |config| config.presets.uhd_hdr.qsv_quality.into(),
+            ),
+            (
+                preset(PresetMetric::AmfQuality),
+                0,
+                quality(config::Encoder::Amf),
+                |config| config.presets.uhd_hdr.amf_quality.into(),
+            ),
+        ];
+        for (field, min, max, read) in cases {
+            let mut app = settings_on(field);
+            for value in [min, max, min + 1] {
+                type_value(&mut app, &value.to_string());
+                assert_eq!(app.config_edit_buffer, None, "{field:?} {value}");
+                assert_eq!(read(&app.config), value, "{field:?}");
+            }
+            // The arrows stop at the same ends.
+            for (value, key) in [(min, KeyCode::Left), (max, KeyCode::Right)] {
+                type_value(&mut app, &value.to_string());
+                handle_key(&mut app, key);
+                assert_eq!(read(&app.config), value, "{field:?}");
+            }
+        }
+        let mut app = settings_on(ConfigField::VmafThreshold);
+        for (text, value) in [("0", 0.0), ("100", 100.0)] {
+            type_value(&mut app, text);
+            assert!((app.config.quality.vmaf_threshold - value).abs() < f64::EPSILON);
+        }
+    }
+
+    #[test]
+    fn changing_the_encoder_keeps_every_encoders_values() {
+        use ui::config_screen::ConfigField;
+        let mut app = settings_on(ConfigField::Encoder);
+        app.config.performance.svt_preset = 2;
+        app.config.performance.nvenc_preset = "p6".into();
+        let uhd = &mut app.config.presets.uhd;
+        uhd.crf = 41;
+        uhd.film_grain = 7;
+        uhd.nvenc_cq = 33;
+        uhd.qsv_quality = 17;
+        uhd.amf_quality = 19;
+        let before = app.config.clone();
+        for _ in 0..4 {
+            handle_key(&mut app, KeyCode::Right);
+            assert_eq!(app.config.presets, before.presets);
+            assert_eq!(app.config.performance, before.performance);
+        }
+        assert_eq!(app.config, before, "back at the first encoder");
+    }
+
+    #[test]
+    fn a_late_save_reply_leaves_the_row_being_typed_in_place() {
+        use ui::config_screen::{ConfigField, PresetMetric, PresetTier, selected_config_item};
+        let (mut app, _sent, events) = app::tests::attached_app();
+        app.current_screen = Screen::Configuration;
+        app.config.quality_preset = config::QualityPreset::Custom;
+        app.saved_config.clone_from(&app.config);
+        select_config_row(&mut app, ConfigField::Encoder);
+        handle_key(&mut app, KeyCode::Right);
+        let submitted = app.config.clone();
+        handle_key(&mut app, KeyCode::Char('s'));
+        app.discard_settings();
+        let grain = ConfigField::Preset(PresetTier::Sd, PresetMetric::FilmGrain);
+        select_config_row(&mut app, grain);
+        handle_key(&mut app, KeyCode::Enter);
+
+        events
+            .send(daemon::client::ClientEvent::Reply {
+                request: daemon::client::RequestKind::SettingsSet,
+                result: Ok(serde_json::to_value(&submitted).unwrap()),
+            })
+            .unwrap();
+        app.process_client_events();
+
+        assert_eq!(selected_config_item(&app).unwrap().field, grain);
+        assert_eq!(app.config_edit_buffer.as_deref(), Some("0"));
+        for key in [KeyCode::Backspace, KeyCode::Char('9'), KeyCode::Enter] {
+            handle_key(&mut app, key);
+        }
+        assert_eq!(app.config.presets.sd.film_grain, 9);
+        assert_eq!(
+            app.config.presets.hd.nvenc_cq,
+            submitted.presets.hd.nvenc_cq
+        );
+        // The daemon stored the other encoder, so this draft is unsaved.
+        assert_eq!(app.saved_config, submitted);
+        assert!(app.config_is_dirty());
+    }
+
+    #[test]
+    fn tab_visits_every_section_once_and_wraps() {
+        use ui::config_screen::{ConfigField, visible_config_items};
+        for encoder in [config::Encoder::SvtAv1, config::Encoder::Qsv] {
+            let mut app = settings_on(ConfigField::Language);
+            app.config.encoder = encoder;
+            let mut firsts = vec![
+                ConfigField::Language,
+                ConfigField::Theme,
+                ConfigField::SvtPreset,
+                ConfigField::QualityPreset,
+                match encoder {
+                    config::Encoder::Qsv => ConfigField::Preset(
+                        ui::config_screen::PresetTier::Sd,
+                        ui::config_screen::PresetMetric::QsvQuality,
+                    ),
+                    _ => ConfigField::Preset(
+                        ui::config_screen::PresetTier::Sd,
+                        ui::config_screen::PresetMetric::Crf,
+                    ),
+                },
+                ConfigField::OutputSuffix,
+                ConfigField::AudioLanguages,
+                ConfigField::AudioDefaultMode,
+                ConfigField::VideoCrop,
+                ConfigField::DaemonBindAddress,
+                ConfigField::DiscMakemkvconPath,
+            ];
+            if encoder == config::Encoder::Qsv {
+                firsts.retain(|field| *field != ConfigField::SvtPreset);
+            }
+            let field = |app: &App| visible_config_items(&app.config)[app.config_selected].field;
+            let mut seen = Vec::new();
+            for _ in 0..firsts.len() {
+                seen.push(field(&app));
+                handle_key(&mut app, KeyCode::Tab);
+            }
+            assert_eq!(seen, firsts);
+            assert_eq!(app.config_selected, 0);
+            for expected in firsts.iter().rev() {
+                handle_key(&mut app, KeyCode::BackTab);
+                assert_eq!(field(&app), *expected);
+            }
+        }
+    }
+
+    #[test]
+    fn shift_tab_from_mid_section_goes_to_the_previous_one() {
+        use ui::config_screen::{ConfigField, visible_config_items};
+        let mut app = settings_on(ConfigField::VmafThreshold);
+        handle_key(&mut app, KeyCode::BackTab);
+        let selected = visible_config_items(&app.config)[app.config_selected].field;
+        assert_eq!(selected, ConfigField::SvtPreset);
+    }
+
+    #[test]
+    fn section_keys_work_while_the_daemon_is_unreachable() {
+        use ui::config_screen::{ConfigField, visible_config_items};
+        let mut app = settings_on(ConfigField::VmafThreshold);
+        app.session.reachable = false;
+        let start = app.config_selected;
+        let last = visible_config_items(&app.config).len() - 1;
+        for key in [KeyCode::Tab, KeyCode::BackTab] {
+            app.config_selected = start;
+            handle_key(&mut app, key);
+            assert_ne!(app.config_selected, start, "{key:?}");
+        }
+        handle_key(&mut app, KeyCode::End);
+        assert_eq!(app.config_selected, last);
+        handle_key(&mut app, KeyCode::Home);
+        assert_eq!(app.config_selected, 0);
+        // A number cannot be opened for editing meanwhile.
+        app.config_selected = start;
+        handle_key(&mut app, KeyCode::Enter);
+        assert_eq!(app.config_edit_buffer, None);
+    }
+
+    #[test]
+    fn tab_is_ignored_while_editing() {
+        let mut app = settings_on(ui::config_screen::ConfigField::OutputSuffix);
+        handle_key(&mut app, KeyCode::Enter);
+        let (row, text) = (app.config_selected, app.config_edit_buffer.clone());
+        assert!(text.is_some());
+        for key in [KeyCode::Tab, KeyCode::BackTab] {
+            handle_key(&mut app, key);
+            assert_eq!(app.config_selected, row);
+            assert_eq!(app.config_edit_buffer, text);
+        }
     }
 
     /// ← → cycles the output container through the supported set, wrapping

@@ -184,7 +184,7 @@ A kept source says why: in the queue and Finish screens, and in the log.
 | `Space` | Selection, disc titles, track config | Select the highlighted or open folder, toggle a disc title, toggle the highlighted track |
 | `?` | Everywhere, except while typing | List every key the current screen accepts. `?`, `Esc`, `q` or `Enter` closes the list |
 | `Esc` | Everywhere | Go back; on the queue, open Home without cancelling anything |
-| `Home` / `End` | File browser, file review, disc drives and titles, queue, finish, Dependencies | First / last row |
+| `Home` / `End` | File browser, file review, disc drives and titles, queue, finish, Configuration, Dependencies | First / last row |
 | `PgUp` / `PgDn` | File browser, file review | Move 10 rows |
 | `/` | File browser | Search the open folder by name. `↑` / `↓` go to the previous / next match, `Enter` ends the search on the current row and `Esc` returns to where it started |
 | `.` | File browser | Show or hide hidden files and folders until you close the TUI |
@@ -208,7 +208,8 @@ A kept source says why: in the queue and Finish screens, and in the log.
 | `O` | Track config | Convert all selected audio tracks to Opus; press again to undo |
 | `A` | Track config | Apply these choices to every file still waiting, matching tracks by order (asks first) |
 | `←` / `h`, `→` / `l` | Configuration | Adjust the value or preview the previous / next theme, icon set or border |
-| `Enter` | Configuration | Edit a text field (`Enter` commits, `Esc` aborts) |
+| `Enter` | Configuration | Edit a text field or type a number (`Enter` commits, `Esc` aborts). The VMAF threshold takes decimals |
+| `Tab` / `Shift+Tab` | Configuration | Go to the next / previous section |
 | `b` | Configuration | Pick the output, browse-root or staging folder in the file explorer; the path opens for editing, and `Enter` commits it |
 | `s` | Configuration | Save configuration |
 | `1` / `2` | Dolby Vision dialog | Pick an option; `↑`/`↓` or `Tab` then `Enter` also work. `Esc` keeps the current choice, or applies the recommended one when there is none yet |

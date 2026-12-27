@@ -28,7 +28,7 @@ pub fn screen_keys(app: &App) -> Vec<(&'static str, Msg)> {
         Screen::Dependencies => config_screen::deps_keys(app),
     };
     let jumps: &[(&str, Msg)] = match app.current_screen {
-        Screen::Home | Screen::TrackConfig | Screen::Configuration => &[],
+        Screen::Home | Screen::TrackConfig => &[],
         Screen::FileExplorer | Screen::FileConfirm => {
             &[("Home/End", Msg::FirstLast), ("PgUp/PgDn", Msg::TenRows)]
         }

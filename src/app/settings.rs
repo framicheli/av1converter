@@ -132,9 +132,12 @@ impl App {
             self.custom_presets.clone_from(&pending.custom_presets);
         }
         self.saved_custom_presets = pending.custom_presets;
-        // A later edit must not be overwritten by the daemon's normalized copy.
+        // A later edit must not be overwritten by the daemon's normalized copy,
+        // nor the rows change under a value being typed.
         if self.config == pending.submitted
-            || (pending.discarded && self.config == self.saved_config)
+            || (pending.discarded
+                && self.config_edit_buffer.is_none()
+                && self.config == self.saved_config)
         {
             self.config.clone_from(&saved);
             self.clamp_settings_cursor();
