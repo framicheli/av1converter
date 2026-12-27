@@ -141,6 +141,28 @@ impl QueueState {
         self.cancelled_count += jobs;
     }
 
+    /// Take the failed or skipped job at `index`, about to run again, back out
+    /// of the session's results.
+    pub fn uncount(&mut self, index: usize) {
+        let Some(job) = self.jobs.get(index).filter(|job| !job.ended_earlier) else {
+            return;
+        };
+        match &job.status {
+            JobStatus::Error { .. } => self.error_count = self.error_count.saturating_sub(1),
+            JobStatus::Skipped { reason } => {
+                self.skipped_count = self.skipped_count.saturating_sub(1);
+                if reason == "Cancelled" {
+                    self.cancelled_count = self.cancelled_count.saturating_sub(1);
+                }
+            }
+            _ => return,
+        }
+        // A job reaches the encoder only with an output path.
+        if job.metadata.is_some() && job.output_path.is_some() {
+            self.encoding_progress_done = self.encoding_progress_done.saturating_sub(1);
+        }
+    }
+
     /// Reset results when fresh work follows a fully settled queue.
     pub fn reset_session_if_finished(&mut self) {
         if self.all_completed() {
@@ -149,6 +171,9 @@ impl QueueState {
     }
 
     fn reset_session(&mut self) {
+        for job in &mut self.jobs {
+            job.ended_earlier = job.status.is_terminal();
+        }
         self.current_job_index = 0;
         self.config_job_index = 0;
         self.start_time = None;
@@ -352,13 +377,7 @@ pub fn resume(queue: &mut PersistedQueue) {
 
         // A job with no recorded source identity is re-probed.
         if job.source_identity.is_none() && job.metadata.is_some() && !job.status.is_terminal() {
-            job.metadata = None;
-            job.audio_tracks.clear();
-            job.subtitle_tracks.clear();
-            job.track_selection = crate::tracks::TrackSelection::default();
-            job.output_path = None;
-            job.remux_only = false;
-            job.dv_mode = None;
+            job.forget_analysis();
             job.status = JobStatus::Pending;
         }
 
@@ -533,6 +552,23 @@ mod tests {
     }
 
     /// Metadata for fixtures standing in for a job past `Pending`.
+    /// Such a title fails before it counts as progress.
+    #[test]
+    fn a_rip_that_had_no_output_folder_was_never_progress() {
+        let mut state = QueueState::new();
+        let mut rip = EncodingJob::new(PathBuf::from("rip.mkv"));
+        rip.temporary = true;
+        rip.metadata = Some(meta());
+        rip.status = JobStatus::Error {
+            message: "no output folder".into(),
+        };
+        state.jobs.push(rip);
+        state.error_count = 1;
+        state.encoding_progress_done = 2;
+        state.uncount(0);
+        assert_eq!((state.error_count, state.encoding_progress_done), (0, 2));
+    }
+
     fn meta() -> crate::analyzer::VideoMetadata {
         crate::analyzer::VideoMetadata {
             width: 1920,

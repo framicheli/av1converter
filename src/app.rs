@@ -109,6 +109,11 @@ pub enum ConfirmAction {
     RemoveRip(usize),
     /// Clear finished jobs, some of them ripped titles.
     ClearFinishedRips,
+    /// Stop encoding the job with this daemon id.
+    SkipFile(u64),
+    /// Use the track choices of the open file, with this daemon id, for every
+    /// other waiting file.
+    ApplyToRemaining(u64),
 }
 
 impl ConfirmAction {
@@ -121,7 +126,14 @@ impl ConfirmAction {
                 | Self::CancelEncoding
                 | Self::CancelAnalysis
                 | Self::CancelDisc
+                | Self::SkipFile(_)
+                | Self::ApplyToRemaining(_)
         )
+    }
+
+    /// Whether the question is about one file and lapses with it.
+    fn names_one_file(self) -> bool {
+        matches!(self, Self::SkipFile(_) | Self::ApplyToRemaining(_))
     }
 }
 
@@ -605,7 +617,10 @@ impl App {
                 let message = t(lang, Msg::RemovedFinished).replace("{n}", &removed.to_string());
                 self.set_timed_success(&message, 3);
             }
-            RequestKind::SetTracks => self.tracks_applied(&value),
+            RequestKind::SetTracks => {
+                self.tracks_applied(&value);
+                self.dismiss_lapsed_question();
+            }
             RequestKind::DiscsList => {
                 let Ok(drives) = serde_json::from_value::<Vec<DiscDrive>>(value["drives"].clone())
                 else {
@@ -637,7 +652,19 @@ impl App {
                     self.set_timed_message(t(lang, Msg::NothingAdded), 4);
                 }
             }
+            RequestKind::Retry => {
+                let refused = value["refused"].as_u64().unwrap_or(0);
+                if refused > 0 {
+                    let message = t(lang, Msg::RetryRefused).replace("{n}", &refused.to_string());
+                    self.set_timed_message(&message, 5);
+                }
+                let retried = value["retried"].as_u64().unwrap_or(0);
+                if retried > 0 && self.current_screen == Screen::Finish {
+                    self.navigate_to_queue();
+                }
+            }
             RequestKind::Remove
+            | RequestKind::Skip
             | RequestKind::MoveUp
             | RequestKind::Cancel
             | RequestKind::CancelAnalysis
@@ -867,6 +894,7 @@ impl App {
             self.queue.config_job_index = self.queue_cursor;
             self.navigate_to_queue();
         }
+        self.dismiss_lapsed_question();
         if was_encoding && !snapshot.encoding_active && self.follows_background_work() {
             self.navigate_to_finish();
         }
@@ -1282,12 +1310,27 @@ impl App {
         }
     }
 
-    /// Whether `action` cancels work that has already finished.
+    /// Close a question about one file once it no longer applies.
+    fn dismiss_lapsed_question(&mut self) {
+        if self
+            .confirm_dialog
+            .is_some_and(|(action, _)| action.names_one_file() && self.cancel_is_stale(action))
+        {
+            self.confirm_dialog = None;
+        }
+    }
+
+    /// Whether `action` no longer applies: the work it stops has finished, or
+    /// no other file waits for its tracks.
     pub fn cancel_is_stale(&self, action: ConfirmAction) -> bool {
         match action {
             ConfirmAction::CancelEncoding => !self.encoding_active,
             ConfirmAction::CancelAnalysis => !self.analysis_active(),
             ConfirmAction::CancelDisc => !self.disc_operation_active(),
+            ConfirmAction::SkipFile(id) => self.encoding_id() != Some(id),
+            ConfirmAction::ApplyToRemaining(id) => {
+                self.open_job_id() != Some(id) || self.other_waiting_jobs().is_empty()
+            }
             _ => false,
         }
     }
@@ -1827,6 +1870,26 @@ impl App {
         let _ = remote.requests.send(ClientRequest::SetTracks(body));
     }
 
+    /// The daemon id of the job open in Track configuration.
+    pub fn open_job_id(&self) -> Option<u64> {
+        self.daemon_id(self.queue.config_job_index)
+    }
+
+    /// The jobs still awaiting their tracks, besides the one being configured.
+    /// None once that one can no longer be configured.
+    pub fn other_waiting_jobs(&self) -> Vec<&EncodingJob> {
+        let open = self.queue.config_job_index;
+        if self.current_screen != Screen::TrackConfig || !self.is_track_configurable(open) {
+            return Vec::new();
+        }
+        let jobs = self.queue.jobs.iter().enumerate();
+        jobs.filter(|(index, job)| {
+            *index != open && matches!(job.status, JobStatus::AwaitingConfig)
+        })
+        .map(|(_, job)| job)
+        .collect()
+    }
+
     /// Apply the current job's track choices to every job still awaiting its
     /// tracks, matching tracks by position, then confirm the current job.
     pub fn apply_track_config_to_remaining(&mut self) {
@@ -2065,6 +2128,47 @@ impl App {
         }
     }
 
+    /// Whether the job at `index` failed or was cancelled and can run again.
+    pub fn can_retry(&self, index: usize) -> bool {
+        self.queue
+            .jobs
+            .get(index)
+            .is_some_and(EncodingJob::can_retry)
+    }
+
+    /// Whether several jobs can run again.
+    pub fn can_retry_all(&self) -> bool {
+        self.queue.jobs.iter().filter(|job| job.can_retry()).count() > 1
+    }
+
+    /// Queue the highlighted failed or cancelled job again, or `all` of them.
+    pub fn retry_jobs(&mut self, all: bool) {
+        let ids: Vec<u64> = if all {
+            let jobs = self.session.ids.iter().zip(&self.queue.jobs);
+            jobs.filter(|(_, job)| job.can_retry())
+                .map(|(id, _)| *id)
+                .collect()
+        } else {
+            if self.current_screen == Screen::Finish {
+                self.queue_cursor = self.finish_cursor;
+            }
+            self.daemon_id(self.queue_cursor).into_iter().collect()
+        };
+        self.send_to_daemon(ClientRequest::Retry(ids));
+    }
+
+    /// Stop encoding the job with this daemon id; the others continue.
+    pub fn skip_job(&self, id: u64) {
+        self.send_to_daemon(ClientRequest::Skip(id));
+    }
+
+    /// The daemon id of the job being encoded.
+    pub fn encoding_id(&self) -> Option<u64> {
+        self.encoding_active
+            .then(|| self.daemon_id(self.queue.current_job_index))
+            .flatten()
+    }
+
     /// Whether finished jobs can be cleared: nothing runs and one is listed.
     pub fn can_clear_finished(&self) -> bool {
         !self.work_active() && self.queue.jobs.iter().any(|job| job.status.is_terminal())
@@ -2098,6 +2202,30 @@ impl App {
     }
 }
 
+/// How many of `others` list other audio or subtitle languages than `open`,
+/// or list them in another order.
+pub fn differing_layouts(open: &EncodingJob, others: &[&EncodingJob]) -> usize {
+    fn layout(job: &EncodingJob) -> Vec<(bool, Option<&str>)> {
+        let known = |tag: &'_ str| crate::queue::job::language_canonical(tag);
+        let audio = job.audio_tracks.iter().map(|track| (true, &track.language));
+        let subtitles = job
+            .subtitle_tracks
+            .iter()
+            .map(|track| (false, &track.language));
+        audio
+            .chain(subtitles)
+            .map(|(is_audio, tag)| {
+                (
+                    is_audio,
+                    tag.as_deref().map(|tag| known(tag).unwrap_or(tag)),
+                )
+            })
+            .collect()
+    }
+    let expected = layout(open);
+    others.iter().filter(|job| layout(job) != expected).count()
+}
+
 /// Dialog option index for a DV mode (0 = keep DV, 1 = HDR10)
 fn dv_mode_index(mode: DvMode) -> usize {
     match mode {
@@ -2109,6 +2237,7 @@ fn dv_mode_index(mode: DvMode) -> usize {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crossterm::event::KeyCode;
     use std::sync::Arc;
 
     pub(crate) fn empty_app() -> App {
@@ -2971,7 +3100,6 @@ pub(crate) mod tests {
 
     #[test]
     fn search_moves_to_matching_names() {
-        use crossterm::event::KeyCode;
         let names = ["Alien", "Beta", "ÈVE", "alphabet", "Zeta"];
         let (mut app, _sent, _events) = exploring("/m", &names);
         // The search starts below "Alien", so "al" finds the later match first.
@@ -3002,7 +3130,6 @@ pub(crate) mod tests {
 
     #[test]
     fn ending_a_search_keeps_or_restores_the_row() {
-        use crossterm::event::KeyCode;
         for (key, name) in [(KeyCode::Enter, "Zeta"), (KeyCode::Esc, "Alien")] {
             let (mut app, sent, _events) = exploring("/m", &["Alien", "Zeta"]);
             app.explorer_move_down();
@@ -3099,7 +3226,6 @@ pub(crate) mod tests {
 
     #[test]
     fn a_file_can_be_removed_during_review() {
-        use crossterm::event::KeyCode;
         let (mut app, sent, events) = attached_app();
         app.selection_mode = SelectionMode::File;
         let paths = ["/m/a.mkv", "/m/b.mkv", "/m/c.mkv", "/m/d.mkv"];
@@ -3137,7 +3263,6 @@ pub(crate) mod tests {
 
     #[test]
     fn a_trimmed_folder_is_reviewed_and_added_file_by_file() {
-        use crossterm::event::KeyCode;
         for trimmed in [true, false] {
             let (mut app, sent, events) = attached_app();
             app.navigate_to_explorer(true, true);
@@ -3951,6 +4076,278 @@ pub(crate) mod tests {
         app.current_screen = Screen::TrackConfig;
         app.confirm_track_config();
         assert_eq!(sent_requests(&sent).len(), 1);
+    }
+
+    fn press(app: &mut App, key: char) {
+        crate::handle_key(app, KeyCode::Char(key));
+    }
+
+    /// Jobs 7 and up, ended with these statuses, on `screen`.
+    fn ended_jobs(
+        screen: Screen,
+        statuses: Vec<JobStatus>,
+    ) -> (App, Receiver<ClientRequest>, mpsc::Sender<ClientEvent>) {
+        let (mut app, sent, events) = attached_app();
+        let ids: Vec<u64> = (7..).take(statuses.len()).collect();
+        let mut snapshot = track_snapshot(900, &ids, &JobStatus::Done);
+        for (job, status) in snapshot.queue.state.jobs.iter_mut().zip(statuses) {
+            job.status = status;
+        }
+        feed(&mut app, &events, snapshot);
+        app.clear_message();
+        app.queue_cursor = 0;
+        app.finish_cursor = 0;
+        app.current_screen = screen;
+        (app, sent, events)
+    }
+
+    fn failed() -> JobStatus {
+        JobStatus::Error {
+            message: "ffmpeg failed".into(),
+        }
+    }
+
+    fn cancelled() -> JobStatus {
+        JobStatus::Skipped {
+            reason: "Cancelled".into(),
+        }
+    }
+
+    #[test]
+    fn r_retries_the_highlighted_file() {
+        for screen in [Screen::Queue, Screen::Finish] {
+            let statuses = vec![JobStatus::Done, failed(), cancelled()];
+            let (mut app, sent, _events) = ended_jobs(screen, statuses);
+            press(&mut app, 'r');
+            assert_eq!(sent_requests(&sent), [], "a converted file");
+            crate::handle_key(&mut app, KeyCode::Down);
+            press(&mut app, 'r');
+            assert_eq!(sent_requests(&sent), [ClientRequest::Retry(vec![8])]);
+        }
+    }
+
+    #[test]
+    fn capital_r_retries_every_failed_or_cancelled_file() {
+        for screen in [Screen::Queue, Screen::Finish] {
+            let statuses = vec![JobStatus::Done, failed(), cancelled(), failed()];
+            let (mut app, sent, _events) = ended_jobs(screen, statuses);
+            app.queue.jobs[3].source_deleted = true;
+            press(&mut app, 'R');
+            assert_eq!(sent_requests(&sent), [ClientRequest::Retry(vec![8, 9])]);
+            // One file is what `r` is for.
+            app.queue.jobs[2].status = JobStatus::Done;
+            press(&mut app, 'R');
+            assert_eq!(sent_requests(&sent), []);
+        }
+    }
+
+    #[test]
+    fn retrying_from_results_opens_the_queue() {
+        let statuses = vec![JobStatus::Done, failed()];
+        let (mut app, _sent, events) = ended_jobs(Screen::Finish, statuses);
+        app.finish_cursor = 1;
+        press(&mut app, 'r');
+        assert_eq!(app.current_screen, Screen::Finish);
+        let none = Ok(json!({"retried": 0, "refused": 1}));
+        reply(&mut app, &events, RequestKind::Retry, none);
+        assert_eq!(app.current_screen, Screen::Finish);
+        let one = Ok(json!({"retried": 1, "refused": 0}));
+        reply(&mut app, &events, RequestKind::Retry, one);
+        assert_eq!(app.current_screen, Screen::Queue);
+        assert_eq!(app.queue_cursor, 1, "the retried file stays highlighted");
+    }
+
+    #[test]
+    fn refused_retries_are_reported() {
+        let (mut app, _sent, events) = ended_jobs(Screen::Queue, vec![failed(), failed()]);
+        let all = Ok(json!({"retried": 2, "refused": 0}));
+        reply(&mut app, &events, RequestKind::Retry, all);
+        assert_eq!(app.message, None);
+        let some = Ok(json!({"retried": 1, "refused": 3}));
+        reply(&mut app, &events, RequestKind::Retry, some);
+        let expected = t(app.config.language, Msg::RetryRefused).replace("{n}", "3");
+        assert_eq!(app.message, Some(expected));
+        assert!(app.message_expiry.is_some());
+    }
+
+    /// Jobs `[7, 9]` with the one at `current` being encoded.
+    fn encoding_snapshot(taken_ms: u64, current: usize) -> crate::daemon::client::RemoteSnapshot {
+        let mut snapshot = track_snapshot(taken_ms, &[7, 9], &JobStatus::Ready);
+        snapshot.encoding_active = true;
+        snapshot.queue.state.current_job_index = current;
+        snapshot.queue.state.jobs[current].status = JobStatus::Encoding { progress: 5.0 };
+        snapshot
+    }
+
+    #[test]
+    fn s_asks_before_skipping_the_file_being_encoded() {
+        let (mut app, sent, events) = attached_app();
+        feed(&mut app, &events, encoding_snapshot(900, 0));
+        app.current_screen = Screen::Queue;
+        app.queue_cursor = 1;
+        press(&mut app, 'S');
+        assert_eq!(
+            app.confirm_dialog,
+            Some((ConfirmAction::SkipFile(7), false))
+        );
+        assert_eq!(sent_requests(&sent), []);
+        press(&mut app, 'y');
+        assert_eq!(sent_requests(&sent), [ClientRequest::Skip(7)]);
+
+        app.encoding_active = false;
+        press(&mut app, 'S');
+        assert_eq!(app.confirm_dialog, None);
+    }
+
+    #[test]
+    fn the_skip_dialog_closes_when_its_file_finishes() {
+        let (mut app, sent, events) = attached_app();
+        feed(&mut app, &events, encoding_snapshot(900, 0));
+        app.current_screen = Screen::Queue;
+        press(&mut app, 'S');
+        feed(&mut app, &events, encoding_snapshot(901, 0));
+        assert!(app.confirm_dialog.is_some());
+        feed(&mut app, &events, encoding_snapshot(902, 1));
+        assert_eq!(app.confirm_dialog, None);
+        press(&mut app, 'y');
+        assert_eq!(sent_requests(&sent), []);
+
+        press(&mut app, 'S');
+        let mut restarted = encoding_snapshot(1, 1);
+        restarted.instance = 2;
+        feed(&mut app, &events, restarted);
+        assert_eq!(app.confirm_dialog, None);
+    }
+
+    #[test]
+    fn applying_to_the_rest_asks_first() {
+        let waiting = JobStatus::AwaitingConfig;
+        let (mut app, sent, events) = editing_job_7(&waiting);
+        let _ = sent_requests(&sent);
+        press(&mut app, 'A');
+        let asked = Some((ConfirmAction::ApplyToRemaining(7), false));
+        assert_eq!(app.confirm_dialog, asked);
+        crate::handle_key(&mut app, KeyCode::Enter);
+        assert_eq!(app.confirm_dialog, None);
+        assert_eq!(sent_requests(&sent), [], "No is the default");
+
+        // Another file becoming ready to configure does not close the question.
+        press(&mut app, 'A');
+        feed(
+            &mut app,
+            &events,
+            track_snapshot(901, &[7, 9, 11], &waiting),
+        );
+        assert_eq!(app.confirm_dialog, asked);
+        press(&mut app, 'y');
+        let requests = sent_requests(&sent);
+        let [ClientRequest::SetTracks(body)] = requests.as_slice() else {
+            panic!("expected one SetTracks, got {requests:?}");
+        };
+        assert_eq!(body["id"], json!(7));
+        assert_eq!(body["apply_to_remaining"], json!(true));
+    }
+
+    #[test]
+    fn a_question_about_the_rest_closes_when_it_no_longer_applies() {
+        let waiting = JobStatus::AwaitingConfig;
+        let open = || {
+            let (mut app, sent, events) = editing_job_7(&waiting);
+            press(&mut app, 'A');
+            assert!(app.confirm_dialog.is_some());
+            let _ = sent_requests(&sent);
+            (app, sent, events)
+        };
+        // The daemon restarted.
+        let (mut app, _sent, events) = open();
+        let mut restarted = track_snapshot(1, &[7, 9], &waiting);
+        restarted.instance = 2;
+        feed(&mut app, &events, restarted);
+        assert_eq!(app.confirm_dialog, None);
+        // The open file was removed, or is the only one left.
+        for ids in [&[9, 11][..], &[7]] {
+            let (mut app, sent, events) = open();
+            feed(&mut app, &events, track_snapshot(901, ids, &waiting));
+            assert_eq!(app.confirm_dialog, None, "{ids:?}");
+            press(&mut app, 'y');
+            assert_eq!(sent_requests(&sent), []);
+        }
+        // With no other waiting file there is nothing to ask.
+        let (mut app, sent, _events) = open();
+        app.confirm_dialog = None;
+        app.queue.jobs[1].status = JobStatus::Ready;
+        press(&mut app, 'A');
+        assert_eq!(app.confirm_dialog, None);
+        assert_eq!(sent_requests(&sent), []);
+    }
+
+    #[test]
+    fn a_question_about_the_rest_closes_when_another_file_opens() {
+        let waiting = JobStatus::AwaitingConfig;
+        let (mut app, sent, events) = attached_app();
+        feed(
+            &mut app,
+            &events,
+            track_snapshot(900, &[7, 9, 11], &waiting),
+        );
+        app.navigate_to_track_config(0);
+        app.confirm_track_config();
+        press(&mut app, 'A');
+        assert!(app.confirm_dialog.is_some());
+        let _ = sent_requests(&sent);
+
+        let done = Ok(json!({"applied": 1}));
+        reply(&mut app, &events, RequestKind::SetTracks, done);
+
+        assert_eq!(app.queue.config_job_index, 1);
+        assert_eq!(app.confirm_dialog, None);
+        press(&mut app, 'y');
+        assert_eq!(sent_requests(&sent), []);
+    }
+
+    #[test]
+    fn the_prompt_counts_files_with_different_tracks() {
+        let with = |audio: &[Option<&str>], subtitles: &[Option<&str>]| {
+            let mut job = EncodingJob::new(PathBuf::from("a.mkv"));
+            for tag in audio {
+                job.audio_tracks.push(crate::tracks::AudioTrack {
+                    index: job.audio_tracks.len(),
+                    language: tag.map(str::to_owned),
+                    codec: "aac".into(),
+                    channels: None,
+                    channel_layout: None,
+                    title: None,
+                    bitrate: None,
+                    sample_rate: None,
+                });
+            }
+            for tag in subtitles {
+                job.subtitle_tracks.push(crate::tracks::SubtitleTrack {
+                    index: 10 + job.subtitle_tracks.len(),
+                    language: tag.map(str::to_owned),
+                    codec: "subrip".into(),
+                    title: None,
+                    forced: false,
+                    external: None,
+                    external_stream: 0,
+                });
+            }
+            job
+        };
+        let (en, it, odd) = (Some("eng"), Some("ita"), Some("xx-made-up"));
+        let open = with(&[en, it, odd, None], &[en]);
+        for (other, differs) in [
+            (with(&[en, it, odd, None], &[en]), 0),
+            (with(&[Some("en"), Some("it"), odd, None], &[Some("EN")]), 0),
+            (with(&[it, en, odd, None], &[en]), 1),
+            (with(&[en, it, odd, None, en], &[]), 1),
+            (with(&[en, it, odd, None], &[en, it]), 1),
+            (with(&[en, it, Some("yy"), None], &[en]), 1),
+            (with(&[en, it, odd, odd], &[en]), 1),
+        ] {
+            assert_eq!(differing_layouts(&open, &[&other]), differs, "{other:?}");
+        }
+        assert_eq!(differing_layouts(&open, &[&open, &with(&[], &[])]), 1);
     }
 
     #[test]

@@ -199,6 +199,12 @@ fn handle_request(
         (Method::Post, "/api/queue/remove") => {
             with_json_body(&mut request, |body| api::queue_remove(shared, body))
         }
+        (Method::Post, "/api/queue/retry") => with_json_body(&mut request, |body| {
+            api::queue_retry(shared, probe_tx, body)
+        }),
+        (Method::Post, "/api/queue/skip") => {
+            with_json_body(&mut request, |body| api::queue_skip(shared, body))
+        }
         (Method::Post, "/api/queue/move_up") => {
             with_json_body(&mut request, |body| api::queue_move_up(shared, body))
         }
@@ -460,6 +466,8 @@ mod tests {
             ("POST", "/api/discs/scan"),
             ("POST", "/api/discs/rip"),
             ("POST", "/api/discs/cancel"),
+            ("POST", "/api/queue/retry"),
+            ("POST", "/api/queue/skip"),
         ];
         for (method, path) in routes {
             let anonymous = request(method, path, None);

@@ -65,9 +65,9 @@ These settings are in the same **Appearance** group. They preview, save and disc
 2. **Selection** — Navigate with arrow keys, or press `/` to search the open folder. Hidden files and folders are listed only after you press `.`. For a file, `Enter` picks it; to add several, mark them with `Space`, then `Enter` on any file continues with only the marked ones. For a folder, `Enter` opens it and `Space` selects the highlighted subfolder, or the open folder when the cursor is on `..` or a file. For a disc, pick the drive (skipped when there is only one), or open a disc folder or `.iso` image, then toggle titles with `Space`; extraction feeds the same steps below.
 3. **File review** — Confirm the list of files found (multiple files or a folder only; a single file skips this step). `x` takes the highlighted file off the list.
 4. **Analysis** — Each file is probed for its streams, resolution and HDR format.
-5. **Track configuration** — Select audio and subtitle tracks to include (see [Subtitle files](#subtitle-files)), and switch the per-file mode (encode or demux/remux) with `r`. Encoding starts as soon as the first file is confirmed. Configure the others while it runs, or apply your choices to all waiting files with `A`. `Esc` returns to the queue and leaves unconfirmed jobs waiting. Choices you have not confirmed are kept in this terminal while you visit other files or screens, until the TUI or the daemon restarts; a file already confirmed encodes with its confirmed choices.
-6. **Encoding and VMAF verification** — Watch progress in the queue or press `a` to add more files, folders or a disc. Cancel the disc rip with `D`, the analysis with `A` or the encode with `E`. Each asks for confirmation. `Esc` goes back to Home and cancels nothing. Cancelling analysis leaves files already analysed in the queue. The daemon can [delete the source](#source-deletion) only if both the mean and minimum sampled-frame VMAF scores pass.
-7. **Finish** — Review conversions, skipped files and space saved. Select a file to see its errors, scores and whether its source was deleted or kept. Press `Esc` to return to the queue. Press `Enter` and confirm to return home and clear finished jobs from the shared queue. If any of those jobs still have staged rips, the TUI asks separately before deleting those files.
+5. **Track configuration** — Select audio and subtitle tracks to include (see [Subtitle files](#subtitle-files)), and switch the per-file mode (encode or demux/remux) with `r`. Encoding starts as soon as the first file is confirmed. Configure the others while it runs, or apply your choices to all waiting files with `A`. It asks first and says how many of those files have other tracks, since tracks are matched by position. `Esc` returns to the queue and leaves unconfirmed jobs waiting. Choices you have not confirmed are kept in this terminal while you visit other files or screens, until the TUI or the daemon restarts; a file already confirmed encodes with its confirmed choices.
+6. **Encoding and VMAF verification** — Watch progress in the queue or press `a` to add more files, folders or a disc. Cancel the disc rip with `D`, the analysis with `A` or the encode with `E`. `S` stops only the file being encoded and continues with the next one. Each asks for confirmation. `r` runs a failed or cancelled file again and `R` runs all of them. A file that has not changed keeps its track choices; any other is analysed again. A file cannot be retried if its source is missing or was deleted, if it is already waiting in the queue again, or if it is a disc title that was not completely ripped and analysed. `Esc` goes back to Home and cancels nothing. Cancelling analysis leaves files already analysed in the queue. The daemon can [delete the source](#source-deletion) only if both the mean and minimum sampled-frame VMAF scores pass.
+7. **Finish** — Review conversions, skipped files and space saved. Select a file to see its errors, scores, output path and whether its source was deleted or kept. Press `y` to copy the output path, or `r` or `R` to retry as in the queue. Press `Esc` to return to the queue. Press `Enter` and confirm to return home and clear finished jobs from the shared queue. If any of those jobs still have staged rips, the TUI asks separately before deleting those files.
 
 When analysis or encoding finishes, the TUI can switch automatically between Queue, Track configuration and Finish. Other screens stay open.
 
@@ -196,6 +196,9 @@ A kept source says why: in the queue and Finish screens, and in the log.
 | `x` / `Delete` | Queue | Remove the highlighted waiting, finished or cancelled job, also while another file is encoding (a ripped title asks first) |
 | `C` | Queue | Clear finished jobs while nothing runs |
 | `D` / `A` / `E` | Queue | Cancel the disc rip / the analysis / the encode (asks first) |
+| `S` | Queue | Skip the file being encoded and continue with the next one (asks first) |
+| `r` / `R` | Queue, finish | Retry the highlighted failed or cancelled file / all of them |
+| `y` | Finish | Copy the output path, or show it when no clipboard tool is available |
 | `Tab` / `Shift+Tab` | Track config | Cycle focus forward / backward: audio → subtitles → Continue |
 | `←` / `h`, `→` / `l` | Track config | Previous / next file |
 | `r` | Track config | Switch mode: encode ↔ demux/remux |
@@ -203,7 +206,7 @@ A kept source says why: in the queue and Finish screens, and in the log.
 | `a` / `s` | Track config | Toggle all audio / subtitle tracks |
 | `o` | Track config, audio focused | Toggle Opus for the highlighted audio track |
 | `O` | Track config | Convert all selected audio tracks to Opus; press again to undo |
-| `A` | Track config | Apply these choices to every file still waiting, matching tracks by order |
+| `A` | Track config | Apply these choices to every file still waiting, matching tracks by order (asks first) |
 | `←` / `h`, `→` / `l` | Configuration | Adjust the value or preview the previous / next theme, icon set or border |
 | `Enter` | Configuration | Edit a text field (`Enter` commits, `Esc` aborts) |
 | `b` | Configuration | Pick the output, browse-root or staging folder in the file explorer; the path opens for editing, and `Enter` commits it |

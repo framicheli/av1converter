@@ -13,6 +13,9 @@
 - Press `?` on any screen to list every key it accepts. Track configuration now shows its less common keys only there, so its footer stays short.
 - Press `/` in the file browser to search the open folder by name. `↑` and `↓` move between matches.
 - Press `x` or `Delete` in file review to take a file off the list before adding the rest.
+- Press `r` in the queue or results to retry a failed or cancelled file, or `R` to retry all of them. Files that have not changed keep their track choices.
+- Press `S` in the queue to skip the file being encoded without cancelling the others.
+- Results show the full path of each output. Press `y` to copy it.
 - `Home` and `End` jump to the first or last row of file, disc, queue, result and Dependencies lists. `PgUp` and `PgDn` move 10 rows in the file browser and file review.
 
 ### Changed
@@ -23,6 +26,8 @@
 - The terminal UI defaults to Tokyo Night with rounded borders across screens and dialogs on truecolor and 256-color terminals. Basic terminals keep their own foreground and background colors.
 - Saving a newly selected encoder that FFmpeg does not include now shows a warning.
 - Quitting asks for confirmation only if you would lose unsaved settings, files in review or unconfirmed track choices. It waits for changes you have just confirmed to reach the daemon. If work is still running, a message after closing says that it continues.
+- `A` in Track configuration asks before applying your choices to the other waiting files, and says how many of them have different tracks.
+- Results with both converted and failed files are headed **Finished with errors** instead of **Errors**.
 - Going up in the file browser highlights the folder you left. If the daemon refuses a folder, the current one stays open.
 - The file browser no longer lists hidden files and folders. Press `.` to show or hide them.
 - Settings says that **Run at Startup** applies immediately, without saving.

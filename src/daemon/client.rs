@@ -290,7 +290,8 @@ pub enum ClientRequest {
         path: String,
         mode: &'static str,
     },
-    /// One `file` add per path, in order, stopping at the first error.
+    /// One `file` add per path, in order. Refused files are left out and
+    /// the first one is named in the error.
     Add {
         paths: Vec<String>,
     },
@@ -299,6 +300,8 @@ pub enum ClientRequest {
         mode: &'static str,
     },
     Remove(u64),
+    Retry(Vec<u64>),
+    Skip(u64),
     MoveUp(u64),
     Cancel,
     CancelAnalysis,
@@ -322,6 +325,8 @@ pub enum RequestKind {
     Add,
     AddFolder,
     Remove,
+    Retry,
+    Skip,
     MoveUp,
     Cancel,
     CancelAnalysis,
@@ -361,6 +366,8 @@ impl ClientRequest {
             Self::Add { .. } => RequestKind::Add,
             Self::AddFolder { .. } => RequestKind::AddFolder,
             Self::Remove(_) => RequestKind::Remove,
+            Self::Retry(_) => RequestKind::Retry,
+            Self::Skip(_) => RequestKind::Skip,
             Self::MoveUp(_) => RequestKind::MoveUp,
             Self::Cancel => RequestKind::Cancel,
             Self::CancelAnalysis => RequestKind::CancelAnalysis,
@@ -403,6 +410,8 @@ impl ClientRequest {
                 post("/api/queue/add", json!({"path": path, "mode": mode}))
             }
             Self::Remove(id) => post("/api/queue/remove", json!({"id": id})),
+            Self::Retry(ids) => post("/api/queue/retry", json!({"ids": ids})),
+            Self::Skip(id) => post("/api/queue/skip", json!({"id": id})),
             Self::MoveUp(id) => post("/api/queue/move_up", json!({"id": id})),
             Self::Cancel => post("/api/queue/cancel", json!({})),
             Self::CancelAnalysis => post("/api/queue/cancel_analysis", json!({})),

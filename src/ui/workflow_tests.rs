@@ -10,8 +10,19 @@ use ratatui::{Terminal, backend::TestBackend};
 
 /// The screen as text, without the blank second cell of wide characters.
 fn draw(app: &mut App, width: u16, height: u16) -> String {
+    drawn(width, height, |f| super::render(f, app))
+}
+
+/// The open confirmation alone, without the screen behind it.
+fn draw_dialog(app: &App, width: u16, height: u16) -> String {
+    drawn(width, height, |f| {
+        super::confirm_dialog::render_confirm_dialog(f, app);
+    })
+}
+
+fn drawn(width: u16, height: u16, render: impl FnOnce(&mut ratatui::Frame)) -> String {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-    terminal.draw(|f| super::render(f, app)).unwrap();
+    terminal.draw(render).unwrap();
     let buffer = terminal.backend().buffer();
     let mut text = String::new();
     for y in 0..height {
@@ -732,6 +743,183 @@ fn the_exit_prompt_names_everything_that_would_be_lost() {
     }
 }
 
+/// Results of one converted, one failed and one cancelled file.
+fn mixed_results() -> App {
+    let mut app = crate::app::tests::empty_app();
+    app.clear_message();
+    app.current_screen = Screen::Finish;
+    app.queue.jobs = [
+        JobStatus::Done,
+        JobStatus::Error {
+            message: "ffmpeg failed".into(),
+        },
+        JobStatus::Skipped {
+            reason: "Cancelled".into(),
+        },
+    ]
+    .into_iter()
+    .map(|status| {
+        let mut job = EncodingJob::new("film.mkv".into());
+        job.status = status;
+        let folders: Vec<_> = (10..26).map(|n| format!("{n} long folder")).collect();
+        job.output_path = Some(format!("/films/{}/the end.mkv", folders.join("/")).into());
+        job
+    })
+    .collect();
+    app.session.ids = vec![1, 2, 3];
+    app.queue.converted_count = 1;
+    app.queue.error_count = 1;
+    app.queue.skipped_count = 1;
+    app.queue.cancelled_count = 1;
+    app
+}
+
+#[test]
+fn retry_is_offered_only_when_it_can_work() {
+    let mut app = mixed_results();
+    for lang in Language::ALL {
+        app.config.language = lang;
+        app.saved_config.language = lang;
+        for screen in [Screen::Queue, Screen::Finish] {
+            app.current_screen = screen;
+            let (width, height) = super::min_size(screen);
+            for (row, offered) in [(0, false), (1, true), (2, true)] {
+                app.queue_cursor = row;
+                app.finish_cursor = row;
+                let text = draw(&mut app, width, height);
+                let one = format!("r {}", t(lang, Msg::Retry));
+                assert_eq!(text.contains(&one), offered, "{lang:?} {row}\n{text}");
+                let all = format!("R {}", t(lang, Msg::RetryAll));
+                assert!(text.contains(&all), "{lang:?}\n{text}");
+            }
+            app.queue.jobs[1].source_deleted = true;
+            app.queue_cursor = 1;
+            app.finish_cursor = 1;
+            let keys = super::help::screen_keys(&app);
+            app.queue.jobs[1].source_deleted = false;
+            assert!(!keys.iter().any(|(key, _)| matches!(*key, "r" | "R")));
+        }
+    }
+}
+
+#[test]
+fn results_show_the_whole_output_path() {
+    let mut app = mixed_results();
+    let path = app.queue.jobs[0].output_path.clone().unwrap();
+    let path = path.to_str().unwrap();
+    assert!(path.len() > 200);
+    for status in [
+        JobStatus::Done,
+        JobStatus::DoneWithVmaf { score: 97.0 },
+        JobStatus::DoneVmafFailed {
+            reason: "libvmaf crashed".into(),
+        },
+        JobStatus::QualityWarning {
+            vmaf: 96.0,
+            min_score: 71.5,
+            threshold: 90.0,
+        },
+    ] {
+        app.queue.jobs[0].status = status;
+        let mut unread: Vec<&str> = path.split(' ').collect();
+        for scroll in 0..20 {
+            app.detail_scroll = scroll;
+            let text = draw(&mut app, 70, 24);
+            assert_shows(&app, &text, &[Msg::CopyPath]);
+            unread.retain(|part| !text.contains(part));
+        }
+        assert!(unread.is_empty(), "{unread:?}");
+    }
+}
+
+#[test]
+fn results_without_an_output_offer_no_path() {
+    let mut app = mixed_results();
+    for row in [1, 2] {
+        app.finish_cursor = row;
+        let text = draw(&mut app, 70, 50);
+        assert!(!text.contains("the end"), "{text}");
+        assert!(!text.contains(t(app.config.language, Msg::CopyPath)));
+        crate::handle_key(&mut app, KeyCode::Char('y'));
+        assert_eq!(app.message, None);
+    }
+}
+
+/// Tests have no clipboard, so the path is shown instead.
+#[test]
+fn y_copies_or_shows_the_output_path() {
+    let mut app = mixed_results();
+    crate::handle_key(&mut app, KeyCode::Char('y'));
+    let path = app.queue.jobs[0].output_path.as_ref().unwrap();
+    assert_eq!(app.message.as_deref(), path.to_str());
+}
+
+#[test]
+fn mixed_results_are_not_headed_only_errors() {
+    let mut app = mixed_results();
+    for lang in Language::ALL {
+        app.config.language = lang;
+        let mixed = format!("✗ {}", t(lang, Msg::FinishedWithErrors));
+        app.queue.converted_count = 1;
+        assert!(draw(&mut app, 70, 24).contains(&mixed), "{lang:?}");
+        app.queue.converted_count = 0;
+        let text = draw(&mut app, 70, 24);
+        assert!(!text.contains(&mixed), "{text}");
+        assert!(text.contains(&format!("✗ {}", t(lang, Msg::Errors))));
+    }
+}
+
+#[test]
+fn the_skip_dialog_shortens_a_long_name() {
+    let mut app = mixed_results();
+    app.current_screen = Screen::Queue;
+    app.encoding_active = true;
+    app.queue.current_job_index = 0;
+    app.queue.jobs[0].status = JobStatus::Encoding { progress: 5.0 };
+    app.queue.jobs[0].path = format!("/films/{}-S02E09.mkv", "x".repeat(200)).into();
+    app.confirm_dialog = Some((ConfirmAction::SkipFile(1), false));
+    for lang in Language::ALL {
+        app.config.language = lang;
+        app.saved_config.language = lang;
+        let text = draw_dialog(&app, 60, 21);
+        assert_shows(&app, &text, &[Msg::SkipFile, Msg::Yes]);
+        for part in t(lang, Msg::SkipFilePrompt).split("{file}") {
+            assert!(shows(&text, part), "{lang:?} {part}\n{text}");
+        }
+        assert!(!text.contains("{file}"), "{text}");
+        assert!(text.contains("-S02E09.mkv"), "{text}");
+        let no = format!("[ {} ]", t(lang, Msg::No));
+        assert!(text.contains(&no), "{text}");
+    }
+}
+
+#[test]
+fn the_apply_prompt_fits_the_minimum_size() {
+    let mut app = track_config();
+    app.confirm_dialog = Some((ConfirmAction::ApplyToRemaining(1), false));
+    let original = app.queue.jobs.clone();
+    for lang in Language::ALL {
+        app.config.language = lang;
+        app.saved_config.language = lang;
+        let differs = |n: usize| t(lang, Msg::ApplyRemainingDiffers).replace("{m}", &n.to_string());
+        let prompt = |n: usize| t(lang, Msg::ApplyRemainingPrompt).replace("{n}", &n.to_string());
+        // The other file has no tracks.
+        app.queue.jobs.clone_from(&original);
+        let text = draw_dialog(&app, 80, 24);
+        assert_shows(&app, &text, &[Msg::ApplyRemaining, Msg::Yes]);
+        assert!(shows(&text, &prompt(1)), "{text}");
+        assert!(shows(&text, &differs(1)), "{text}");
+        let no = format!("[ {} ]", t(lang, Msg::No));
+        assert!(text.contains(&no), "{text}");
+
+        app.queue.jobs[1] = original[0].clone();
+        app.queue.jobs.push(original[0].clone());
+        let text = draw_dialog(&app, 80, 24);
+        assert!(shows(&text, &prompt(2)), "{text}");
+        assert!(!shows(&text, &differs(0)), "{text}");
+    }
+}
+
 /// Walks every screen from the file explorer to the results with keys only.
 #[test]
 fn escape_steps_back_at_every_stage_without_changing_the_queue() {
@@ -908,6 +1096,7 @@ fn the_queue_lists_a_cancel_key_for_all_active_work() {
             ("D", Msg::CancelDiscTitle),
             ("A", Msg::CancelAnalysisTitle),
             ("E", Msg::CancelEncodingTitle),
+            ("S", Msg::SkipFile),
             ("Esc", Msg::Back),
         ] {
             let hint = format!("{key} {}", t(lang, label));

@@ -132,7 +132,7 @@ Run `av1converter` to open the TUI: pick a file, a folder or a disc, confirm the
 
 Home shows the daemon connection and a live work summary. The [queue dashboard](docs/usage.md#queue-dashboard) keeps active work in view while you inspect a different file with `↑` / `↓`. Every other screen follows the same layout, with the keys you can use listed at the bottom.
 
-Press `?` on any screen to list its keys. From Home, `Esc` returns to the queue while jobs are listed or work is active; from the queue, `Esc` goes back to Home without cancelling anything. In the queue, `Enter` opens a job waiting for track confirmation and `t` edits the highlighted job. When all jobs have finished, `Enter Continue` opens the summary.
+Press `?` on any screen to list its keys. From Home, `Esc` returns to the queue while jobs are listed or work is active; from the queue, `Esc` goes back to Home without cancelling anything. In the queue, `Enter` opens a job waiting for track confirmation and `t` edits the highlighted job. `r` retries a failed or cancelled file and `S` skips the file being encoded. When all jobs have finished, `Enter Continue` opens the summary.
 
 - [Usage guide](docs/usage.md) — workflow, encode and remux modes, Dolby Vision, audio, key bindings, presets
 - [Daemon](docs/daemon.md) — background service, login autostart, attaching the TUI, security

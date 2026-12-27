@@ -9,12 +9,8 @@ use ratatui::{
     widgets::{Padding, Paragraph, Wrap},
 };
 
-pub fn render_confirm_dialog(f: &mut Frame, app: &App) {
-    let palette = app.palette;
-    let Some((action, selected)) = &app.confirm_dialog else {
-        return;
-    };
-
+/// The title and the whole question, wrapped later to `text_width`.
+fn question(app: &App, action: ConfirmAction, text_width: u16) -> (Msg, String) {
     let lang = app.config.language;
     let (title, message) = match action {
         ConfirmAction::CancelEncoding => (Msg::CancelEncodingTitle, Msg::CancelEncodingPrompt),
@@ -31,10 +27,52 @@ pub fn render_confirm_dialog(f: &mut Frame, app: &App) {
         ConfirmAction::CancelAnalysis => (Msg::CancelAnalysisTitle, Msg::CancelAnalysisPrompt),
         ConfirmAction::NewConversion => (Msg::NewConversion, Msg::FinishResetPrompt),
         ConfirmAction::ClearFinishedRips => (Msg::ClearFinished, Msg::ClearFinishedRipPrompt),
+        ConfirmAction::SkipFile(_) => (Msg::SkipFile, Msg::SkipFilePrompt),
+        ConfirmAction::ApplyToRemaining(_) => (Msg::ApplyRemaining, Msg::ApplyRemainingPrompt),
         ConfirmAction::RemoveRip(_) => (Msg::RemoveFromQueue, Msg::RemoveRipPrompt),
     };
 
-    let message = t(lang, message);
+    let mut message = t(lang, message).to_owned();
+    match action {
+        ConfirmAction::SkipFile(_) => {
+            let job = app.queue.jobs.get(app.queue.current_job_index);
+            // The punctuation around the name stays on its row.
+            let room = usize::from(text_width).saturating_sub(4);
+            let name = job.map(|job| dashboard::filename(&job.filename(), room));
+            message = message.replace("{file}", &name.unwrap_or_default());
+        }
+        ConfirmAction::ApplyToRemaining(_) => {
+            let others = app.other_waiting_jobs();
+            message = message.replace("{n}", &others.len().to_string());
+            let differing = app
+                .current_config_job()
+                .map_or(0, |open| crate::app::differing_layouts(open, &others));
+            if differing > 0 {
+                let warning = t(lang, Msg::ApplyRemainingDiffers);
+                message = format!(
+                    "{message} {}",
+                    warning.replace("{m}", &differing.to_string())
+                );
+            }
+        }
+        _ => {}
+    }
+    (title, message)
+}
+
+pub fn render_confirm_dialog(f: &mut Frame, app: &App) {
+    let palette = app.palette;
+    let Some((action, selected)) = app.confirm_dialog else {
+        return;
+    };
+
+    let lang = app.config.language;
+    let width = match f.area().width {
+        narrow @ ..50 => narrow,
+        wide => (wide - 4).min(72),
+    };
+    let text_width = width.saturating_sub(4);
+    let (title, message) = question(app, action, text_width);
     let warning = Style::new().fg(palette.warning);
     let panel = palette
         .block(false)
@@ -54,11 +92,6 @@ pub fn render_confirm_dialog(f: &mut Frame, app: &App) {
         return;
     }
 
-    let width = match f.area().width {
-        narrow @ ..50 => narrow,
-        wide => (wide - 4).min(72),
-    };
-    let text_width = width.saturating_sub(4);
     // Quitting and discarding a draft send nothing, so they work while disconnected.
     let mut keys = vec![
         ("←→", Msg::Navigate),
@@ -73,7 +106,7 @@ pub fn render_confirm_dialog(f: &mut Frame, app: &App) {
     }
     let help = dashboard::shortcuts(app, text_width, &keys);
     let help_rows = u16::try_from(help.len()).unwrap_or_default();
-    let text_rows = wrapped_rows(message, text_width);
+    let text_rows = wrapped_rows(&message, text_width);
     let inner = dashboard::dialog(
         f,
         panel.padding(Padding::horizontal(1)),
@@ -107,9 +140,9 @@ pub fn render_confirm_dialog(f: &mut Frame, app: &App) {
         }
     };
     let choices = Line::from(vec![
-        button(Msg::Yes, *selected, palette.danger),
+        button(Msg::Yes, selected, palette.danger),
         Span::raw("  "),
-        button(Msg::No, !*selected, palette.success),
+        button(Msg::No, !selected, palette.success),
     ]);
     f.render_widget(choices.centered(), buttons);
     f.render_widget(Paragraph::new(help), footer);

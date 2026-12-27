@@ -5,11 +5,12 @@ use crate::disc::worker::DiscEvent;
 use crate::i18n::{Msg, t};
 use crate::queue::job::{apply_to_remaining, apply_track_config};
 use crate::queue::{
-    EncodingJob, JobStatus, collect_video_files, collect_video_files_within, is_video_file,
-    make_output_paths_unique,
+    EncodingJob, JobStatus, SourceIdentity, collect_video_files, collect_video_files_within,
+    is_video_file, make_output_paths_unique,
 };
 use crate::utils::non_blank;
 use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -560,6 +561,182 @@ pub fn queue_move_up(shared: &SharedState, body: &Value) -> (u16, Value) {
     }
     let moved = state.queue.move_ready_up(id);
     (200, json!({"moved": moved}))
+}
+
+/// A failed or cancelled job whose source can be read again.
+struct RetrySource {
+    /// The job's path when it was checked.
+    listed: PathBuf,
+    /// The path to encode from.
+    path: PathBuf,
+    canonical: PathBuf,
+    identity: SourceIdentity,
+}
+
+/// Check the source of a job to retry, touching the filesystem: it must be a
+/// file inside `root`, or inside `staging` for a ripped title.
+fn retry_source(listed: PathBuf, ripped: bool, root: &str, staging: &Path) -> Option<RetrySource> {
+    let path = if ripped {
+        confined_path(&listed, &staging.to_string_lossy())?;
+        // The staging folder is recognised by this spelling when deleted.
+        listed.clone()
+    } else {
+        confined_path(&listed, root)?
+    };
+    path.to_str()?;
+    if !path.is_file() {
+        return None;
+    }
+    Some(RetrySource {
+        canonical: path.canonicalize().ok()?,
+        identity: SourceIdentity::from_path(&path).ok()?,
+        listed,
+        path,
+    })
+}
+
+/// Queue failed and cancelled jobs again. A job whose source is unchanged
+/// keeps its track choices; any other is analysed again. Jobs that cannot run
+/// again are left as they are and counted as refused.
+pub fn queue_retry(
+    shared: &SharedState,
+    probe_tx: &Sender<(u64, String)>,
+    body: &Value,
+) -> (u16, Value) {
+    let ids: Option<Vec<u64>> = body
+        .get("ids")
+        .and_then(Value::as_array)
+        .and_then(|ids| ids.iter().map(Value::as_u64).collect());
+    let Some(mut ids) = ids else {
+        return (400, json!({"error": "'ids' must be a list of job ids"}));
+    };
+    let mut seen = HashSet::new();
+    ids.retain(|id| seen.insert(*id));
+    let shutting_down = (503, json!({"error": "daemon is shutting down"}));
+
+    let (accepted, to_analyze) = loop {
+        let (config, jobs, queued) = {
+            let state = lock(shared);
+            let jobs: Vec<(u64, PathBuf, bool)> = ids
+                .iter()
+                .filter_map(|&id| Some((id, state.queue.job_by_id(id)?)))
+                .filter(|(_, job)| job.can_retry())
+                .map(|(id, job)| (id, job.path.clone(), job.temporary))
+                .collect();
+            (state.config.clone(), jobs, unfinished_paths(&state))
+        };
+        let root = &config.daemon.browse_root;
+        let staging = crate::disc::staging::staging_root(&config);
+        let homeless = crate::disc::staging::require_destination(&config).is_err();
+        // Files are checked with the lock released.
+        let mut sources: HashMap<u64, RetrySource> = jobs
+            .into_iter()
+            .filter_map(|(id, path, ripped)| {
+                Some((id, retry_source(path, ripped, root, &staging)?))
+            })
+            .collect();
+        let mut busy_paths: HashSet<PathBuf> = queued
+            .iter()
+            .map(|path| path.canonicalize().unwrap_or_else(|_| path.clone()))
+            .collect();
+        let mut busy_files: HashSet<SourceIdentity> = queued
+            .iter()
+            .filter_map(|path| SourceIdentity::from_path(path).ok())
+            .collect();
+
+        let mut state = lock(shared);
+        if state
+            .shutting_down
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return shutting_down;
+        }
+        // Check again when a file was queued or a folder setting changed
+        // meanwhile.
+        if state.config.daemon.browse_root != *root
+            || state.config.output != config.output
+            || crate::disc::staging::staging_root(&state.config) != staging
+            || unfinished_paths(&state)
+                .iter()
+                .any(|path| !queued.contains(path))
+        {
+            continue;
+        }
+
+        let accepted: Vec<(usize, RetrySource)> = ids
+            .iter()
+            .filter_map(|id| {
+                let source = sources.remove(id)?;
+                let index = state.queue.index_of(*id)?;
+                let job = &state.queue.state.jobs[index];
+                if !job.can_retry() || job.path != source.listed || (job.temporary && homeless) {
+                    return None;
+                }
+                let new_path = busy_paths.insert(source.canonical.clone());
+                let new_file = busy_files.insert(source.identity.clone());
+                (new_path && new_file).then_some((index, source))
+            })
+            .collect();
+        if !accepted.is_empty() {
+            state.queue.state.reset_session_if_finished();
+        }
+        let output = state.config.output.clone();
+        let encoder = state.config.encoder;
+        let retried = accepted.len();
+        let mut to_analyze = Vec::new();
+        for (index, source) in accepted {
+            let id = state.queue.ids()[index];
+            state.queue.state.uncount(index);
+            let job = &mut state.queue.state.jobs[index];
+            job.path = source.path;
+            if job.prepare_retry(&source.identity, &output, encoder) {
+                to_analyze.push((id, job.path.to_string_lossy().into_owned()));
+            }
+        }
+        if retried > 0 {
+            make_output_paths_unique(&mut state.queue.state.jobs);
+        }
+        break (retried, to_analyze);
+    };
+
+    let retried = accepted - super::send_to_prober(shared, probe_tx, to_analyze);
+    (
+        200,
+        json!({"retried": retried, "refused": ids.len() - retried}),
+    )
+}
+
+/// Sources of every job that has not ended.
+fn unfinished_paths(state: &super::state::DaemonState) -> Vec<PathBuf> {
+    let jobs = state.queue.state.jobs.iter();
+    jobs.filter(|job| !job.status.is_terminal())
+        .map(|job| job.path.clone())
+        .collect()
+}
+
+/// Stop encoding one job. The next ready job then starts.
+pub fn queue_skip(shared: &SharedState, body: &Value) -> (u16, Value) {
+    let Some(id) = body.get("id").and_then(Value::as_u64) else {
+        return (400, json!({"error": "missing 'id'"}));
+    };
+    let state = lock(shared);
+    if state.queue.job_by_id(id).is_none() {
+        return (404, json!({"error": "unknown job id"}));
+    }
+    let Some(session) = state
+        .session
+        .as_ref()
+        .filter(|_| state.in_active_session(id))
+    else {
+        return (
+            409,
+            json!({"error": t(state.config.language, Msg::ErrJobNotEncoding)}),
+        );
+    };
+    session
+        .cancel_flag
+        .store(true, std::sync::atomic::Ordering::Release);
+    (200, json!({"ok": true}))
 }
 
 /// Cancel the running encode session.
@@ -1286,7 +1463,8 @@ mod tests {
     use super::{Msg, fs_browse};
     use super::{
         RecursiveScanGuard, queue_cancel, queue_cancel_analysis, queue_clear_finished,
-        queue_move_up, queue_remove, settings_access, tracks_editable, within_root,
+        queue_move_up, queue_remove, queue_retry, queue_skip, settings_access, tracks_editable,
+        within_root,
     };
     use super::{SharedState, Value, json, queue_add};
     use super::{snapshot, snapshot_wait};
@@ -1479,6 +1657,413 @@ mod tests {
         assert!(!staged.parent().unwrap().exists());
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A folder of its own for one test, removed when dropped.
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("av1c_{name}_{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir.canonicalize().unwrap())
+        }
+
+        fn file(&self, name: &str) -> PathBuf {
+            let path = self.0.join(name);
+            std::fs::write(&path, name).unwrap();
+            path
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn cancelled() -> JobStatus {
+        JobStatus::Skipped {
+            reason: "Cancelled".into(),
+        }
+    }
+
+    fn failed() -> JobStatus {
+        JobStatus::Error {
+            message: "ffmpeg failed".into(),
+        }
+    }
+
+    /// A job analysed from `path` whose encode ended with `status`.
+    fn ended_job(path: &std::path::Path, status: JobStatus) -> EncodingJob {
+        use crate::queue::SourceIdentity;
+        let mut job = EncodingJob::new(path.to_path_buf());
+        job.metadata = Some(crate::analyzer::VideoMetadata {
+            width: 1920,
+            height: 1080,
+            hdr_type: crate::analyzer::HdrType::Sdr,
+            dv_profile: None,
+            dv_bl_compat: None,
+            hdr10_static: None,
+            hdr10_plus: false,
+            codec_name: "h264".to_string(),
+            frame_rate_num: 24,
+            frame_rate_den: 1,
+            duration_secs: 1.0,
+        });
+        job.source_identity = SourceIdentity::from_path(path).ok();
+        job.track_selection.audio_indices = vec![2];
+        job.crf = Some(30);
+        job.output_size = Some(5);
+        job.source_kept_vmaf = Some(80.0);
+        job.output_path = Some(path.with_extension("old"));
+        job.status = status;
+        job
+    }
+
+    fn sharing(config: AppConfig, jobs: Vec<EncodingJob>) -> (SharedState, Vec<u64>) {
+        let mut state = DaemonState::new(config);
+        let ids = jobs.into_iter().map(|job| state.queue.push(job)).collect();
+        (Arc::new(Mutex::new(state)), ids)
+    }
+
+    /// Retries `ids`: the counts in the reply, and what the prober was sent.
+    fn retry(shared: &SharedState, ids: &[u64]) -> ((u64, u64), Vec<u64>) {
+        let (probe_tx, probe_rx) = mpsc::channel();
+        let (code, body) = queue_retry(shared, &probe_tx, &json!({"ids": ids}));
+        assert_eq!(code, 200, "{body}");
+        let count = |key: &str| body[key].as_u64().unwrap();
+        let probed = probe_rx.try_iter().map(|(id, _)| id).collect();
+        ((count("retried"), count("refused")), probed)
+    }
+
+    fn job(shared: &SharedState, id: u64) -> EncodingJob {
+        lock(shared).queue.job_by_id(id).unwrap().clone()
+    }
+
+    #[test]
+    fn a_failed_job_keeps_its_track_choices_when_retried() {
+        let folder = Folder::new("retry_keeps");
+        for status in [failed(), cancelled()] {
+            let path = folder.file("a.mkv");
+            let (shared, ids) = sharing(AppConfig::default(), vec![ended_job(&path, status)]);
+
+            assert_eq!(retry(&shared, &ids), ((1, 0), vec![]));
+
+            let job = job(&shared, ids[0]);
+            assert!(matches!(job.status, JobStatus::Ready));
+            assert_eq!(job.track_selection.audio_indices, [2]);
+            assert!(job.metadata.is_some());
+            assert_eq!((job.crf, job.output_size), (None, None));
+            assert_eq!(job.source_kept_vmaf, None);
+            assert_eq!(job.path, path);
+            assert_eq!(job.output_path, Some(folder.0.join("a_av1.mkv")));
+        }
+    }
+
+    #[test]
+    fn a_replaced_source_is_analysed_again_when_retried() {
+        let folder = Folder::new("retry_replaced");
+        let path = folder.file("a.mkv");
+        let old = ended_job(&path, failed());
+        std::fs::write(&path, "another film").unwrap();
+        let (shared, ids) = sharing(AppConfig::default(), vec![old]);
+
+        assert_eq!(retry(&shared, &ids), ((1, 0), ids.clone()));
+
+        let job = job(&shared, ids[0]);
+        assert!(matches!(job.status, JobStatus::Analyzing));
+        assert!(job.metadata.is_none() && job.source_identity.is_none());
+        assert_eq!(job.track_selection.audio_indices, [0; 0]);
+        assert_eq!(job.output_path, None);
+        assert_eq!(job.source_size, Some(12));
+    }
+
+    #[test]
+    fn a_job_that_never_finished_analysis_is_analysed_again_when_retried() {
+        let folder = Folder::new("retry_unanalysed");
+        let mut unread = EncodingJob::new(folder.file("a.mkv"));
+        unread.status = cancelled();
+        let (shared, ids) = sharing(AppConfig::default(), vec![unread]);
+        assert_eq!(retry(&shared, &ids), ((1, 0), ids.clone()));
+        assert!(matches!(job(&shared, ids[0]).status, JobStatus::Analyzing));
+
+        // Without a prober the job fails again instead of waiting forever.
+        lock(&shared).queue.job_by_id_mut(ids[0]).unwrap().status = failed();
+        let (probe_tx, probe_rx) = mpsc::channel();
+        drop(probe_rx);
+        let (_, body) = queue_retry(&shared, &probe_tx, &json!({"ids": ids}));
+        assert_eq!(body, json!({"retried": 0, "refused": 1}));
+        assert!(matches!(
+            job(&shared, ids[0]).status,
+            JobStatus::Error { .. }
+        ));
+    }
+
+    #[test]
+    fn retry_refuses_jobs_it_cannot_repeat() {
+        let folder = Folder::new("retry_refuses");
+        let outside = Folder::new("retry_refuses_outside");
+        let mut config = AppConfig::default();
+        config.daemon.browse_root = folder.0.to_string_lossy().into_owned();
+        let make = |name: &str, status| ended_job(&folder.file(name), status);
+
+        let missing = make("missing.mkv", failed());
+        std::fs::remove_file(&missing.path).unwrap();
+        let mut deleted = make("deleted.mkv", failed());
+        deleted.source_deleted = true;
+        let mut partial = make("partial.mkv", cancelled());
+        partial.temporary = true;
+        partial.metadata = None;
+        let mut directory = make("directory.mkv", failed());
+        directory.path.clone_from(&folder.0);
+        let again = make("again.mkv", failed());
+        let warning = JobStatus::QualityWarning {
+            vmaf: 80.0,
+            min_score: 70.0,
+            threshold: 90.0,
+        };
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut jobs = vec![
+            make("done.mkv", JobStatus::Done),
+            make("warning.mkv", warning),
+            make("encoding.mkv", JobStatus::Encoding { progress: 1.0 }),
+            missing,
+            deleted,
+            partial,
+            directory,
+            ended_job(&outside.file("outside.mkv"), failed()),
+            again.clone(),
+        ];
+        #[cfg(unix)]
+        {
+            let link = folder.0.join("link.mkv");
+            std::os::unix::fs::symlink(outside.0.join("outside.mkv"), &link).unwrap();
+            jobs.push(ended_job(&link, failed()));
+        }
+        let refused = jobs.len() as u64;
+        // Added again by hand, under another name for the same file.
+        let mut queued = again;
+        #[cfg(unix)]
+        {
+            queued.path = folder.0.join("same.mkv");
+            std::fs::hard_link(folder.0.join("again.mkv"), &queued.path).unwrap();
+        }
+        queued.status = JobStatus::AwaitingConfig;
+        jobs.push(queued);
+        let (shared, ids) = sharing(config, jobs);
+        lock(&shared).queue.state.error_count = 4;
+        let before = serde_json::to_value(lock(&shared).queue.as_persistable()).unwrap();
+
+        let asked = &ids[..ids.len() - 1];
+        assert_eq!(retry(&shared, asked), ((0, refused), vec![]));
+
+        let after = serde_json::to_value(lock(&shared).queue.as_persistable()).unwrap();
+        assert_eq!(after, before);
+        assert_eq!(retry(&shared, &[999]), ((0, 1), vec![]));
+
+        let (probe_tx, _probe_rx) = mpsc::channel();
+        for body in [json!({}), json!({"ids": 1}), json!({"ids": [1, "2"]})] {
+            assert_eq!(queue_retry(&shared, &probe_tx, &body).0, 400, "{body}");
+        }
+        lock(&shared)
+            .shutting_down
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let answer = queue_retry(&shared, &probe_tx, &json!({"ids": ids}));
+        assert_eq!(answer.0, 503);
+    }
+
+    #[test]
+    fn the_same_file_listed_twice_is_retried_once() {
+        let folder = Folder::new("retry_twice");
+        let twice = ended_job(&folder.file("a.mkv"), failed());
+        let (shared, ids) = sharing(AppConfig::default(), vec![twice.clone(), twice]);
+
+        // Naming a job twice does not count it as refused.
+        assert_eq!(retry(&shared, &[ids[0], ids[0], ids[1]]).0, (1, 1));
+
+        assert!(matches!(job(&shared, ids[0]).status, JobStatus::Ready));
+        assert!(matches!(
+            job(&shared, ids[1]).status,
+            JobStatus::Error { .. }
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_analysed_rip_can_be_retried_from_the_staging_folder() {
+        let staging = Folder::new("retry_staging");
+        let library = Folder::new("retry_library");
+        let rip = |path: &std::path::Path, status| {
+            let mut job = ended_job(path, status);
+            job.temporary = true;
+            job
+        };
+        let staged = crate::disc::staging::staged_rip(&staging.0, std::process::id());
+        let mut config = AppConfig::default();
+        config.daemon.browse_root = library.0.to_string_lossy().into_owned();
+        config.disc.staging_directory = Some(staging.0.to_string_lossy().into_owned());
+        let mut unconfirmed = rip(&staged, failed());
+        unconfirmed.output_path = None;
+        let jobs = vec![
+            rip(&staged, cancelled()),
+            rip(&library.file("film.mkv"), failed()),
+            unconfirmed,
+        ];
+        let (shared, ids) = sharing(config, jobs);
+
+        // Without an output folder a rip cannot be encoded.
+        assert_eq!(retry(&shared, &ids).0, (0, 3));
+        lock(&shared).config.output.output_directory =
+            Some(library.0.to_string_lossy().into_owned());
+        assert_eq!(retry(&shared, &ids[..2]).0, (1, 1));
+        let retried = job(&shared, ids[0]);
+        assert!(matches!(retried.status, JobStatus::Ready) && retried.temporary);
+        assert_eq!(retried.path, staged);
+        assert_eq!(retried.output_path.unwrap().parent(), Some(&*library.0));
+
+        // Tracks that were never confirmed are asked for.
+        lock(&shared).queue.remove(ids[0]);
+        assert_eq!(retry(&shared, &ids[2..]).0, (1, 0));
+        let status = job(&shared, ids[2]).status;
+        assert!(matches!(status, JobStatus::AwaitingConfig), "{status:?}");
+        assert!(staged.exists());
+    }
+
+    #[test]
+    fn a_retry_keeps_the_request_to_preserve_dolby_vision() {
+        use crate::analyzer::{DvMode, HdrType};
+        let folder = Folder::new("retry_dv");
+        // The source is kept only while the job still asks for Dolby Vision,
+        // also under an encoder that has to convert it to HDR10.
+        for encoder in [
+            crate::config::Encoder::SvtAv1,
+            crate::config::Encoder::Nvenc,
+        ] {
+            let mut film = ended_job(&folder.file("a.mkv"), failed());
+            film.metadata.as_mut().unwrap().hdr_type = HdrType::DolbyVision;
+            film.dv_mode = Some(DvMode::KeepDolbyVision);
+            let config = AppConfig {
+                encoder,
+                ..AppConfig::default()
+            };
+            let (shared, ids) = sharing(config, vec![film]);
+            assert_eq!(retry(&shared, &ids).0, (1, 0));
+            let dv_mode = job(&shared, ids[0]).dv_mode;
+            assert_eq!(dv_mode, Some(DvMode::KeepDolbyVision), "{encoder:?}");
+        }
+    }
+
+    #[test]
+    fn retry_takes_the_job_out_of_the_error_and_cancelled_counts() {
+        let folder = Folder::new("retry_counts");
+        for finished in [true, false] {
+            let mut unread = EncodingJob::new(folder.file("c.mkv"));
+            unread.status = failed();
+            let other = if finished {
+                JobStatus::Done
+            } else {
+                JobStatus::Ready
+            };
+            let jobs = vec![
+                ended_job(&folder.file("a.mkv"), failed()),
+                ended_job(&folder.file("b.mkv"), cancelled()),
+                unread,
+                ended_job(&folder.file("d.mkv"), failed()),
+                ended_job(&folder.file("e.mkv"), other),
+            ];
+            let (shared, ids) = sharing(AppConfig::default(), jobs);
+            {
+                let queue = &mut lock(&shared).queue.state;
+                queue.error_count = 3;
+                queue.skipped_count = 2;
+                queue.cancelled_count = 1;
+                queue.converted_count = 1;
+                queue.encoding_progress_done = 4;
+            }
+            assert_eq!(retry(&shared, &ids[..3]).0, (3, 0));
+            let state = lock(&shared);
+            let queue = &state.queue.state;
+            let counts = [
+                queue.error_count,
+                queue.skipped_count,
+                queue.cancelled_count,
+                queue.converted_count,
+                queue.encoding_progress_done,
+            ];
+            let expected = if finished { [0; 5] } else { [1, 1, 0, 1, 2] };
+            assert_eq!(counts, expected, "finished: {finished}");
+        }
+    }
+
+    #[test]
+    fn retrying_an_older_failure_leaves_the_current_counts_alone() {
+        let folder = Folder::new("retry_older");
+        let old = [failed(), cancelled()]
+            .into_iter()
+            .zip(["a.mkv", "b.mkv"])
+            .map(|(status, name)| ended_job(&folder.file(name), status))
+            .collect();
+        let (shared, ids) = sharing(AppConfig::default(), old);
+        let counts = |shared: &SharedState| {
+            let queue = &lock(shared).queue.state;
+            [
+                queue.error_count,
+                queue.skipped_count,
+                queue.cancelled_count,
+                queue.encoding_progress_done,
+            ]
+        };
+        let newer = {
+            let mut state = lock(&shared);
+            // Adding files to a finished queue starts new counts.
+            state.queue.state.reset_session_if_finished();
+            let ready = ended_job(&folder.file("d.mkv"), JobStatus::Ready);
+            state.queue.push(ready);
+            let newer = ended_job(&folder.file("c.mkv"), failed());
+            state.queue.state.error_count = 1;
+            state.queue.state.count_cancelled(1);
+            state.queue.state.encoding_progress_done = 2;
+            state.queue.push(newer)
+        };
+        assert_eq!(retry(&shared, &ids).0, (2, 0));
+        assert_eq!(counts(&shared), [1, 1, 1, 2]);
+
+        // Once retried, a job counts like any other.
+        lock(&shared).queue.job_by_id_mut(ids[0]).unwrap().status = failed();
+        lock(&shared).queue.state.error_count = 2;
+        lock(&shared).queue.state.encoding_progress_done = 3;
+        assert_eq!(retry(&shared, &[ids[0], newer]).0, (2, 0));
+        assert_eq!(counts(&shared), [0, 1, 1, 1]);
+    }
+
+    #[test]
+    fn a_skip_for_a_job_that_is_not_encoding_changes_nothing() {
+        let (shared, ids) = shared_with_two_jobs();
+        set_status(&shared, 0, JobStatus::Encoding { progress: 5.0 });
+        set_status(&shared, 1, JobStatus::Ready);
+        let flag = Arc::new(AtomicBool::new(false));
+        {
+            let mut state = lock(&shared);
+            state.session = Some(EncodeSession {
+                job_ids: vec![ids[0]],
+                cancel_flag: flag.clone(),
+            });
+            state.encoding_active = true;
+        }
+        let set = || flag.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(queue_skip(&shared, &json!({"id": ids[1]})).0, 409);
+        assert_eq!(queue_skip(&shared, &json!({"id": 999})).0, 404);
+        assert_eq!(queue_skip(&shared, &json!({})).0, 400);
+        assert!(!set());
+
+        assert_eq!(
+            queue_skip(&shared, &json!({"id": ids[0]})),
+            (200, json!({"ok": true}))
+        );
+        assert!(set());
+        assert!(matches!(job(&shared, ids[1]).status, JobStatus::Ready));
     }
 
     /// Cancelling analysis settles the jobs that were waiting or being probed

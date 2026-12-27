@@ -355,6 +355,12 @@ pub(super) fn queue_keys(app: &App) -> Vec<(&'static str, Msg)> {
         if app.queue.can_move_ready_up(app.queue_cursor) {
             keys.push(("K", Msg::MoveUp));
         }
+        if app.can_retry(app.queue_cursor) {
+            keys.push(("r", Msg::Retry));
+        }
+        if app.can_retry_all() {
+            keys.push(("R", Msg::RetryAll));
+        }
         if selected.is_some_and(|job| job.status.is_terminal()) {
             keys.push(("PgUp/PgDn", Msg::ScrollDetails));
         }
@@ -368,6 +374,9 @@ pub(super) fn queue_keys(app: &App) -> Vec<(&'static str, Msg)> {
         }
         if app.encoding_active {
             keys.push(("E", Msg::CancelEncodingTitle));
+        }
+        if app.encoding_id().is_some() {
+            keys.push(("S", Msg::SkipFile));
         }
     }
     keys.push(("Esc", Msg::Back));

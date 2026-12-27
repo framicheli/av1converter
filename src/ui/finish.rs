@@ -18,8 +18,18 @@ pub(super) fn finish_keys(app: &App) -> Vec<(&'static str, Msg)> {
     if app.queue.jobs.len() > 1 {
         keys.push(("↑↓", Msg::Navigate));
     }
+    keys.push(("PgUp/PgDn", Msg::ScrollDetails));
+    let selected = app.queue.jobs.get(app.finish_cursor);
+    if selected.is_some_and(|job| job.finished_output().is_some()) {
+        keys.push(("y", Msg::CopyPath));
+    }
+    if app.can_retry(app.finish_cursor) {
+        keys.push(("r", Msg::Retry));
+    }
+    if app.can_retry_all() {
+        keys.push(("R", Msg::RetryAll));
+    }
     keys.extend([
-        ("PgUp/PgDn", Msg::ScrollDetails),
         ("Enter", Msg::NewConversion),
         ("Esc", Msg::Back),
         ("q", Msg::Quit),
@@ -79,7 +89,36 @@ pub fn render_finish(f: &mut Frame, app: &mut App) {
     app.detail_scroll = dashboard::scrolled(f, detail, panel, lines, app.detail_scroll);
 }
 
-/// The overall outcome is a success only when every job finished cleanly.
+/// The symbol, heading and color of the overall outcome. It is a success only
+/// when every job finished cleanly.
+fn outcome(app: &App) -> (&'static str, &'static str, Color) {
+    let p = app.palette;
+    let lang = app.config.language;
+    let q = &app.queue;
+    let clean =
+        |job: &EncodingJob| matches!(job.status, JobStatus::Done | JobStatus::DoneWithVmaf { .. });
+    if !q.jobs.is_empty() && q.jobs.iter().all(clean) {
+        (
+            p.icon(Icon::Success),
+            t(lang, Msg::ConversionComplete),
+            p.success,
+        )
+    } else if let [job] = q.jobs.as_slice() {
+        stage(&job.status, lang, p)
+    } else if q.error_count > 0 && q.converted_count > 0 {
+        (
+            p.icon(Icon::Error),
+            t(lang, Msg::FinishedWithErrors),
+            p.danger,
+        )
+    } else if q.error_count > 0 {
+        (p.icon(Icon::Error), t(lang, Msg::Errors), p.danger)
+    } else {
+        (p.icon(Icon::Warning), t(lang, Msg::Summary), p.warning)
+    }
+}
+
+/// The overall outcome with the counts and totals of several files.
 fn summary(app: &App) -> Vec<Line<'static>> {
     let p = app.palette;
     let lang = app.config.language;
@@ -94,21 +133,7 @@ fn summary(app: &App) -> Vec<Line<'static>> {
             )
         })
         .count();
-    let clean =
-        |job: &EncodingJob| matches!(job.status, JobStatus::Done | JobStatus::DoneWithVmaf { .. });
-    let (icon, heading, color) = if !q.jobs.is_empty() && q.jobs.iter().all(clean) {
-        (
-            p.icon(Icon::Success),
-            t(lang, Msg::ConversionComplete),
-            p.success,
-        )
-    } else if let [job] = q.jobs.as_slice() {
-        stage(&job.status, lang, p)
-    } else if q.error_count > 0 {
-        (p.icon(Icon::Error), t(lang, Msg::Errors), p.danger)
-    } else {
-        (p.icon(Icon::Warning), t(lang, Msg::Summary), p.warning)
-    };
+    let (icon, heading, color) = outcome(app);
     let mut lines = vec![Line::styled(
         format!("{icon} {heading}"),
         p.heading().fg(color),
@@ -240,6 +265,10 @@ fn result_lines(app: &App, job: &EncodingJob, width: usize) -> Vec<Line<'static>
             text,
             Style::new().fg(if deleted { p.warning } else { p.info }),
         ));
+    }
+    if let Some(path) = job.finished_output() {
+        let label = t(lang, Msg::OutputFileLabel);
+        lines.push(field(label, path.to_string_lossy().into_owned(), p.text));
     }
     for (label, bytes) in [
         (Msg::SourceLabel, job.source_size),

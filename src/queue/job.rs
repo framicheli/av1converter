@@ -204,6 +204,8 @@ impl JobStatus {
 }
 
 /// An encoding job in the queue
+// Independent facts about one job, read one at a time.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct EncodingJob {
     pub path: PathBuf,
@@ -236,6 +238,9 @@ pub struct EncodingJob {
     /// Absent from a queue file that does not carry the field.
     #[serde(default)]
     pub temporary: bool,
+    /// Ended before the current session's counts began, so it is in none.
+    #[serde(skip)]
+    pub ended_earlier: bool,
 }
 
 impl EncodingJob {
@@ -261,6 +266,7 @@ impl EncodingJob {
             remux_only: false,
             dv_mode: None,
             temporary: false,
+            ended_earlier: false,
         }
     }
 
@@ -268,6 +274,81 @@ impl EncodingJob {
     /// changes nothing clears the record.
     pub fn set_picture(&mut self, filter: crate::analyzer::picture::PictureFilter) {
         self.picture = filter.chain().is_some().then_some(filter);
+    }
+
+    /// Whether the job failed or was cancelled and can run again. A ripped
+    /// title without metadata may be a partial file.
+    pub fn can_retry(&self) -> bool {
+        matches!(
+            self.status,
+            JobStatus::Error { .. } | JobStatus::Skipped { .. }
+        ) && !self.source_deleted
+            && !(self.temporary && self.metadata.is_none())
+    }
+
+    /// Where the output of a finished encode is.
+    pub fn finished_output(&self) -> Option<&Path> {
+        matches!(
+            self.status,
+            JobStatus::Done
+                | JobStatus::DoneWithVmaf { .. }
+                | JobStatus::DoneVmafFailed { .. }
+                | JobStatus::QualityWarning { .. }
+        )
+        .then_some(self.output_path.as_deref())
+        .flatten()
+    }
+
+    /// Queue a job that ended without an output again, `current` being its
+    /// source now. Returns whether the source needs a new analysis: it has
+    /// none, or the file is no longer the one that was analysed.
+    pub fn prepare_retry(
+        &mut self,
+        current: &SourceIdentity,
+        output: &OutputConfig,
+        encoder: Encoder,
+    ) -> bool {
+        self.ended_earlier = false;
+        self.crf = None;
+        self.output_size = None;
+        self.picture = None;
+        self.source_kept_vmaf = None;
+        self.source_kept_reason = None;
+        self.source_size = Some(current.size_bytes());
+        let analysed = self.metadata.is_some()
+            && self
+                .source_identity
+                .as_ref()
+                .is_some_and(|identity| identity.matches(current));
+        if analysed {
+            // Analysis stops before the tracks are confirmed when a ripped
+            // title has nowhere to go.
+            let confirmed = self.output_path.is_some();
+            // A request to keep Dolby Vision stands even if this encoder cannot
+            // write it: it is what keeps the source from being deleted.
+            let dv_mode = self.dv_mode;
+            let selection = std::mem::take(&mut self.track_selection);
+            apply_track_config(self, selection, self.remux_only, dv_mode, output, encoder);
+            if !confirmed {
+                self.status = JobStatus::AwaitingConfig;
+            }
+        } else {
+            self.forget_analysis();
+            self.status = JobStatus::Analyzing;
+        }
+        !analysed
+    }
+
+    /// Clear what the analysis found and the choices made from it.
+    pub fn forget_analysis(&mut self) {
+        self.metadata = None;
+        self.source_identity = None;
+        self.audio_tracks.clear();
+        self.subtitle_tracks.clear();
+        self.track_selection = TrackSelection::default();
+        self.output_path = None;
+        self.remux_only = false;
+        self.dv_mode = None;
     }
 
     /// Get the filename

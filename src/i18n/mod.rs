@@ -474,6 +474,17 @@ pub enum Msg {
     DepCopyCommand,
     DepCopied,
     DepNoCommand,
+    Retry,
+    RetryAll,
+    RetryRefused,
+    ErrJobNotEncoding,
+    SkipFile,
+    SkipFilePrompt,
+    CopyPath,
+    PathCopied,
+    FinishedWithErrors,
+    ApplyRemainingPrompt,
+    ApplyRemainingDiffers,
     ShowHidden,
     HideHidden,
     Search,
@@ -2101,6 +2112,104 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
                 "Ungespeicherte Einstellungen und nicht bestätigte Dateien oder Spuren gehen verloren. Trotzdem beenden?"
             }
             Zh => "未保存的设置以及未确认的文件或轨道选择将丢失。仍要退出吗？",
+        },
+        Msg::Retry => match lang {
+            En => "Retry",
+            It => "Riprova",
+            Es => "Reintentar",
+            Fr => "Réessayer",
+            De => "Wiederholen",
+            Zh => "重试",
+        },
+        Msg::RetryAll => match lang {
+            En => "Retry all",
+            It => "Riprova tutti",
+            Es => "Reintentar todos",
+            Fr => "Tout réessayer",
+            De => "Alle wiederholen",
+            Zh => "全部重试",
+        },
+        Msg::RetryRefused => match lang {
+            En => "{n} file(s) could not be retried",
+            It => "File che non è stato possibile riprovare: {n}",
+            Es => "Archivos que no se pudieron reintentar: {n}",
+            Fr => "Fichiers impossibles à relancer : {n}",
+            De => "Nicht wiederholbare Dateien: {n}",
+            Zh => "{n} 个文件无法重试",
+        },
+        Msg::ErrJobNotEncoding => match lang {
+            En => "This file is not being encoded.",
+            It => "Questo file non è in codifica.",
+            Es => "Este archivo no se está codificando.",
+            Fr => "Ce fichier n’est pas en cours d’encodage.",
+            De => "Diese Datei wird nicht kodiert.",
+            Zh => "该文件当前未在编码。",
+        },
+        Msg::SkipFile => match lang {
+            En => "Skip current file",
+            It => "Salta file corrente",
+            Es => "Omitir archivo actual",
+            Fr => "Ignorer le fichier en cours",
+            De => "Aktuelle Datei überspringen",
+            Zh => "跳过当前文件",
+        },
+        Msg::SkipFilePrompt => match lang {
+            En => "Stop encoding {file}? The other files continue.",
+            It => "Interrompere la codifica di {file}? Gli altri file continuano.",
+            Es => "¿Detener la codificación de {file}? Los demás archivos continúan.",
+            Fr => "Arrêter l’encodage de {file} ? Les autres fichiers continuent.",
+            De => "Kodierung von {file} stoppen? Die anderen Dateien laufen weiter.",
+            Zh => "停止编码 {file}？其他文件将继续。",
+        },
+        Msg::CopyPath => match lang {
+            En => "Copy output path",
+            It => "Copia percorso output",
+            Es => "Copiar ruta de salida",
+            Fr => "Copier le chemin de sortie",
+            De => "Ausgabepfad kopieren",
+            Zh => "复制输出路径",
+        },
+        Msg::PathCopied => match lang {
+            En => "Output path copied",
+            It => "Percorso output copiato",
+            Es => "Ruta de salida copiada",
+            Fr => "Chemin de sortie copié",
+            De => "Ausgabepfad kopiert",
+            Zh => "已复制输出路径",
+        },
+        Msg::FinishedWithErrors => match lang {
+            En => "Finished with errors",
+            It => "Completato con errori",
+            Es => "Finalizado con errores",
+            Fr => "Terminé avec des erreurs",
+            De => "Mit Fehlern abgeschlossen",
+            Zh => "已完成，但有错误",
+        },
+        Msg::ApplyRemainingPrompt => match lang {
+            En => {
+                "Use these choices for this file and {n} more, and queue them for encoding? Tracks are matched by position."
+            }
+            It => {
+                "Usare queste scelte per questo file e altri {n} e metterli in coda? Le tracce sono abbinate per posizione."
+            }
+            Es => {
+                "¿Usar estas opciones para este archivo y {n} más, y ponerlos en cola? Las pistas se asocian por posición."
+            }
+            Fr => {
+                "Utiliser ces choix pour ce fichier et {n} autres, puis les mettre en file ? Les pistes sont associées par position."
+            }
+            De => {
+                "Diese Auswahl für diese und {n} weitere Dateien verwenden und einreihen? Spuren werden nach Position zugeordnet."
+            }
+            Zh => "将这些选择用于此文件和另外 {n} 个文件并加入编码队列？轨道按位置匹配。",
+        },
+        Msg::ApplyRemainingDiffers => match lang {
+            En => "Files with different tracks: {m}. Check them first.",
+            It => "File con tracce diverse: {m}. Controllali prima.",
+            Es => "Archivos con pistas distintas: {m}. Revísalos antes.",
+            Fr => "Fichiers aux pistes différentes : {m}. Vérifiez-les d’abord.",
+            De => "Dateien mit anderen Spuren: {m}. Bitte zuerst prüfen.",
+            Zh => "轨道不同的文件：{m} 个。请先检查。",
         },
         Msg::ShowHidden => match lang {
             En => "Show hidden",
@@ -4115,6 +4224,17 @@ mod tests {
     /// Every message the app can display. The coverage tests walk this list;
     /// a new variant must be added here to be checked.
     const ALL_MESSAGES: &[Msg] = &[
+        Msg::Retry,
+        Msg::RetryAll,
+        Msg::RetryRefused,
+        Msg::ErrJobNotEncoding,
+        Msg::SkipFile,
+        Msg::SkipFilePrompt,
+        Msg::CopyPath,
+        Msg::PathCopied,
+        Msg::FinishedWithErrors,
+        Msg::ApplyRemainingPrompt,
+        Msg::ApplyRemainingDiffers,
         Msg::ShowHidden,
         Msg::HideHidden,
         Msg::Search,

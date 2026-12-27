@@ -5,7 +5,7 @@ use super::theme::Palette;
 use crate::analyzer::{DvMode, HdrType};
 use crate::app::{App, TrackFocus};
 use crate::i18n::{Language, Msg, t};
-use crate::queue::{EncodingJob, JobStatus};
+use crate::queue::EncodingJob;
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
@@ -244,10 +244,7 @@ pub(super) fn track_keys(app: &App) -> Vec<(&'static str, Msg)> {
     }
     if !locked {
         keys.push(("Enter", Msg::Continue));
-        let waiting = app.queue.jobs.iter().enumerate().any(|(index, job)| {
-            index != app.queue.config_job_index && matches!(job.status, JobStatus::AwaitingConfig)
-        });
-        if waiting {
+        if !app.other_waiting_jobs().is_empty() {
             keys.push(("A", Msg::ApplyRemaining));
         }
     }

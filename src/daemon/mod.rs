@@ -795,37 +795,40 @@ fn add_paths(
         }
     }
 
-    // A dead prober is reported on the jobs themselves; they leave the
-    // non-terminal `Analyzing` state, which blocks re-adds of the same file.
-    let mut orphaned: Vec<u64> = Vec::new();
-    let mut requests = to_analyze.into_iter();
-    for request in requests.by_ref() {
-        if let Err(e) = probe_tx.send(request) {
-            orphaned.push(e.0.0);
-            break;
+    let rejected = send_to_prober(shared, probe_tx, to_analyze);
+    (added - rejected, duplicates, filtered + rejected)
+}
+
+/// Hand `requests` to the prober. A dead prober is reported on the jobs
+/// themselves; they leave the non-terminal `Analyzing` state, which blocks
+/// re-adds of the same file. Returns how many jobs failed that way.
+fn send_to_prober(
+    shared: &SharedState,
+    probe_tx: &Sender<(u64, String)>,
+    requests: Vec<(u64, String)>,
+) -> usize {
+    let orphaned: Vec<u64> = requests
+        .into_iter()
+        .filter_map(|request| probe_tx.send(request).err())
+        .map(|unsent| unsent.0.0)
+        .collect();
+    if orphaned.is_empty() {
+        return 0;
+    }
+    warn!(
+        "Analysis is not running; {} file(s) rejected",
+        orphaned.len()
+    );
+    let mut state = lock(shared);
+    for &id in &orphaned {
+        if let Some(job) = state.queue.job_by_id_mut(id) {
+            job.status = JobStatus::Error {
+                message: "Analysis is not running".to_string(),
+            };
+            state.queue.state.error_count += 1;
         }
     }
-    orphaned.extend(requests.map(|(id, _)| id));
-
-    if !orphaned.is_empty() {
-        warn!(
-            "Analysis is not running; {} file(s) rejected",
-            orphaned.len()
-        );
-        let mut state = lock(shared);
-        for id in orphaned {
-            if let Some(job) = state.queue.job_by_id_mut(id) {
-                job.status = JobStatus::Error {
-                    message: "Analysis is not running".to_string(),
-                };
-                state.queue.state.error_count += 1;
-                added = added.saturating_sub(1);
-                filtered += 1;
-            }
-        }
-    }
-
-    (added, duplicates, filtered)
+    orphaned.len()
 }
 
 /// Apply the probe result and prepare the job for track confirmation.
@@ -1611,6 +1614,76 @@ pub(crate) mod tests {
             state.queue.state.jobs[1].status,
             JobStatus::Encoding { .. }
         ));
+        drop(state);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn skipping_stops_one_job_and_leaves_the_rest_ready() {
+        let dir = std::env::temp_dir().join(format!("av1c_skip_one_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let shared = Arc::new(Mutex::new(DaemonState::new(AppConfig::default())));
+        let (worker_tx, _worker_rx) = mpsc::channel();
+        let flag = Arc::new(AtomicBool::new(false));
+        let ids: Vec<u64> = {
+            let mut state = lock(&shared);
+            let ids = ["a.mkv", "b.mkv", "c.mkv"]
+                .map(|name| {
+                    let mut job = EncodingJob::new(dir.join(name));
+                    job.status = JobStatus::Ready;
+                    job.metadata = Some(crate::analyzer::VideoMetadata {
+                        width: 1920,
+                        height: 1080,
+                        hdr_type: crate::analyzer::HdrType::Sdr,
+                        dv_profile: None,
+                        dv_bl_compat: None,
+                        hdr10_static: None,
+                        hdr10_plus: false,
+                        codec_name: "h264".to_string(),
+                        frame_rate_num: 24,
+                        frame_rate_den: 1,
+                        duration_secs: 1.0,
+                    });
+                    // An identity taken from the directory does not match the
+                    // file; the worker thread reports an error at once.
+                    job.source_identity = Some(crate::queue::SourceIdentity::from_metadata(
+                        &std::fs::metadata(&dir).unwrap(),
+                    ));
+                    state.queue.push(job)
+                })
+                .to_vec();
+            state.queue.state.jobs[0].status = JobStatus::Encoding { progress: 5.0 };
+            state.session = Some(EncodeSession {
+                job_ids: vec![ids[0]],
+                cancel_flag: flag.clone(),
+            });
+            state.encoding_active = true;
+            ids
+        };
+
+        let (code, _) = api::queue_skip(&shared, &serde_json::json!({"id": ids[0]}));
+        assert_eq!(code, 200);
+        assert!(flag.load(Ordering::SeqCst));
+        apply_worker_message(&shared, WorkerMessage::Cancelled);
+        {
+            let state = lock(&shared);
+            let jobs = &state.queue.state.jobs;
+            assert!(
+                matches!(&jobs[0].status, JobStatus::Skipped { reason } if reason == "Cancelled")
+            );
+            assert!(jobs[0].can_retry());
+            assert!(matches!(jobs[1].status, JobStatus::Ready));
+            assert!(matches!(jobs[2].status, JobStatus::Ready));
+            assert_eq!(state.queue.state.cancelled_count, 1);
+            assert!(!state.encoding_active);
+        }
+
+        maybe_start_session(&shared, &worker_tx);
+
+        let state = lock(&shared);
+        let jobs = &state.queue.state.jobs;
+        assert!(matches!(jobs[1].status, JobStatus::Encoding { .. }));
+        assert!(matches!(jobs[2].status, JobStatus::Ready));
         drop(state);
         let _ = std::fs::remove_dir_all(&dir);
     }

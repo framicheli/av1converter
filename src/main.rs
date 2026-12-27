@@ -837,20 +837,21 @@ fn handle_deps_key(app: &mut App, key: KeyCode) {
     }
 }
 
-/// Copy the selected dependency's install command. When no clipboard utility
-/// is available, the command itself becomes the message so it stays visible.
+/// Copy the selected dependency's install command.
 fn copy_dep_command(app: &mut App) {
-    let lang = app.config.language;
-    match app
-        .deps_report
-        .get(app.deps_selected)
-        .and_then(|dep| dep.command)
-    {
-        Some(cmd) if crate::utils::copy_to_clipboard(cmd) => {
-            app.set_timed_success(t(lang, Msg::DepCopied), 4);
-        }
-        Some(cmd) => app.set_message(cmd),
-        None => {}
+    let dep = app.deps_report.get(app.deps_selected);
+    if let Some(command) = dep.and_then(|dep| dep.command) {
+        copy_text(app, command, Msg::DepCopied);
+    }
+}
+
+/// Copy `text` and say so with `copied`. When no clipboard utility is
+/// available, the text itself becomes the message so it stays visible.
+fn copy_text(app: &mut App, text: &str, copied: Msg) {
+    if crate::utils::copy_to_clipboard(text) {
+        app.set_timed_success(t(app.config.language, copied), 4);
+    } else {
+        app.set_message(text);
     }
 }
 
@@ -945,7 +946,7 @@ fn handle_dv_dialog_key(app: &mut App, key: KeyCode) {
 }
 
 fn execute_confirm_action(app: &mut App, action: ConfirmAction) {
-    // Confirming a cancel after the work has finished does nothing.
+    // Confirming does nothing once the question no longer applies.
     if app.cancel_is_stale(action) {
         return;
     }
@@ -961,6 +962,8 @@ fn execute_confirm_action(app: &mut App, action: ConfirmAction) {
         ConfirmAction::NewConversion => app.new_conversion(),
         ConfirmAction::RemoveRip(index) => app.remove_job(index),
         ConfirmAction::ClearFinishedRips => app.clear_finished(),
+        ConfirmAction::SkipFile(id) => app.skip_job(id),
+        ConfirmAction::ApplyToRemaining(_) => app.apply_track_config_to_remaining(),
     }
 }
 
@@ -1131,7 +1134,13 @@ fn handle_track_config_key(app: &mut App, key: KeyCode) {
     }
 
     match key {
-        KeyCode::Char('A') => app.apply_track_config_to_remaining(),
+        KeyCode::Char('A') => {
+            if let Some(id) = app.open_job_id()
+                && !app.other_waiting_jobs().is_empty()
+            {
+                app.confirm_dialog = Some((ConfirmAction::ApplyToRemaining(id), false));
+            }
+        }
         KeyCode::Esc => app.navigate_to_queue(),
         KeyCode::Left | KeyCode::Char('h') => app.step_track_config_job(false),
         KeyCode::Right | KeyCode::Char('l') => app.step_track_config_job(true),
@@ -1264,6 +1273,13 @@ fn handle_queue_key(app: &mut App, key: KeyCode) {
         KeyCode::Char('E') if app.encoding_active => {
             app.confirm_dialog = Some((ConfirmAction::CancelEncoding, false));
         }
+        KeyCode::Char('S') => {
+            if let Some(id) = app.encoding_id() {
+                app.confirm_dialog = Some((ConfirmAction::SkipFile(id), false));
+            }
+        }
+        KeyCode::Char('r') if app.can_retry(app.queue_cursor) => app.retry_jobs(false),
+        KeyCode::Char('R') if app.can_retry_all() => app.retry_jobs(true),
         KeyCode::Esc | KeyCode::Char('a') => app.navigate_to_home(),
         KeyCode::Up | KeyCode::Char('k') => app.queue_move_cursor(false),
         KeyCode::Down | KeyCode::Char('j') => app.queue_move_cursor(true),
@@ -1297,6 +1313,15 @@ fn handle_finish_key(app: &mut App, key: KeyCode) {
     }
     match key {
         KeyCode::Esc => app.navigate_to_queue(),
+        KeyCode::Char('r') if app.can_retry(app.finish_cursor) => app.retry_jobs(false),
+        KeyCode::Char('R') if app.can_retry_all() => app.retry_jobs(true),
+        KeyCode::Char('y') => {
+            let job = app.queue.jobs.get(app.finish_cursor);
+            let path = job.and_then(|job| job.finished_output());
+            if let Some(path) = path.map(|path| path.to_string_lossy().into_owned()) {
+                copy_text(app, &path, Msg::PathCopied);
+            }
+        }
         KeyCode::Up | KeyCode::Char('k') => app.finish_move_cursor(false),
         KeyCode::Down | KeyCode::Char('j') => app.finish_move_cursor(true),
         KeyCode::PageUp => app.detail_scroll = app.detail_scroll.saturating_sub(1),

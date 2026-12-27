@@ -2,8 +2,11 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 
 /// Copy `text` to the system clipboard. Returns false when no clipboard
-/// utility exists on this machine.
+/// utility exists on this machine. Tests leave the clipboard alone.
 pub fn copy_to_clipboard(text: &str) -> bool {
+    if cfg!(test) {
+        return false;
+    }
     let commands: &[&[&str]] = match std::env::consts::OS {
         "macos" => &[&["pbcopy"]],
         "windows" => &[&["clip"]],
