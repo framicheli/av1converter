@@ -649,8 +649,21 @@ fn main() -> io::Result<()> {
     utils::remove_scratch_dir_if_empty();
 
     let restore = restore_terminal();
+    let lang = app.config.language;
+    if let Err(error) = app.finish_requests(|| println!("{}", t(lang, Msg::FinishingRequests))) {
+        eprintln!("{error}");
+    }
     res?;
-    restore
+    restore?;
+    if let Some(note) = exit_note(&app) {
+        println!("{note}");
+    }
+    Ok(())
+}
+
+/// What to print once the terminal is back: closing the TUI stops no work.
+fn exit_note(app: &App) -> Option<&'static str> {
+    (app.work_active() && !app.daemon_blocked()).then(|| t(app.config.language, Msg::WorkContinues))
 }
 
 /// Interval between checks that the TUI's terminal is still open.
@@ -712,12 +725,10 @@ fn run_app(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, app: &mut App)
             let compact = ui::terminal_too_small(app.current_screen, terminal.size()?.into());
             let control_c =
                 key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c');
-            let allow_esc_cancel = key.code == KeyCode::Esc && app.work_active();
             if !compact
                 || app.confirm_dialog.is_some()
                 || key.code == KeyCode::Char('q')
                 || control_c
-                || allow_esc_cancel
             {
                 let quit_request = control_c
                     || (compact && key.code == KeyCode::Char('q') && app.confirm_dialog.is_none());
@@ -747,6 +758,15 @@ fn handle_key(app: &mut App, key: KeyCode) {
     if app.should_quit {
         return;
     }
+    if app.help_open && app.confirm_dialog.is_none() {
+        if matches!(
+            key,
+            KeyCode::Char('?' | 'q') | KeyCode::Esc | KeyCode::Enter
+        ) {
+            app.help_open = false;
+        }
+        return;
+    }
     if app.daemon_blocked() && !allowed_while_unreachable(app, key) {
         return;
     }
@@ -766,6 +786,10 @@ fn handle_key(app: &mut App, key: KeyCode) {
         app.request_exit();
         return;
     }
+    if key == KeyCode::Char('?') && app.config_edit_buffer.is_none() {
+        app.help_open = true;
+        return;
+    }
 
     match &app.current_screen {
         Screen::Home => handle_home_key(app, key),
@@ -780,8 +804,28 @@ fn handle_key(app: &mut App, key: KeyCode) {
     }
 }
 
+/// Rows that the page keys move in lists without a detail pane.
+const PAGE_ROWS: usize = 10;
+
+/// Where `key` jumps to in a list of `len` rows, if it is a jump key. The page
+/// keys count only when `paged`; elsewhere they scroll the details.
+fn list_jump(key: KeyCode, cursor: usize, len: usize, paged: bool) -> Option<usize> {
+    let last = len.saturating_sub(1);
+    match key {
+        KeyCode::Home => Some(0),
+        KeyCode::End => Some(last),
+        KeyCode::PageUp if paged => Some(cursor.saturating_sub(PAGE_ROWS)),
+        KeyCode::PageDown if paged => Some((cursor + PAGE_ROWS).min(last)),
+        _ => None,
+    }
+}
+
 fn handle_deps_key(app: &mut App, key: KeyCode) {
     let count = app.deps_report.len();
+    if let Some(row) = list_jump(key, app.deps_selected, count, false) {
+        app.deps_selected = row;
+        return;
+    }
     match key {
         KeyCode::Up | KeyCode::Char('k') if app.deps_selected > 0 => app.deps_selected -= 1,
         KeyCode::Down | KeyCode::Char('j') if app.deps_selected + 1 < count => {
@@ -822,6 +866,7 @@ fn allowed_while_unreachable(app: &App, key: KeyCode) -> bool {
         ))
     );
     local_confirm
+        || (key == KeyCode::Char('?') && app.config_edit_buffer.is_none())
         || matches!(
             key,
             KeyCode::Up
@@ -830,6 +875,10 @@ fn allowed_while_unreachable(app: &App, key: KeyCode) -> bool {
                 | KeyCode::Right
                 | KeyCode::Tab
                 | KeyCode::BackTab
+                | KeyCode::Home
+                | KeyCode::End
+                | KeyCode::PageUp
+                | KeyCode::PageDown
                 | KeyCode::Esc
                 | KeyCode::Char('q')
         )
@@ -945,6 +994,11 @@ fn handle_disc_key(app: &mut App, key: KeyCode) {
         return;
     }
 
+    let (cursor, len) = app.disc_position();
+    if let Some(row) = list_jump(key, cursor, len, false) {
+        app.disc_move_to(row);
+        return;
+    }
     match key {
         KeyCode::Up | KeyCode::Char('k') => app.disc_move_up(),
         KeyCode::Down | KeyCode::Char('j') => app.disc_move_down(),
@@ -971,6 +1025,11 @@ fn handle_explorer_key(app: &mut App, key: KeyCode) {
         return;
     }
     app.clear_message();
+    if let Some(row) = list_jump(key, app.explorer_index, app.dir_entries.len(), true) {
+        app.explorer_index = row;
+        app.explorer_list_state.select(Some(row));
+        return;
+    }
 
     match key {
         KeyCode::Esc => {
@@ -1011,21 +1070,18 @@ fn handle_explorer_key(app: &mut App, key: KeyCode) {
 }
 
 fn handle_file_confirm_key(app: &mut App, key: KeyCode) {
+    let count = app.queue.jobs.len().saturating_sub(app.batch_start);
+    if let Some(row) = list_jump(key, app.file_confirm_scroll, count, true) {
+        app.file_confirm_scroll = row;
+        return;
+    }
     match key {
         KeyCode::Esc => app.cancel_file_confirm(),
         KeyCode::Enter => app.confirm_queued_files(),
         KeyCode::Up | KeyCode::Char('k') if app.file_confirm_scroll > 0 => {
             app.file_confirm_scroll -= 1;
         }
-        KeyCode::Down | KeyCode::Char('j')
-            if app.file_confirm_scroll
-                < app
-                    .queue
-                    .jobs
-                    .len()
-                    .saturating_sub(app.batch_start)
-                    .saturating_sub(1) =>
-        {
+        KeyCode::Down | KeyCode::Char('j') if app.file_confirm_scroll + 1 < count => {
             app.file_confirm_scroll += 1;
         }
         _ => {}
@@ -1173,15 +1229,19 @@ fn handle_track_config_key(app: &mut App, key: KeyCode) {
 }
 
 fn handle_queue_key(app: &mut App, key: KeyCode) {
+    if let Some(row) = list_jump(key, app.queue_cursor, app.queue.jobs.len(), false) {
+        app.queue_cursor = row;
+        app.detail_scroll = 0;
+        return;
+    }
     match key {
-        KeyCode::Esc if app.disc_state == app::DiscState::Cancelling => {}
-        KeyCode::Esc if app.disc_operation_active() => {
+        KeyCode::Char('D') if app.can_cancel_disc() => {
             app.confirm_dialog = Some((ConfirmAction::CancelDisc, false));
         }
-        KeyCode::Esc | KeyCode::Char('A') if app.analysis_active() => {
+        KeyCode::Char('A') if app.analysis_active() => {
             app.confirm_dialog = Some((ConfirmAction::CancelAnalysis, false));
         }
-        KeyCode::Esc | KeyCode::Char('E') if app.encoding_active => {
+        KeyCode::Char('E') if app.encoding_active => {
             app.confirm_dialog = Some((ConfirmAction::CancelEncoding, false));
         }
         KeyCode::Esc | KeyCode::Char('a') => app.navigate_to_home(),
@@ -1210,6 +1270,11 @@ fn handle_queue_key(app: &mut App, key: KeyCode) {
 }
 
 fn handle_finish_key(app: &mut App, key: KeyCode) {
+    if let Some(row) = list_jump(key, app.finish_cursor, app.queue.jobs.len(), false) {
+        app.finish_cursor = row;
+        app.detail_scroll = 0;
+        return;
+    }
     match key {
         KeyCode::Esc => app.navigate_to_queue(),
         KeyCode::Up | KeyCode::Char('k') => app.finish_move_cursor(false),
@@ -1258,7 +1323,7 @@ fn handle_config_key(app: &mut App, key: KeyCode) {
 
     match key {
         KeyCode::Left | KeyCode::Right | KeyCode::Char('h' | 'l' | 'b') | KeyCode::Enter
-            if host_row_locked(app) => {}
+            if app.daemon_blocked() || host_row_locked(app) => {}
         KeyCode::Esc => {
             if app.config_is_dirty() {
                 app.confirm_dialog = Some((ConfirmAction::DiscardConfigChanges, false));
@@ -2175,29 +2240,15 @@ mod tests {
     }
 
     #[test]
-    fn quitting_an_idle_attached_app_still_asks() {
-        let (mut app, _sent, _events) = app::tests::attached_app();
-        for job in &mut app.queue.jobs {
-            job.status = crate::queue::JobStatus::Done;
-        }
-
-        handle_key(&mut app, KeyCode::Char('q'));
-
-        assert!(matches!(
-            app.confirm_dialog,
-            Some((ConfirmAction::ExitApp, false))
-        ));
-        assert!(!app.should_quit);
-    }
-
-    #[test]
     fn an_unreachable_daemon_still_answers_the_exit_confirmation() {
         let (mut app, sent, events) = app::tests::attached_app();
         events
             .send(daemon::client::ClientEvent::Unreachable("refused".into()))
             .unwrap();
         app.process_client_events();
+        app.config.output.suffix = "_x".into();
         handle_key(&mut app, KeyCode::Char('q'));
+        assert!(!app.should_quit);
 
         handle_key(&mut app, KeyCode::Char('y'));
 
@@ -2629,27 +2680,306 @@ mod tests {
     }
 
     #[test]
-    fn each_kind_of_running_work_has_its_own_cancel_key_on_the_queue() {
-        let (mut app, _, _) = app::tests::attached_app();
-        app.current_screen = Screen::Queue;
-        app.session.disc_active = true;
-        app.encoding_active = true;
+    fn esc_leaves_the_queue_without_cancelling() {
+        for work in ["rip", "analysis", "encode"] {
+            let (mut app, sent, _events) = attached_on_ready_queue();
+            match work {
+                "rip" => app.session.disc_active = true,
+                "analysis" => app.queue.jobs[0].status = crate::queue::JobStatus::Analyzing,
+                _ => app.encoding_active = true,
+            }
+            assert!(app.work_active(), "{work}");
 
-        handle_queue_key(&mut app, KeyCode::Esc);
-        assert!(matches!(
-            app.confirm_dialog.take(),
-            Some((ConfirmAction::CancelDisc, false))
-        ));
-        handle_queue_key(&mut app, KeyCode::Char('A'));
-        assert!(matches!(
-            app.confirm_dialog.take(),
-            Some((ConfirmAction::CancelAnalysis, false))
-        ));
-        handle_queue_key(&mut app, KeyCode::Char('E'));
-        assert!(matches!(
-            app.confirm_dialog.take(),
-            Some((ConfirmAction::CancelEncoding, false))
-        ));
+            handle_key(&mut app, KeyCode::Esc);
+
+            assert_eq!(app.current_screen, Screen::Home, "{work}");
+            assert!(app.confirm_dialog.is_none(), "{work}");
+            assert!(sent.try_recv().is_err(), "{work}");
+        }
+    }
+
+    #[test]
+    fn each_kind_of_work_has_its_own_cancel_key() {
+        use crate::queue::JobStatus::{Analyzing, Ready};
+        let (mut app, _sent, _events) = attached_on_ready_queue();
+        for key in ['D', 'A', 'E'] {
+            handle_key(&mut app, KeyCode::Char(key));
+            assert_eq!(app.confirm_dialog, None, "{key} while idle");
+        }
+        app.session.disc_active = true;
+        app.queue.jobs[0].status = Analyzing;
+        app.encoding_active = true;
+        for (key, action) in [
+            ('D', ConfirmAction::CancelDisc),
+            ('A', ConfirmAction::CancelAnalysis),
+            ('E', ConfirmAction::CancelEncoding),
+        ] {
+            handle_key(&mut app, KeyCode::Char(key));
+            assert_eq!(app.confirm_dialog.take(), Some((action, false)));
+        }
+        app.queue.jobs[0].status = Ready;
+        app.disc_state = app::DiscState::Cancelling;
+        handle_key(&mut app, KeyCode::Char('D'));
+        assert_eq!(app.confirm_dialog, None);
+    }
+
+    #[test]
+    fn home_and_end_reach_both_ends_of_every_list() {
+        let cursor = |app: &App| match app.current_screen {
+            Screen::FileExplorer => app.explorer_index,
+            Screen::FileConfirm => app.file_confirm_scroll,
+            Screen::DiscDrives => app.disc_drive_cursor,
+            Screen::DiscTitles => app.disc_cursor,
+            Screen::Queue => app.queue_cursor,
+            Screen::Finish => app.finish_cursor,
+            _ => app.deps_selected,
+        };
+        for (screen, last) in [
+            (Screen::FileExplorer, 24),
+            (Screen::FileConfirm, 24),
+            // The row for a disc backup on disk is always last.
+            (Screen::DiscDrives, 0),
+            (Screen::DiscTitles, 4),
+            (Screen::Queue, 24),
+            (Screen::Finish, 24),
+            (Screen::Dependencies, 2),
+        ] {
+            let mut app = long_lists();
+            app.current_screen = screen;
+            handle_key(&mut app, KeyCode::End);
+            assert_eq!(cursor(&app), last, "{screen:?}");
+            app.detail_scroll = 3;
+            handle_key(&mut app, KeyCode::Home);
+            assert_eq!(cursor(&app), 0, "{screen:?}");
+            if matches!(screen, Screen::Queue | Screen::Finish | Screen::DiscTitles) {
+                assert_eq!(app.detail_scroll, 0, "{screen:?}");
+            }
+
+            app.queue.jobs.clear();
+            app.dir_entries.clear();
+            app.disc_titles.clear();
+            app.deps_report.clear();
+            handle_key(&mut app, KeyCode::End);
+            assert_eq!(cursor(&app), 0, "{screen:?} when empty");
+        }
+    }
+
+    #[test]
+    fn page_keys_move_ten_rows_and_stop_at_the_ends() {
+        for screen in [Screen::FileExplorer, Screen::FileConfirm] {
+            let mut app = long_lists();
+            app.current_screen = screen;
+            for (key, expected) in [
+                (KeyCode::PageDown, 10),
+                (KeyCode::PageDown, 20),
+                (KeyCode::PageDown, 24),
+                (KeyCode::PageUp, 14),
+                (KeyCode::PageUp, 4),
+                (KeyCode::PageUp, 0),
+            ] {
+                handle_key(&mut app, key);
+                let cursor = match screen {
+                    Screen::FileExplorer => app.explorer_index,
+                    _ => app.file_confirm_scroll,
+                };
+                assert_eq!(cursor, expected, "{screen:?} {key:?}");
+            }
+        }
+    }
+
+    /// 25 files in the browser and the queue, 5 disc titles, 3 dependencies.
+    fn long_lists() -> App {
+        let mut app = app::tests::empty_app();
+        let paths = (0..25).map(|n| PathBuf::from(format!("/m/{n}.mkv")));
+        app.queue.jobs = paths
+            .clone()
+            .map(|path| {
+                let mut job = crate::queue::EncodingJob::new(path);
+                job.status = crate::queue::JobStatus::Done;
+                job
+            })
+            .collect();
+        app.dir_entries = paths
+            .map(|path| app::Entry {
+                path,
+                is_dir: false,
+                size: None,
+            })
+            .collect();
+        app.batch_start = 0;
+        app.disc_state = app::DiscState::Ready;
+        app.disc_titles = (0..5)
+            .map(|id| disc::DiscTitle {
+                id,
+                name: format!("t{id}"),
+                duration: Duration::from_mins(1),
+                size_bytes: 1,
+                chapters: 1,
+                tracks: Vec::new(),
+            })
+            .collect();
+        app.deps_report = vec![
+            utils::DependencyReport {
+                key: "ffmpeg",
+                installed: true,
+                command: None,
+            };
+            3
+        ];
+        app
+    }
+
+    #[test]
+    fn settings_cannot_be_changed_while_the_daemon_is_unreachable() {
+        use crate::ui::config_screen::ConfigField;
+        use daemon::client::ClientEvent;
+        let (mut app, _sent, events) = app::tests::attached_app();
+        app.navigate_to_configuration();
+        let before = (app.config.clone(), app.appearance.clone());
+        events
+            .send(ClientEvent::Unreachable("refused".into()))
+            .unwrap();
+        app.process_client_events();
+        for field in [ConfigField::Encoder, ConfigField::Theme] {
+            select_config_row(&mut app, field);
+            for key in [KeyCode::Left, KeyCode::Right] {
+                handle_key(&mut app, key);
+                assert_eq!((app.config.clone(), app.appearance.clone()), before);
+            }
+            let keys = ui::help::screen_keys(&app);
+            assert!(!keys.contains(&("←→", Msg::Adjust)), "{field:?}");
+        }
+        let row = app.config_selected;
+        handle_key(&mut app, KeyCode::Down);
+        assert_eq!(app.config_selected, row + 1);
+
+        events.send(ClientEvent::Reachable).unwrap();
+        app.process_client_events();
+        select_config_row(&mut app, ConfigField::Encoder);
+        handle_key(&mut app, KeyCode::Right);
+        assert_ne!(app.config.encoder, before.0.encoder);
+    }
+
+    #[test]
+    fn help_opens_and_closes_without_side_effects() {
+        for close in [
+            KeyCode::Char('?'),
+            KeyCode::Esc,
+            KeyCode::Char('q'),
+            KeyCode::Enter,
+        ] {
+            for reachable in [true, false] {
+                let (mut app, sent, _events) = attached_on_ready_queue();
+                app.session.reachable = reachable;
+                app.queue_cursor = 1;
+                handle_key(&mut app, KeyCode::Char('?'));
+                assert!(app.help_open);
+                handle_key(&mut app, KeyCode::Up);
+                handle_key(&mut app, KeyCode::Char('x'));
+                handle_key(&mut app, close);
+                assert!(!app.help_open, "{close:?}");
+                assert_eq!(app.current_screen, Screen::Queue);
+                assert_eq!(app.queue_cursor, 1);
+                assert!(!app.should_quit);
+                assert_eq!(app.confirm_dialog, None);
+                assert!(sent.try_recv().is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn a_question_mark_can_be_typed_in_a_text_field() {
+        use crate::ui::config_screen::ConfigField;
+        let mut app = app::tests::empty_app();
+        app.navigate_to_configuration();
+        select_config_row(&mut app, ConfigField::OutputSuffix);
+        app.config.output.suffix = "a".into();
+        handle_key(&mut app, KeyCode::Enter);
+        handle_key(&mut app, KeyCode::Char('?'));
+        assert_eq!(app.config_edit_buffer.as_deref(), Some("a?"));
+        assert!(!app.help_open);
+    }
+
+    #[test]
+    fn a_confirmation_over_help_gets_the_keys() {
+        let (mut app, _sent, _events) = attached_on_ready_queue();
+        handle_key(&mut app, KeyCode::Char('?'));
+        app.confirm_dialog = Some((ConfirmAction::ExitApp, false));
+        handle_key(&mut app, KeyCode::Esc);
+        assert_eq!(app.confirm_dialog, None);
+        assert!(app.help_open);
+    }
+
+    #[test]
+    fn quitting_asks_only_when_something_would_be_lost() {
+        type Setup = fn(&mut App);
+        let cases: [(&str, Setup, bool); 6] = [
+            ("nothing to lose", |_| {}, false),
+            (
+                "unsaved settings",
+                |app| app.config.output.suffix = "_x".into(),
+                true,
+            ),
+            (
+                "a setting being typed",
+                |app| {
+                    app.current_screen = Screen::Configuration;
+                    app.config_edit_buffer = Some("_x".into());
+                },
+                true,
+            ),
+            (
+                "files in review",
+                |app| {
+                    app.current_screen = Screen::FileConfirm;
+                    app.session.pending = vec![app.queue.jobs[0].clone()];
+                },
+                true,
+            ),
+            (
+                "open track changes",
+                |app| {
+                    app.navigate_to_track_config(0);
+                    app.queue.jobs[0].track_selection.audio_indices = vec![3];
+                },
+                true,
+            ),
+            (
+                "track changes set aside",
+                |app| {
+                    app.navigate_to_track_config(0);
+                    app.queue.jobs[0].track_selection.audio_indices = vec![3];
+                    app.navigate_to_queue();
+                },
+                true,
+            ),
+        ];
+        for (name, setup, asks) in cases {
+            for working in [false, true] {
+                let (mut app, _sent, _events) = attached_on_ready_queue();
+                setup(&mut app);
+                if working {
+                    app.session.disc_active = true;
+                }
+                app.request_exit();
+                assert_eq!(app.should_quit, !asks, "{name}, working: {working}");
+                let dialog = asks.then_some((ConfirmAction::ExitApp, false));
+                assert_eq!(app.confirm_dialog, dialog, "{name}, working: {working}");
+            }
+        }
+    }
+
+    #[test]
+    fn quitting_during_work_says_that_it_continues() {
+        let (mut app, _sent, _events) = attached_on_ready_queue();
+        assert_eq!(exit_note(&app), None);
+        app.encoding_active = true;
+        assert_eq!(
+            exit_note(&app),
+            Some(t(app.config.language, Msg::WorkContinues))
+        );
+        app.session.reachable = false;
+        assert_eq!(exit_note(&app), None);
     }
 
     #[test]

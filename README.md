@@ -53,7 +53,7 @@ cargo install av1converter     # or brew, nix, AUR, .deb/.rpm: see Installation
 av1converter                   # open the terminal UI
 ```
 
-Opening the terminal UI (TUI) starts or joins the daemon. All terminals share its queue. Analysis, disc rips and conversions continue after you close the last terminal. The TUI warns before quitting with unsaved settings. On Linux and macOS, you can also [start the daemon at login](docs/daemon.md#starting-at-login). To manage it without opening the TUI:
+Opening the terminal UI (TUI) starts or joins the daemon. All terminals share its queue. Analysis, disc rips and conversions continue after you close the last terminal. The TUI asks before quitting only if you would lose unsaved settings, files in review or unconfirmed track choices. On Linux and macOS, you can also [start the daemon at login](docs/daemon.md#starting-at-login). To manage it without opening the TUI:
 
 ```bash
 av1converter --start           # start in the background on Linux, macOS or Windows
@@ -132,7 +132,7 @@ Run `av1converter` to open the TUI: pick a file, a folder or a disc, confirm the
 
 Home shows the daemon connection and a live work summary. The [queue dashboard](docs/usage.md#queue-dashboard) keeps active work in view while you inspect a different file with `↑` / `↓`. Every other screen follows the same layout, with the keys you can use listed at the bottom.
 
-From Home, `Esc` returns to the queue while jobs are listed or work is active. In the queue, `Enter` opens a job waiting for track confirmation and `t` edits the highlighted job. When all jobs have finished, `Enter Continue` opens the summary.
+Press `?` on any screen to list its keys. From Home, `Esc` returns to the queue while jobs are listed or work is active; from the queue, `Esc` goes back to Home without cancelling anything. In the queue, `Enter` opens a job waiting for track confirmation and `t` edits the highlighted job. When all jobs have finished, `Enter Continue` opens the summary.
 
 - [Usage guide](docs/usage.md) — workflow, encode and remux modes, Dolby Vision, audio, key bindings, presets
 - [Daemon](docs/daemon.md) — background service, login autostart, attaching the TUI, security

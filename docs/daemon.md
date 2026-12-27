@@ -56,7 +56,7 @@ For SSH, connect to the daemon host as the user who started it and run `av1conve
 - Quitting with `q` or `Ctrl+C`, or closing the terminal window, closes only the TUI and leaves the encode, the queue and any staged rips running in the daemon.
 - If you're on the queue when analysis finishes and no encode is running, Track configuration opens for jobs awaiting confirmation. `Esc` returns to the queue and leaves them waiting. Highlight a waiting job and press `t` to edit its tracks.
 - The Finish screen opens when the daemon's encode ends while you are on the queue, and its **New conversion** clears the daemon's finished jobs as `C` does.
-- If the daemon stops answering, the TUI shows `Daemon unreachable, retrying…` and accepts only navigation and quit keys until it is back; other request failures show `The daemon did not answer: …`.
+- If the daemon stops answering, the TUI shows `Daemon unreachable, retrying…` and accepts only navigation, help and quit keys until it is back; other request failures show `The daemon did not answer: …`.
 - When the daemon restarts, the TUI closes open dialogs about queue jobs, and on Track configuration discards the selection in progress and returns to the queue.
 - If the daemon rejects the TUI's access token, the TUI re-reads `daemon.auth_token` from config.toml once and otherwise shows a token message with the same key limits.
 - A TUI from a different release refuses to attach and prints both versions with a hint to run `av1converter --restart`; a daemon restarted into a different release while attached shows the same message and blocks actions.

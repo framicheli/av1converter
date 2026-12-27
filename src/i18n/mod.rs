@@ -474,6 +474,13 @@ pub enum Msg {
     DepCopyCommand,
     DepCopied,
     DepNoCommand,
+    WorkContinues,
+    FinishingRequests,
+    ExitAppAllPrompt,
+    Help,
+    HelpShiftNote,
+    FirstLast,
+    TenRows,
 }
 
 /// Resolve a message key for the given language.
@@ -2032,12 +2039,96 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
             Zh => "退出应用程序",
         },
         Msg::ExitAppPrompt => match lang {
-            En => "Are you sure you want to exit?",
-            It => "Vuoi davvero uscire?",
-            Es => "¿Seguro que quieres salir?",
-            Fr => "Voulez-vous vraiment quitter ?",
-            De => "Möchten Sie wirklich beenden?",
-            Zh => "确定要退出吗？",
+            En => "Files or track choices you have not confirmed will be lost. Exit anyway?",
+            It => "I file o le tracce non confermati andranno persi. Uscire comunque?",
+            Es => "Se perderán los archivos o pistas sin confirmar. ¿Salir de todos modos?",
+            Fr => "Les fichiers ou pistes non confirmés seront perdus. Quitter quand même ?",
+            De => "Nicht bestätigte Dateien oder Spuren gehen verloren. Trotzdem beenden?",
+            Zh => "未确认的文件或轨道选择将丢失。仍要退出吗？",
+        },
+        Msg::WorkContinues => match lang {
+            En => {
+                "Work continues in the background. Run av1converter to see it, or av1converter --stop to stop it."
+            }
+            It => {
+                "Il lavoro continua in background. Esegui av1converter per vederlo o av1converter --stop per fermarlo."
+            }
+            Es => {
+                "El trabajo continúa en segundo plano. Ejecuta av1converter para verlo o av1converter --stop para detenerlo."
+            }
+            Fr => {
+                "Le travail continue en arrière-plan. Lancez av1converter pour le voir ou av1converter --stop pour l’arrêter."
+            }
+            De => {
+                "Die Arbeit läuft im Hintergrund weiter. av1converter zeigt sie an, av1converter --stop beendet sie."
+            }
+            Zh => "任务将在后台继续。运行 av1converter 查看，或运行 av1converter --stop 停止。",
+        },
+        Msg::FinishingRequests => match lang {
+            En => {
+                "Waiting for the daemon to accept your last changes. Press Ctrl+C to stop waiting."
+            }
+            It => {
+                "In attesa che il daemon accetti le ultime modifiche. Premi Ctrl+C per non attendere."
+            }
+            Es => {
+                "Esperando a que el daemon acepte los últimos cambios. Pulsa Ctrl+C para no esperar."
+            }
+            Fr => {
+                "En attente de la prise en compte des derniers changements par le daemon. Ctrl+C pour ne plus attendre."
+            }
+            De => "Der Daemon übernimmt noch die letzten Änderungen. Strg+C beendet das Warten.",
+            Zh => "正在等待守护进程接受最后的更改。按 Ctrl+C 停止等待。",
+        },
+        Msg::ExitAppAllPrompt => match lang {
+            En => {
+                "Unsaved settings and files or track choices you have not confirmed will be lost. Exit anyway?"
+            }
+            It => {
+                "Le impostazioni non salvate e i file o le tracce non confermati andranno persi. Uscire comunque?"
+            }
+            Es => {
+                "Se perderán los ajustes sin guardar y los archivos o pistas sin confirmar. ¿Salir de todos modos?"
+            }
+            Fr => {
+                "Les paramètres non enregistrés et les fichiers ou pistes non confirmés seront perdus. Quitter quand même ?"
+            }
+            De => {
+                "Ungespeicherte Einstellungen und nicht bestätigte Dateien oder Spuren gehen verloren. Trotzdem beenden?"
+            }
+            Zh => "未保存的设置以及未确认的文件或轨道选择将丢失。仍要退出吗？",
+        },
+        Msg::Help => match lang {
+            En => "Help",
+            It => "Aiuto",
+            Es => "Ayuda",
+            Fr => "Aide",
+            De => "Hilfe",
+            Zh => "帮助",
+        },
+        Msg::HelpShiftNote => match lang {
+            En => "Capital letters need Shift.",
+            It => "Le maiuscole richiedono Maiusc.",
+            Es => "Las mayúsculas requieren Mayús.",
+            Fr => "Les majuscules nécessitent Maj.",
+            De => "Großbuchstaben mit Umschalt eingeben.",
+            Zh => "大写字母需按住 Shift。",
+        },
+        Msg::FirstLast => match lang {
+            En => "First / last",
+            It => "Primo / ultimo",
+            Es => "Primero / último",
+            Fr => "Premier / dernier",
+            De => "Erste / letzte Zeile",
+            Zh => "第一项 / 最后一项",
+        },
+        Msg::TenRows => match lang {
+            En => "Move 10 rows",
+            It => "Sposta di 10 righe",
+            Es => "Mover 10 filas",
+            Fr => "Avancer de 10 lignes",
+            De => "10 Zeilen weiter",
+            Zh => "移动 10 行",
         },
         Msg::ExitAppUnsavedPrompt => match lang {
             En => "Unsaved settings will be lost. Exit anyway?",
@@ -3988,6 +4079,13 @@ mod tests {
     /// Every message the app can display. The coverage tests walk this list;
     /// a new variant must be added here to be checked.
     const ALL_MESSAGES: &[Msg] = &[
+        Msg::WorkContinues,
+        Msg::FinishingRequests,
+        Msg::ExitAppAllPrompt,
+        Msg::Help,
+        Msg::HelpShiftNote,
+        Msg::FirstLast,
+        Msg::TenRows,
         Msg::Navigate,
         Msg::MoveUp,
         Msg::Select,

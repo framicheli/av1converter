@@ -7,6 +7,7 @@ mod dv_dialog;
 mod explorer;
 mod file_confirm;
 mod finish;
+pub mod help;
 pub mod home;
 pub mod icons;
 mod queue;
@@ -62,6 +63,9 @@ pub fn render(f: &mut ratatui::Frame, app: &mut crate::app::App) {
         if app.dv_dialog.is_some() && app.current_screen == Screen::TrackConfig {
             render_dv_dialog(f, app);
         }
+    }
+    if app.help_open && !terminal_too_small(app.current_screen, f.area()) {
+        help::render_help(f, app);
     }
     if app.confirm_dialog.is_some() {
         render_confirm_dialog(f, app);
@@ -152,7 +156,8 @@ mod tests {
                     p.warning, p.caution, p.danger,
                 ];
                 // Exercise each base screen, its modal, then the resize path.
-                for layer in 0..3 {
+                for layer in 0..4 {
+                    app.help_open = layer == 3;
                     app.dv_dialog = (layer == 1 && screen == Screen::TrackConfig).then_some(0);
                     app.confirm_dialog = (layer == 1 && screen != Screen::TrackConfig)
                         .then_some((ConfirmAction::ExitApp, false));
@@ -414,7 +419,7 @@ mod tests {
 
         let screen = rendered(60, 16, |frame| render_confirm_dialog(frame, &app));
 
-        assert!(screen.contains("Are you sure you want to exit?"));
+        assert!(screen.contains("Files or track choices you have not"));
     }
 
     #[test]

@@ -66,7 +66,7 @@ These settings are in the same **Appearance** group. They preview, save and disc
 3. **File review** — Confirm the list of files found (multiple files or a folder only; a single file skips this step).
 4. **Analysis** — Each file is probed for its streams, resolution and HDR format.
 5. **Track configuration** — Select audio and subtitle tracks to include (see [Subtitle files](#subtitle-files)), and switch the per-file mode (encode or demux/remux) with `r`. Encoding starts as soon as the first file is confirmed. Configure the others while it runs, or apply your choices to all waiting files with `A`. `Esc` returns to the queue and leaves unconfirmed jobs waiting. Choices you have not confirmed are kept in this terminal while you visit other files or screens, until the TUI or the daemon restarts; a file already confirmed encodes with its confirmed choices.
-6. **Encoding and VMAF verification** — Watch progress in the queue or press `a` to add more files, folders or a disc. If a rip, analysis and encode run together, use `Esc` to cancel the rip, `A` for analysis or `E` for encoding. Each asks for confirmation. Cancelling analysis leaves files already analysed in the queue. The daemon can [delete the source](#source-deletion) only if both the mean and minimum sampled-frame VMAF scores pass.
+6. **Encoding and VMAF verification** — Watch progress in the queue or press `a` to add more files, folders or a disc. Cancel the disc rip with `D`, the analysis with `A` or the encode with `E`. Each asks for confirmation. `Esc` goes back to Home and cancels nothing. Cancelling analysis leaves files already analysed in the queue. The daemon can [delete the source](#source-deletion) only if both the mean and minimum sampled-frame VMAF scores pass.
 7. **Finish** — Review conversions, skipped files and space saved. Select a file to see its errors, scores and whether its source was deleted or kept. Press `Esc` to return to the queue. Press `Enter` and confirm to return home and clear finished jobs from the shared queue. If any of those jobs still have staged rips, the TUI asks separately before deleting those files.
 
 When analysis or encoding finishes, the TUI can switch automatically between Queue, Track configuration and Finish. Other screens stay open.
@@ -79,7 +79,7 @@ Home shows connection status, a queue summary and the encoder and VMAF settings.
 - **Files** lists each job’s stage. Long filenames are shortened in the middle to keep extensions and episode numbers visible. Move with `↑` / `↓` or `k` / `j` without changing the running job.
 - **Selected file** shows the highlighted file’s progress, available media information or result. Use `PgUp` / `PgDn` for long errors. The pane sits beside the list at 108 columns or more and below it on narrower terminals.
 
-The footer shows the available actions. Other screens use the same layout: connection status and messages at the top, keys that apply to the current row at the bottom. While the daemon is unreachable, only navigation, `Esc` and `q` are offered. Disc titles and Finish also place details beside the list at 108 columns or more. Track configuration places audio and subtitles side by side at 120 columns or more.
+The footer shows the available actions, and `?` lists every key of the current screen. Track configuration keeps its less common keys, such as `r` and `d`, in that list only. Other screens use the same layout: connection status and messages at the top, keys that apply to the current row at the bottom. While the daemon is unreachable, only navigation, `?`, `Esc` and `q` are offered. Disc titles and Finish also place details beside the list at 108 columns or more. Track configuration places audio and subtitles side by side at 120 columns or more.
 
 On the queue, `Enter` confirms pending tracks or opens the summary once all jobs have finished and work has stopped.
 
@@ -182,14 +182,17 @@ A kept source says why: in the queue and Finish screens, and in the log.
 | `Enter` | Everywhere | Select / Confirm; on the queue, configure the highlighted waiting job or the first job waiting for tracks. `Enter Continue` opens the summary only when the queue is nonempty, all jobs have finished and no work is active |
 | `a` | Disc titles | Select every title, or clear them |
 | `Space` | Selection, disc titles, track config | Select the highlighted or open folder, toggle a disc title, toggle the highlighted track |
-| `Esc` | Everywhere | Go back; on the queue, cancel the disc rip, or else the analysis, or else the encode (asks first) |
+| `?` | Everywhere | List every key the current screen accepts. `?`, `Esc`, `q` or `Enter` closes the list |
+| `Esc` | Everywhere | Go back; on the queue, open Home without cancelling anything |
+| `Home` / `End` | File browser, file review, disc drives and titles, queue, finish, Dependencies | First / last row |
+| `PgUp` / `PgDn` | File browser, file review | Move 10 rows |
 | `PgUp` / `PgDn` | Queue, finish, disc titles | Scroll the detail pane |
 | `K` | Queue | Move the highlighted waiting job up |
 | `a` | Queue | Add files, folders or a disc (opens Home; `Esc` returns to the queue while jobs are listed or work is active, even before the first disc title arrives) |
 | `t` | Queue | Edit tracks for the highlighted job if it is awaiting confirmation or ready to encode |
 | `x` / `Delete` | Queue | Remove the highlighted waiting, finished or cancelled job, also while another file is encoding (a ripped title asks first) |
 | `C` | Queue | Clear finished jobs while nothing runs |
-| `A` / `E` | Queue | Cancel the analysis / the encode while other work also runs (asks first) |
+| `D` / `A` / `E` | Queue | Cancel the disc rip / the analysis / the encode (asks first) |
 | `Tab` / `Shift+Tab` | Track config | Cycle focus forward / backward: audio → subtitles → Continue |
 | `←` / `h`, `→` / `l` | Track config | Previous / next file |
 | `r` | Track config | Switch mode: encode ↔ demux/remux |
@@ -205,7 +208,7 @@ A kept source says why: in the queue and Finish screens, and in the log.
 | `1` / `2` | Dolby Vision dialog | Pick an option; `↑`/`↓` or `Tab` then `Enter` also work. `Esc` keeps the current choice, or applies the recommended one when there is none yet |
 | `y` / `n` | Confirmation dialogs | Answer yes / no |
 | `←` / `h`, `→` / `l`, `Enter` | Confirmation dialogs | Highlight Yes or No, then answer with the highlighted one (No unless changed) |
-| `q`, `Ctrl+C` | Everywhere | Close this client. Active work continues without a prompt unless you have unsaved settings, including while viewing Dependencies or browsing for a settings folder. Idle clients ask for confirmation. `q` is ignored while editing text. |
+| `q`, `Ctrl+C` | Everywhere | Close this client. It asks first only if you would lose unsaved settings, files in review or track choices you have not confirmed. Changes you have just confirmed are sent before it closes; if that takes a while, `Ctrl+C` stops waiting. Active work continues, and a message after closing says so. `q` is ignored while editing text. |
 
 ## Encoding presets
 

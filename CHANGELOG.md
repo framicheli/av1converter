@@ -10,6 +10,8 @@
 - Choose Unicode, ASCII or Nerd Font icons and rounded or plain borders, and turn the activity spinner on or off, under **Configuration → Appearance**. These are saved with the theme for your user only.
 - A file that your FFmpeg cannot decode now stops at analysis with the reason and, where available, the install command, instead of failing when the encode starts. **Dependencies** lists the HEVC, H.264 and VC-1 decoders, and on Fedora its command replaces `ffmpeg-free` with the full build. AV1 files copied without re-encoding are unaffected.
 - Track configuration warns when a file has audio tracks but none is selected.
+- Press `?` on any screen to list every key it accepts. Track configuration now shows its less common keys only there, so its footer stays short.
+- `Home` and `End` jump to the first or last row of file, disc, queue, result and Dependencies lists. `PgUp` and `PgDn` move 10 rows in the file browser and file review.
 
 ### Changed
 
@@ -18,6 +20,7 @@
 - Finish puts failures and what happened to the source before file sizes, and shows the highlighted file's details beside the list on wide terminals.
 - The terminal UI defaults to Tokyo Night with rounded borders across screens and dialogs on truecolor and 256-color terminals. Basic terminals keep their own foreground and background colors.
 - Saving a newly selected encoder that FFmpeg does not include now shows a warning.
+- Quitting asks for confirmation only if you would lose unsaved settings, files in review or unconfirmed track choices. It waits for changes you have just confirmed to reach the daemon. If work is still running, a message after closing says that it continues.
 - Settings says that **Run at Startup** applies immediately, without saving.
 - All terminal sessions share the daemon’s queue. Leaving track configuration keeps the job waiting, and closing a terminal leaves staged rips intact.
 - Building from source now requires Rust 1.100.
@@ -29,6 +32,7 @@
 - Track choices you have not confirmed are kept when you switch files, return to the queue or the daemon refuses them. Before, the next update from the daemon discarded them.
 - In the file picker, `Enter` adds only the files marked with `Space`. It no longer adds the highlighted file as well.
 - Returning to the queue keeps the highlighted file instead of jumping to the first one. After Track configuration, the file you were on is highlighted.
+- Settings can no longer be changed while the daemon is unreachable.
 - Moving up in Settings and Dependencies moves the cursor before the list scrolls.
 - Finish no longer reports success for a job that is still running, and says that the source was kept when verification fails.
 - Settings always shows the Picture and Rate factors headings, whichever encoder is selected.
@@ -48,6 +52,7 @@
 
 ### Breaking changes
 
+- `Esc` in the queue goes back to Home and no longer cancels work. Use `D` to cancel the disc rip, `A` for the analysis and `E` for the encode.
 - Opening the TUI starts or joins a persistent daemon. Closing the last client no longer stops conversions. Use `av1converter --stop` to shut it down. Login autostart remains optional.
 - Removed `daemon.enabled`. If it was false and a queue or backup exists, run `av1converter --start` once to resume. Network listeners require an explicit start or login service.
 - Daemon startup now rejects invalid settings instead of silently substituting defaults. A configured `browse_root` must resolve to a directory at startup.

@@ -26,7 +26,7 @@ pub(super) fn page(
     let area = f
         .area()
         .inner(Margin::new(1, u16::from(f.area().height >= 24)));
-    let help = shortcuts(app, area.width, &usable(app, keys));
+    let help = footer(app, area.width, keys);
     let footer_rows = u16::try_from(help.len()).unwrap_or_default();
     let spare = area.height.saturating_sub(1 + footer_rows + content_rows);
     let notices = notice_rows(app, area.width);
@@ -44,11 +44,26 @@ pub(super) fn page(
     content
 }
 
-/// While the daemon is unreachable only navigation, going back and quitting work.
+/// The usable shortcuts, with the help key before going back and quitting.
+pub(super) fn footer(app: &App, width: u16, keys: &[(&'static str, Msg)]) -> Vec<Line<'static>> {
+    let mut keys = usable(app, keys);
+    if app.config_edit_buffer.is_none() {
+        let end = keys.iter().position(|(key, _)| matches!(*key, "Esc" | "q"));
+        keys.insert(end.unwrap_or(keys.len()), ("?", Msg::Help));
+    }
+    shortcuts(app, width, &keys)
+}
+
+/// While the daemon is unreachable only navigation, help, going back and
+/// quitting work.
 pub(super) fn usable(app: &App, keys: &[(&'static str, Msg)]) -> Vec<(&'static str, Msg)> {
     keys.iter()
         .filter(|(key, _)| {
-            !app.daemon_blocked() || matches!(*key, "↑↓" | "←→" | "Tab" | "Esc" | "q")
+            !app.daemon_blocked()
+                || matches!(
+                    *key,
+                    "↑↓" | "←→" | "Tab" | "Home/End" | "PgUp/PgDn" | "Esc" | "q"
+                )
         })
         .copied()
         .collect()

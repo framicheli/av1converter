@@ -50,7 +50,7 @@ pub fn render_explorer(f: &mut Frame, app: &mut App) {
 }
 
 /// The actions the current mode and highlighted entry accept.
-fn explorer_keys(app: &App) -> Vec<(&'static str, Msg)> {
+pub(super) fn explorer_keys(app: &App) -> Vec<(&'static str, Msg)> {
     if app.folder_scan_active() {
         return vec![("Esc", Msg::Cancel), ("q", Msg::Quit)];
     }

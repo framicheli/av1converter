@@ -12,28 +12,30 @@ use ratatui::{
     widgets::{List, ListItem},
 };
 
+pub(super) fn drive_keys(app: &App) -> Vec<(&'static str, Msg)> {
+    match app.disc_state {
+        DiscState::Discovering => vec![("Esc", Msg::Cancel), ("q", Msg::Quit)],
+        DiscState::Cancelling => vec![("q", Msg::Quit)],
+        _ => vec![
+            ("↑↓", Msg::Navigate),
+            ("Enter", Msg::Select),
+            ("Esc", Msg::Back),
+            ("q", Msg::Quit),
+        ],
+    }
+}
+
 /// Drive selection, with a last row for a disc backup on disk. Reached even
 /// when the machine has no drive at all.
 pub fn render_disc_drives(f: &mut Frame, app: &mut App) {
     let palette = app.palette;
     let lang = app.config.language;
-    let (keys, busy) = match app.disc_state {
-        DiscState::Discovering => (
-            vec![("Esc", Msg::Cancel), ("q", Msg::Quit)],
-            Some(Msg::DiscDiscovering),
-        ),
-        DiscState::Cancelling => (vec![("q", Msg::Quit)], Some(Msg::Cancelling)),
-        _ => (
-            vec![
-                ("↑↓", Msg::Navigate),
-                ("Enter", Msg::Select),
-                ("Esc", Msg::Back),
-                ("q", Msg::Quit),
-            ],
-            None,
-        ),
+    let busy = match app.disc_state {
+        DiscState::Discovering => Some(Msg::DiscDiscovering),
+        DiscState::Cancelling => Some(Msg::Cancelling),
+        _ => None,
     };
-    let area = dashboard::page(f, app, Msg::DiscSelectDrive, &keys, 8);
+    let area = dashboard::page(f, app, Msg::DiscSelectDrive, &drive_keys(app), 8);
     let panel = palette.block(busy.is_none());
     if let Some(message) = busy {
         let text = format!("{} {}", palette.busy(Icon::Busy), t(lang, message));
@@ -168,7 +170,7 @@ fn title_row(app: &App, title: &DiscTitle, cursor: bool, width: u16) -> ListItem
     ))
 }
 
-fn title_keys(app: &App) -> Vec<(&'static str, Msg)> {
+pub(super) fn title_keys(app: &App) -> Vec<(&'static str, Msg)> {
     match app.disc_state {
         DiscState::Cancelling => vec![("q", Msg::Quit)],
         DiscState::Ready if !app.disc_titles.is_empty() => vec![

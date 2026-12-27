@@ -21,10 +21,10 @@ pub fn render_confirm_dialog(f: &mut Frame, app: &App) {
         ConfirmAction::CancelDisc => (Msg::CancelDiscTitle, Msg::CancelDiscPrompt),
         ConfirmAction::ExitApp => (
             Msg::ExitAppTitle,
-            if app.config_is_dirty() {
-                Msg::ExitAppUnsavedPrompt
-            } else {
-                Msg::ExitAppPrompt
+            match (app.unsaved_settings(), app.unconfirmed_choices()) {
+                (true, true) => Msg::ExitAppAllPrompt,
+                (true, false) => Msg::ExitAppUnsavedPrompt,
+                _ => Msg::ExitAppPrompt,
             },
         ),
         ConfirmAction::DiscardConfigChanges => (Msg::DiscardConfigTitle, Msg::DiscardConfigPrompt),
@@ -160,7 +160,7 @@ mod tests {
             .map(ratatui::buffer::Cell::symbol)
             .collect();
 
-        assert!(screen.contains("Are you sure you want to exit?"));
+        assert!(screen.contains("you have not confirmed will be lost"));
         assert!(!screen.contains("Active work"));
         assert!(!screen.contains("Ripped titles"));
     }

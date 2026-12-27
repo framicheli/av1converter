@@ -16,7 +16,8 @@ use ratatui::{
 
 #[allow(clippy::too_many_lines)]
 pub fn render_track_config(f: &mut Frame, app: &mut App) {
-    let keys = track_keys(app);
+    let mut keys = track_keys(app);
+    keys.retain(|(key, _)| !HELP_ONLY.contains(key));
     let Some(job) = app.current_config_job() else {
         dashboard::page(f, app, Msg::TracksTitle, &keys, 0);
         return;
@@ -196,8 +197,12 @@ fn file_position(app: &App) -> (usize, usize) {
     )
 }
 
+/// Actions listed only in the help, so that the footer stays short. The
+/// focused panel names Space itself.
+const HELP_ONLY: [&str; 7] = ["Space", "r", "a", "s", "o", "O", "d"];
+
 /// Only actions that change something for this job and focus are listed.
-fn track_keys(app: &App) -> Vec<(&'static str, Msg)> {
+pub(super) fn track_keys(app: &App) -> Vec<(&'static str, Msg)> {
     let mut keys = Vec::new();
     let Some(job) = app.current_config_job() else {
         return vec![("Esc", Msg::Back), ("q", Msg::Quit)];
@@ -238,13 +243,13 @@ fn track_keys(app: &App) -> Vec<(&'static str, Msg)> {
         keys.push(("←→", Msg::SwitchFile));
     }
     if !locked {
+        keys.push(("Enter", Msg::Continue));
         let waiting = app.queue.jobs.iter().enumerate().any(|(index, job)| {
             index != app.queue.config_job_index && matches!(job.status, JobStatus::AwaitingConfig)
         });
         if waiting {
             keys.push(("A", Msg::ApplyRemaining));
         }
-        keys.push(("Enter", Msg::Continue));
     }
     keys.extend([("Esc", Msg::Back), ("q", Msg::Quit)]);
     keys

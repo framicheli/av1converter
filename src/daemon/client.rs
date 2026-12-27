@@ -336,6 +336,21 @@ pub enum RequestKind {
     ServiceSet,
 }
 
+impl RequestKind {
+    /// Losing the answer loses none of the user's changes.
+    pub fn only_reads(self) -> bool {
+        matches!(
+            self,
+            Self::Browse
+                | Self::AddPreview
+                | Self::DiscsList
+                | Self::DiscsScan
+                | Self::SettingsGet
+                | Self::SettingsAccess
+        )
+    }
+}
+
 impl ClientRequest {
     #[must_use]
     pub fn kind(&self) -> RequestKind {
@@ -450,6 +465,8 @@ pub enum ClientEvent {
     TokenRejected,
     /// A snapshot request succeeded after an outage.
     Reachable,
+    /// Every request sent before the sender was dropped has been performed.
+    Finished,
 }
 
 /// Spawns the long-poll and action threads. Dropping the returned sender
@@ -471,6 +488,7 @@ fn spawn_threads(
     let poller = std::thread::spawn(move || run_poller(&client, &poll_events, &poll_stop));
     std::thread::spawn(move || {
         run_actions(&action_client, &requests, &events);
+        let _ = events.send(ClientEvent::Finished);
         stop.store(true, Ordering::SeqCst);
     });
     (requests_tx, poller)
@@ -921,6 +939,32 @@ mod tests {
             let _ = joined_tx.send(());
         });
         assert!(joined.recv_timeout(HANG_GUARD).is_ok());
+        stop_server(&shutdown, handles);
+    }
+
+    #[test]
+    fn requests_sent_before_the_sender_is_dropped_are_all_performed() {
+        let (shared, ids) = shared_with_jobs(vec![JobStatus::Ready; 5]);
+        let (addr, shutdown, handles) = real_server(&shared);
+        let (events_tx, events) = mpsc::channel();
+        let requests = spawn(DaemonClient::new(addr, TOKEN.to_string()), events_tx);
+        for id in ids {
+            requests.send(ClientRequest::Remove(id)).unwrap();
+        }
+        drop(requests);
+
+        let mut replies = 0;
+        loop {
+            match events.recv_timeout(HANG_GUARD).expect("Finished") {
+                ClientEvent::Reply { result, .. } => {
+                    result.expect("removed");
+                    replies += 1;
+                }
+                ClientEvent::Finished => break,
+                _ => {}
+            }
+        }
+        assert_eq!(replies, 5);
         stop_server(&shutdown, handles);
     }
 

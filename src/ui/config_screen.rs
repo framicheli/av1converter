@@ -810,9 +810,7 @@ fn dep_label(key: &str) -> Msg {
 
 /// Render the read-only Dependencies screen: one row per prerequisite with
 /// its status and the install command for this machine.
-pub fn render_deps_screen(f: &mut Frame, app: &mut App) {
-    let palette = app.palette;
-    let lang = app.config.language;
+pub(super) fn deps_keys(app: &App) -> Vec<(&'static str, Msg)> {
     let mut keys = vec![("↑↓", Msg::Navigate)];
     if app
         .deps_report
@@ -822,7 +820,13 @@ pub fn render_deps_screen(f: &mut Frame, app: &mut App) {
         keys.push(("y", Msg::DepCopyCommand));
     }
     keys.extend([("Esc", Msg::Back), ("q", Msg::Quit)]);
-    let area = dashboard::page(f, app, Msg::DepsTitle, &keys, 8);
+    keys
+}
+
+pub fn render_deps_screen(f: &mut Frame, app: &mut App) {
+    let palette = app.palette;
+    let lang = app.config.language;
+    let area = dashboard::page(f, app, Msg::DepsTitle, &deps_keys(app), 8);
     let missing = app.deps_report.iter().filter(|dep| !dep.installed).count();
     let mut panel = palette.block(true);
     if missing > 0 {
@@ -914,7 +918,7 @@ fn wrap_words(text: &str, width: usize) -> Vec<String> {
 }
 
 /// The actions the highlighted row accepts, or those of the inline editor.
-fn config_keys(app: &App, item: Option<&ConfigItem>) -> Vec<(&'static str, Msg)> {
+pub(super) fn config_keys(app: &App) -> Vec<(&'static str, Msg)> {
     if app.config_edit_buffer.is_some() {
         return vec![
             ("←→", Msg::Navigate),
@@ -923,7 +927,8 @@ fn config_keys(app: &App, item: Option<&ConfigItem>) -> Vec<(&'static str, Msg)>
         ];
     }
     let mut keys = vec![("↑↓", Msg::Navigate)];
-    if let Some(item) = item
+    if let Some(item) = selected_config_item(app)
+        && !app.daemon_blocked()
         && !(app.host_settings_read_only() && is_host_field(item.field))
     {
         if item.kind == ConfigItemKind::Text {
@@ -953,7 +958,7 @@ pub fn render_config_screen(f: &mut Frame, app: &mut App) {
     let palette = app.palette;
     let lang = app.config.language;
     let item = selected_config_item(app);
-    let area = dashboard::page(f, app, Msg::Configuration, &config_keys(app, item), 8);
+    let area = dashboard::page(f, app, Msg::Configuration, &config_keys(app), 8);
 
     let hint = selected_config_hint(app).map(|hint| t(lang, hint));
     let hint_rows = hint.map_or(0, |hint| wrapped_rows(hint, area.width).min(4));

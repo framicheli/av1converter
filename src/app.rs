@@ -162,8 +162,8 @@ pub struct RemoteSession {
     pub was_analyzing: bool,
     /// The daemon runs a drive listing, disc scan or rip.
     pub disc_active: bool,
-    /// Job id and `apply_to_remaining` of the track selection awaiting its reply.
-    pub tracks_in_flight: Option<(u64, bool)>,
+    /// The track selection awaiting its reply.
+    tracks_in_flight: Option<SentTracks>,
 }
 
 impl RemoteSession {
@@ -229,6 +229,15 @@ impl TrackChoices {
 struct TrackDraft {
     original: TrackChoices,
     edited: TrackChoices,
+}
+
+/// A track selection sent to the daemon.
+struct SentTracks {
+    id: u64,
+    choices: TrackChoices,
+    /// Set when it also applies to the other waiting jobs: those whose drafts
+    /// it replaces, with their choices at that time.
+    replaces: Option<Vec<(u64, TrackChoices)>>,
 }
 
 /// Main application state
@@ -334,6 +343,9 @@ pub struct App {
     pub deps_selected: usize,
     pub deps_list_state: ListState,
 
+    /// The `?` overlay is shown over the current screen.
+    pub help_open: bool,
+
     // Finish screen
     pub finish_cursor: usize,
     pub finish_list_state: ListState,
@@ -397,13 +409,61 @@ impl App {
         self.session.host_settings_read_only
     }
 
-    /// Leaving a busy daemon does not cancel its work.
+    /// Asks only when closing would lose something. The daemon keeps working.
     pub fn request_exit(&mut self) {
-        if self.work_active() && !self.config_is_dirty() {
-            self.should_quit = true;
-        } else {
+        if self.unsaved_settings() || self.unconfirmed_choices() {
             self.confirm_dialog = Some((ConfirmAction::ExitApp, false));
+        } else {
+            self.should_quit = true;
         }
+    }
+
+    /// Waits until the daemon has answered every request sent so far; none can
+    /// be sent afterwards. Calls `waiting` once if that is not almost
+    /// immediate. Errs with the last change that failed.
+    pub fn finish_requests(&mut self, waiting: impl FnOnce()) -> Result<(), String> {
+        // Dropping the sender ends the action thread once its queue is empty.
+        self.session.requests = mpsc::channel().0;
+        let started = Instant::now();
+        let mut waiting = Some(waiting);
+        let mut outcome = Ok(());
+        loop {
+            match self
+                .session
+                .events
+                .recv_timeout(std::time::Duration::from_millis(50))
+            {
+                Ok(ClientEvent::Finished) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return outcome;
+                }
+                Ok(ClientEvent::Snapshot(snapshot)) => self.apply_snapshot(&snapshot),
+                Ok(ClientEvent::Unreachable(_)) => self.session.reachable = false,
+                Ok(ClientEvent::Reachable) => self.session.reachable = true,
+                Ok(ClientEvent::Reply {
+                    request,
+                    result: Err(error),
+                }) if !request.only_reads() => {
+                    outcome = Err(t(self.config.language, Msg::DaemonRequestFailed)
+                        .replace("{error}", &error.to_string()));
+                }
+                _ => {}
+            }
+            if started.elapsed() > std::time::Duration::from_millis(300)
+                && let Some(waiting) = waiting.take()
+            {
+                waiting();
+            }
+        }
+    }
+
+    /// Whether files in review or track choices still need confirming.
+    pub fn unconfirmed_choices(&self) -> bool {
+        !self.session.pending.is_empty() || self.has_track_drafts()
+    }
+
+    /// Whether a setting is changed or still being typed.
+    pub fn unsaved_settings(&self) -> bool {
+        self.config_is_dirty() || self.config_edit_buffer.is_some()
     }
 
     /// Whether the attached daemon is unreachable, rejects this TUI's token,
@@ -450,6 +510,7 @@ impl App {
                     self.session.reachable = true;
                     self.session.token_rejected = true;
                 }
+                ClientEvent::Finished => {}
                 ClientEvent::Reachable => {
                     self.session.reachable = true;
                     self.session.token_rejected = false;
@@ -639,47 +700,57 @@ impl App {
     }
 
     /// Marks the confirmed job Ready and, when it is still the one on Track
-    /// Config, moves on.
+    /// Config, moves on. Edits made since the request stay unconfirmed.
     fn tracks_applied(&mut self, applied: &Value) {
         let remote = &mut self.session;
-        let Some((id, apply_to_remaining)) = remote.tracks_in_flight.take() else {
+        let Some(sent) = remote.tracks_in_flight.take() else {
             return;
         };
-        let index = remote.ids.iter().position(|&other| other == id);
+        let index = remote.ids.iter().position(|&other| other == sent.id);
         if let Some(job) = index.and_then(|index| self.queue.jobs.get_mut(index))
             && matches!(job.status, JobStatus::AwaitingConfig)
         {
             job.status = JobStatus::Ready;
         }
-        self.track_drafts.remove(&id);
-        if self
+        for (id, replaced) in sent.replaces.iter().flatten() {
+            if self
+                .track_drafts
+                .get(id)
+                .is_some_and(|draft| draft.edited == *replaced)
+            {
+                self.track_drafts.remove(id);
+            }
+        }
+        if let Some(draft) = self.track_drafts.get_mut(&sent.id) {
+            draft.original.clone_from(&sent.choices);
+            if draft.edited == draft.original {
+                self.track_drafts.remove(&sent.id);
+            }
+        }
+        if let Some((_, original)) = self
             .track_baseline
-            .as_ref()
-            .is_some_and(|(open, _)| *open == id)
+            .as_mut()
+            .filter(|(open, _)| *open == sent.id)
         {
-            self.track_baseline = None;
+            *original = sent.choices;
         }
-        if apply_to_remaining {
-            // The daemon confirmed every other job awaiting its tracks too.
-            let jobs = self.session.ids.iter().zip(&self.queue.jobs);
-            let confirmed: Vec<u64> = jobs
-                .filter(|(_, job)| matches!(job.status, JobStatus::AwaitingConfig))
-                .map(|(id, _)| *id)
-                .collect();
-            self.track_drafts.retain(|id, _| !confirmed.contains(id));
-        }
+        // Applying to all makes the other files ready to encode.
+        let edited_since = sent.replaces.is_some() && !self.track_drafts.is_empty();
         if self.current_screen != Screen::TrackConfig {
+            if edited_since {
+                self.set_timed_message(t(self.config.language, Msg::TracksNotConfirmed), 5);
+            }
             return;
         }
-        if apply_to_remaining {
+        if self.open_track_draft().is_some() {
+            self.set_timed_message(t(self.config.language, Msg::TracksNotConfirmed), 5);
+        } else if sent.replaces.is_some() {
             let count = applied["applied"].as_u64().unwrap_or(1);
             let message =
                 t(self.config.language, Msg::TracksApplied).replace("{n}", &count.to_string());
             self.navigate_to_queue();
             self.set_timed_success(&message, 4);
-            return;
-        }
-        if index == Some(self.queue.config_job_index) {
+        } else if index == Some(self.queue.config_job_index) {
             self.advance_track_config();
         }
     }
@@ -917,6 +988,7 @@ impl App {
             deps_report: Vec::new(),
             deps_selected: 0,
             deps_list_state: ListState::default(),
+            help_open: false,
             config,
             finish_cursor: 0,
             finish_list_state: list_state,
@@ -1209,6 +1281,11 @@ impl App {
             .any(|job| job.status.awaits_analysis())
     }
 
+    /// Whether a disc operation runs and is not already being cancelled.
+    pub fn can_cancel_disc(&self) -> bool {
+        self.disc_operation_active() && self.disc_state != DiscState::Cancelling
+    }
+
     pub fn work_active(&self) -> bool {
         self.encoding_active || self.analysis_active() || self.disc_operation_active()
     }
@@ -1479,7 +1556,6 @@ impl App {
     }
 
     /// Whether some track choices exist only in this TUI.
-    #[cfg(test)]
     pub fn has_track_drafts(&self) -> bool {
         !self.track_drafts.is_empty() || self.open_track_draft().is_some()
     }
@@ -1509,9 +1585,14 @@ impl App {
         let ready = self
             .current_config_job()
             .is_some_and(|job| matches!(job.status, JobStatus::Ready));
+        let sent = self
+            .session
+            .tracks_in_flight
+            .as_ref()
+            .is_some_and(|sent| sent.id == id && sent.choices == self.track_drafts[&id].edited);
         // A refused request has already explained itself.
         let refused = self.message.is_some() && self.message_kind == MessageKind::Error;
-        if ready && !refused {
+        if ready && !sent && !refused {
             self.set_timed_message(t(self.config.language, Msg::TracksNotConfirmed), 5);
         }
     }
@@ -1589,7 +1670,16 @@ impl App {
             "dv_mode": job.dv_mode.map(crate::daemon::api::dv_mode_name),
             "apply_to_remaining": apply_to_remaining,
         });
-        remote.tracks_in_flight = Some((id, apply_to_remaining));
+        remote.tracks_in_flight = Some(SentTracks {
+            id,
+            choices: TrackChoices::of(job),
+            replaces: apply_to_remaining.then(|| {
+                let jobs = remote.ids.iter().zip(&self.queue.jobs);
+                jobs.filter(|(_, job)| matches!(job.status, JobStatus::AwaitingConfig))
+                    .filter_map(|(id, _)| Some((*id, self.track_drafts.get(id)?.edited.clone())))
+                    .collect()
+            }),
+        });
         let _ = remote.requests.send(ClientRequest::SetTracks(body));
     }
 
@@ -1680,28 +1770,33 @@ impl App {
         self.current_screen = Screen::DiscTitles;
     }
 
-    pub fn disc_move_up(&mut self) {
-        let cursor = if self.current_screen == Screen::DiscDrives {
-            &mut self.disc_drive_cursor
+    /// Cursor and row count of the drive or title list on screen.
+    pub fn disc_position(&self) -> (usize, usize) {
+        if self.current_screen == Screen::DiscDrives {
+            (self.disc_drive_cursor, self.disc_drives.len() + 1)
         } else {
-            &mut self.disc_cursor
-        };
-        *cursor = cursor.saturating_sub(1);
+            (self.disc_cursor, self.disc_titles.len())
+        }
+    }
+
+    pub fn disc_move_to(&mut self, row: usize) {
+        if self.current_screen == Screen::DiscDrives {
+            self.disc_drive_cursor = row;
+        } else {
+            self.disc_cursor = row;
+        }
         self.detail_scroll = 0;
         self.sync_disc_list_state();
     }
 
+    pub fn disc_move_up(&mut self) {
+        let (cursor, len) = self.disc_position();
+        self.disc_move_to(step_cursor(cursor, len, false));
+    }
+
     pub fn disc_move_down(&mut self) {
-        let (cursor, len) = if self.current_screen == Screen::DiscDrives {
-            (&mut self.disc_drive_cursor, self.disc_drives.len() + 1)
-        } else {
-            (&mut self.disc_cursor, self.disc_titles.len())
-        };
-        if *cursor + 1 < len {
-            *cursor += 1;
-        }
-        self.detail_scroll = 0;
-        self.sync_disc_list_state();
+        let (cursor, len) = self.disc_position();
+        self.disc_move_to(step_cursor(cursor, len, true));
     }
 
     fn sync_disc_list_state(&mut self) {
@@ -1981,6 +2076,14 @@ pub(crate) mod tests {
         snapshot
     }
 
+    fn sent_tracks(id: u64, apply_to_remaining: bool) -> SentTracks {
+        SentTracks {
+            id,
+            choices: TrackChoices::of(&EncodingJob::new(PathBuf::from("a.mkv"))),
+            replaces: apply_to_remaining.then(Vec::new),
+        }
+    }
+
     fn remote(app: &App) -> &RemoteSession {
         &app.session
     }
@@ -2182,19 +2285,19 @@ pub(crate) mod tests {
     #[test]
     fn a_daemon_restart_forgets_the_track_selection_in_flight() {
         let (mut app, _sent, events) = attached_app();
-        app.session.tracks_in_flight = Some((1, true));
+        app.session.tracks_in_flight = Some(sent_tracks(1, true));
         feed(
             &mut app,
             &events,
             snapshot_with(900, false, &["/nonexistent/a.mkv"]),
         );
-        assert_eq!(remote(&app).tracks_in_flight, Some((1, true)));
+        assert!(remote(&app).tracks_in_flight.is_some());
 
         let mut restarted = snapshot_with(5, false, &["/nonexistent/a.mkv"]);
         restarted.instance = remote(&app).instance + 1;
         feed(&mut app, &events, restarted);
 
-        assert_eq!(remote(&app).tracks_in_flight, None);
+        assert!(remote(&app).tracks_in_flight.is_none());
     }
 
     #[test]
@@ -3008,6 +3111,147 @@ pub(crate) mod tests {
             body["dv_mode"],
             json!(crate::daemon::api::dv_mode_name(DvMode::ToHdr10))
         );
+    }
+
+    #[test]
+    fn edits_made_while_a_confirmation_is_in_flight_are_kept() {
+        let waiting = JobStatus::AwaitingConfig;
+        let answered = |app: &mut App, events: &mpsc::Sender<ClientEvent>| {
+            let applied = json!({"applied": 2});
+            reply(app, events, RequestKind::SetTracks, Ok(applied));
+        };
+
+        // Edited again, then left before the reply.
+        let (mut app, _sent, events) = editing_job_7(&waiting);
+        app.confirm_track_config();
+        app.queue.jobs[0].track_selection.audio_indices = vec![3, 4];
+        app.navigate_to_queue();
+        answered(&mut app, &events);
+        assert!(app.has_track_drafts());
+        assert_eq!(audio_of(&app, 7), vec![3, 4]);
+
+        // Edited again and still open: the screen stays on the file.
+        let (mut app, _sent, events) = editing_job_7(&waiting);
+        app.confirm_track_config();
+        app.queue.jobs[0].track_selection.audio_indices = vec![3, 4];
+        answered(&mut app, &events);
+        assert_eq!(app.current_screen, Screen::TrackConfig);
+        assert_eq!(app.queue.config_job_index, 0);
+        assert!(app.has_track_drafts());
+
+        // Applied to all, then another waiting file edited before the reply.
+        let (mut app, _sent, events) = editing_job_7(&waiting);
+        app.apply_track_config_to_remaining();
+        app.step_track_config_job(true);
+        app.queue.jobs[1].track_selection.audio_indices = vec![5];
+        answered(&mut app, &events);
+        assert_eq!(app.current_screen, Screen::TrackConfig);
+        assert_eq!(audio_of(&app, 9), vec![5]);
+        assert!(app.has_track_drafts());
+        assert_eq!(
+            app.message.as_deref(),
+            Some(t(app.config.language, Msg::TracksNotConfirmed))
+        );
+    }
+
+    #[test]
+    fn applying_to_all_keeps_edits_made_to_other_files_before_the_reply() {
+        for had_draft in [true, false] {
+            let (mut app, _sent, events) = editing_job_7(&JobStatus::AwaitingConfig);
+            if had_draft {
+                app.step_track_config_job(true);
+                app.queue.jobs[1].track_selection.audio_indices = vec![4];
+                app.step_track_config_job(false);
+            }
+            app.apply_track_config_to_remaining();
+            app.step_track_config_job(true);
+            app.queue.jobs[1].track_selection.audio_indices = vec![5];
+            app.navigate_to_queue();
+            app.clear_message();
+
+            let applied = json!({"applied": 2});
+            reply(&mut app, &events, RequestKind::SetTracks, Ok(applied));
+
+            assert!(app.has_track_drafts(), "earlier draft: {had_draft}");
+            assert_eq!(audio_of(&app, 9), vec![5]);
+            assert_eq!(
+                app.message.as_deref(),
+                Some(t(app.config.language, Msg::TracksNotConfirmed)),
+                "earlier draft: {had_draft}"
+            );
+        }
+    }
+
+    #[test]
+    fn applying_to_all_replaces_an_unchanged_draft_of_another_file() {
+        let (mut app, _sent, events) = editing_job_7(&JobStatus::AwaitingConfig);
+        app.step_track_config_job(true);
+        app.queue.jobs[1].track_selection.audio_indices = vec![4];
+        app.step_track_config_job(false);
+        app.apply_track_config_to_remaining();
+
+        let applied = json!({"applied": 2});
+        reply(&mut app, &events, RequestKind::SetTracks, Ok(applied));
+
+        assert!(!app.has_track_drafts());
+        assert_eq!(app.current_screen, Screen::Queue);
+    }
+
+    #[test]
+    fn closing_waits_for_every_request_and_reports_a_failure() {
+        for fails in [false, true] {
+            let (mut app, sent, events) = attached_app();
+            app.queue.jobs.clear();
+            app.session.ids.clear();
+            assert!(!app.work_active());
+            app.send_to_daemon(ClientRequest::CancelAnalysis);
+            app.send_to_daemon(ClientRequest::Cancel);
+            let (told, was_told) = mpsc::channel();
+            let daemon = std::thread::spawn(move || {
+                // Answers only once the user has been told about the wait.
+                was_told
+                    .recv_timeout(std::time::Duration::from_secs(10))
+                    .expect("told");
+                let performed: Vec<_> = sent.iter().collect();
+                let result = if fails {
+                    http_error("disk gone")
+                } else {
+                    Ok(json!({}))
+                };
+                let request = RequestKind::Add;
+                events.send(ClientEvent::Reply { request, result }).unwrap();
+                let working = snapshot_with(u64::MAX, true, &["a.mkv"]);
+                events
+                    .send(ClientEvent::Snapshot(Box::new(working)))
+                    .unwrap();
+                events.send(ClientEvent::Finished).unwrap();
+                performed
+            });
+
+            let outcome = app.finish_requests(|| told.send(()).unwrap());
+            drop(told);
+
+            assert_eq!(
+                daemon.join().unwrap(),
+                [ClientRequest::CancelAnalysis, ClientRequest::Cancel]
+            );
+            assert_eq!(outcome.is_err(), fails);
+            if let Err(error) = outcome {
+                assert!(error.contains("disk gone"), "{error}");
+            }
+            assert!(app.work_active(), "the last snapshot counts");
+        }
+    }
+
+    #[test]
+    fn leaving_a_ready_job_just_confirmed_does_not_say_it_is_unconfirmed() {
+        let (mut app, _sent, events) = editing_job_7(&JobStatus::Ready);
+        app.clear_message();
+        app.confirm_track_config();
+        app.navigate_to_queue();
+        assert_eq!(app.message, None);
+        reply(&mut app, &events, RequestKind::SetTracks, Ok(json!({})));
+        assert!(!app.has_track_drafts());
     }
 
     #[test]
@@ -3829,7 +4073,7 @@ pub(crate) mod tests {
         app.queue.config_job_index = 2;
         app.current_screen = Screen::TrackConfig;
         app.session.ids = vec![1, 2, 3];
-        app.session.tracks_in_flight = Some((3, false));
+        app.session.tracks_in_flight = Some(sent_tracks(3, false));
         app.tracks_applied(&json!({}));
         assert_eq!(app.queue.config_job_index, 0);
         assert!(!app.encoding_active);

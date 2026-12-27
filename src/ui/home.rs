@@ -14,6 +14,18 @@ use ratatui::{
 /// Entries in the home menu, in keyboard navigation order.
 pub const MENU_ITEMS: usize = 6;
 
+pub(super) fn home_keys(app: &App) -> Vec<(&'static str, Msg)> {
+    let mut keys = vec![("↑↓", Msg::Navigate)];
+    if !app.daemon_blocked() {
+        keys.push(("Enter", Msg::Select));
+    }
+    if app.can_return_to_queue() {
+        keys.push(("Esc", Msg::BackToQueue));
+    }
+    keys.push(("q", Msg::Quit));
+    keys
+}
+
 pub fn render_home(f: &mut Frame, app: &App) {
     let lang = app.config.language;
     let labels = [
@@ -37,15 +49,7 @@ pub fn render_home(f: &mut Frame, app: &App) {
         .inner(Margin::new(1, 0))
         .centered_horizontally(Constraint::Max(108));
     let wide = area.width >= menu_width + 44;
-    let mut keys = vec![("↑↓", Msg::Navigate)];
-    if !app.daemon_blocked() {
-        keys.push(("Enter", Msg::Select));
-    }
-    if app.can_return_to_queue() {
-        keys.push(("Esc", Msg::BackToQueue));
-    }
-    keys.push(("q", Msg::Quit));
-    let help = dashboard::shortcuts(app, area.width, &keys);
+    let help = dashboard::footer(app, area.width, &home_keys(app));
     let footer = u16::try_from(help.len()).unwrap_or_default();
     let notices = dashboard::notice_rows(app, area.width);
     let gap = u16::from(area.height >= 22 + notices);

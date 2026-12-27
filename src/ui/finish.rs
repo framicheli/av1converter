@@ -13,14 +13,9 @@ use ratatui::{
     widgets::{ListItem, Padding, Paragraph, Wrap},
 };
 
-/// Outcome and totals, then the results list and the selected file's details.
-/// A single file needs no list.
-pub fn render_finish(f: &mut Frame, app: &mut App) {
-    let palette = app.palette;
-    let lang = app.config.language;
-    let count = app.queue.jobs.len();
+pub(super) fn finish_keys(app: &App) -> Vec<(&'static str, Msg)> {
     let mut keys = Vec::new();
-    if count > 1 {
+    if app.queue.jobs.len() > 1 {
         keys.push(("↑↓", Msg::Navigate));
     }
     keys.extend([
@@ -29,7 +24,16 @@ pub fn render_finish(f: &mut Frame, app: &mut App) {
         ("Esc", Msg::Back),
         ("q", Msg::Quit),
     ]);
-    let area = dashboard::page(f, app, Msg::ResultTitle, &keys, 8);
+    keys
+}
+
+/// Outcome and totals, then the results list and the selected file's details.
+/// A single file needs no list.
+pub fn render_finish(f: &mut Frame, app: &mut App) {
+    let palette = app.palette;
+    let lang = app.config.language;
+    let count = app.queue.jobs.len();
+    let area = dashboard::page(f, app, Msg::ResultTitle, &finish_keys(app), 8);
 
     let summary = summary(app);
     let rows = summary

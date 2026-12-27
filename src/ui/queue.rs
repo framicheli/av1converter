@@ -16,7 +16,7 @@ use std::fmt::Write;
 /// The top strip follows the daemon. Only the detail pane follows the cursor.
 pub fn render_queue(f: &mut Frame, app: &mut App) {
     let selected = app.queue.jobs.get(app.queue_cursor);
-    let keys = queue_help(app, selected);
+    let keys = queue_keys(app);
     let area = dashboard::page(f, app, Msg::ConversionQueue, &keys, 8);
     let activity = dashboard::activity(app, area.width);
     let summary = session_summary(app, area.width);
@@ -330,7 +330,8 @@ fn media_info(job: &EncodingJob, lang: Language, available: u16) -> Vec<String> 
     info
 }
 
-fn queue_help(app: &App, selected: Option<&EncodingJob>) -> Vec<(&'static str, Msg)> {
+pub(super) fn queue_keys(app: &App) -> Vec<(&'static str, Msg)> {
+    let selected = app.queue.jobs.get(app.queue_cursor);
     let mut keys = Vec::new();
     if app.queue.jobs.len() > 1 {
         keys.push(("↑↓", Msg::Navigate));
@@ -358,26 +359,18 @@ fn queue_help(app: &App, selected: Option<&EncodingJob>) -> Vec<(&'static str, M
             keys.push(("PgUp/PgDn", Msg::ScrollDetails));
         }
     }
-    if app.disc_state != DiscState::Cancelling && (!app.daemon_blocked() || !app.work_active()) {
-        let action = if app.disc_operation_active() {
-            Msg::CancelDiscTitle
-        } else if app.analysis_active() {
-            Msg::CancelAnalysisTitle
-        } else if app.encoding_active {
-            Msg::CancelEncodingTitle
-        } else {
-            Msg::Back
-        };
-        keys.push(("Esc", action));
-    }
     if !app.daemon_blocked() {
-        if app.analysis_active() && app.disc_operation_active() {
+        if app.can_cancel_disc() {
+            keys.push(("D", Msg::CancelDiscTitle));
+        }
+        if app.analysis_active() {
             keys.push(("A", Msg::CancelAnalysisTitle));
         }
-        if app.encoding_active && (app.disc_operation_active() || app.analysis_active()) {
+        if app.encoding_active {
             keys.push(("E", Msg::CancelEncodingTitle));
         }
     }
+    keys.push(("Esc", Msg::Back));
     keys.push(("q", Msg::Quit));
     keys
 }

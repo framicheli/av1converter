@@ -277,7 +277,7 @@ fn track_warnings_and_controls_fit_the_minimum_size_in_every_language() {
                     Msg::OpusUnavailable,
                     Msg::DvConvertedTag,
                     Msg::ApplyRemaining,
-                    Msg::DvModeHelp,
+                    Msg::Help,
                     Msg::Back,
                     Msg::Quit,
                 ],
@@ -620,6 +620,24 @@ fn an_install_address_wider_than_the_screen_is_shown_in_full() {
     assert!(text.contains("&& echo finished"), "{text}");
 }
 
+#[test]
+fn the_exit_prompt_names_everything_that_would_be_lost() {
+    let mut app = crate::app::tests::empty_app();
+    app.confirm_dialog = Some((ConfirmAction::ExitApp, false));
+    app.session.pending = vec![EncodingJob::new("a.mkv".into())];
+    let text = draw(&mut app, 100, 30);
+    assert_shows(&app, &text, &[Msg::ExitAppPrompt]);
+    app.config.output.suffix = "_changed".into();
+    for lang in Language::ALL {
+        app.config.language = lang;
+        app.saved_config.language = lang;
+        for (width, height) in [(40, 12), (60, 21)] {
+            let text = draw(&mut app, width, height);
+            assert_shows(&app, &text, &[Msg::ExitAppAllPrompt, Msg::Yes]);
+        }
+    }
+}
+
 /// Walks every screen from the file explorer to the results with keys only.
 #[test]
 fn escape_steps_back_at_every_stage_without_changing_the_queue() {
@@ -686,6 +704,122 @@ fn escape_steps_back_at_every_stage_without_changing_the_queue() {
     assert_eq!(app.current_screen, Screen::Queue);
     assert_eq!(app.queue.jobs.len(), 2);
     assert!(sent.try_recv().is_err(), "going back must not send work");
+}
+
+/// `routes`, each with every kind of work running so all its keys apply.
+fn busy_routes() -> Vec<App> {
+    let mut routes = routes();
+    for app in &mut routes {
+        app.session.reachable = true;
+        app.encoding_active = true;
+        app.session.disc_active = true;
+        let mut analyzing = EncodingJob::new("third.mkv".into());
+        analyzing.status = JobStatus::Analyzing;
+        app.queue.jobs.push(analyzing);
+        app.session.ids = vec![1, 2, 3];
+    }
+    routes
+}
+
+#[test]
+fn help_lists_every_key_the_screen_accepts() {
+    for mut app in busy_routes() {
+        let screen = app.current_screen;
+        let (width, height) = super::min_size(screen);
+        for lang in Language::ALL {
+            app.config.language = lang;
+            app.saved_config.language = lang;
+            let keys = super::help::screen_keys(&app);
+            assert!(keys.len() > 1, "{screen:?}");
+            app.help_open = true;
+            let text = draw(&mut app, width, height);
+            app.help_open = false;
+            for (key, label) in keys {
+                let row = text.lines().any(|line| {
+                    line.contains(&format!(" {key} ")) && line.contains(t(lang, label))
+                });
+                assert!(row, "{screen:?} {lang:?} {key} {label:?}\n{text}");
+            }
+        }
+    }
+}
+
+#[test]
+fn every_footer_offers_help() {
+    for mut app in busy_routes() {
+        let screen = app.current_screen;
+        let (width, height) = super::min_size(screen);
+        for lang in Language::ALL {
+            app.config.language = lang;
+            app.saved_config.language = lang;
+            let help = format!("? {}", t(lang, Msg::Help));
+            for reachable in [true, false] {
+                app.session.reachable = reachable;
+                let text = draw(&mut app, width, height);
+                assert!(text.contains(&help), "{screen:?} {lang:?}\n{text}");
+            }
+            app.session.reachable = true;
+            if screen == Screen::Configuration {
+                app.config_edit_buffer = Some("text".into());
+                let text = draw(&mut app, width, height);
+                assert!(!text.contains(&help), "{text}");
+                app.config_edit_buffer = None;
+            }
+        }
+    }
+}
+
+#[test]
+fn the_tracks_footer_fits_two_rows_and_help_has_the_rest() {
+    let mut app = track_config();
+    for lang in Language::ALL {
+        app.config.language = lang;
+        app.saved_config.language = lang;
+        for focus in [TrackFocus::Audio, TrackFocus::Subtitle, TrackFocus::Confirm] {
+            app.track_focus = focus;
+            let text = draw(&mut app, 80, 24);
+            // The frame keeps one blank row below the footer.
+            let above = text.lines().nth(20).unwrap();
+            assert!(!above.contains(t(lang, Msg::SwitchPanel)), "{text}");
+            assert_shows(&app, &text, &[Msg::ApplyRemaining, Msg::Help, Msg::Quit]);
+        }
+        app.track_focus = TrackFocus::Audio;
+        app.help_open = true;
+        let text = draw(&mut app, 80, 24);
+        app.help_open = false;
+        let moved = [
+            Msg::SwitchMode,
+            Msg::AllAudio,
+            Msg::AllSubs,
+            Msg::ToOpus,
+            Msg::AllOpus,
+            Msg::DvModeHelp,
+            Msg::HelpShiftNote,
+        ];
+        assert_shows(&app, &text, &moved);
+    }
+}
+
+#[test]
+fn the_queue_lists_a_cancel_key_for_all_active_work() {
+    let mut app = busy_routes()
+        .into_iter()
+        .find(|app| app.current_screen == Screen::Queue)
+        .unwrap();
+    for lang in Language::ALL {
+        app.config.language = lang;
+        app.saved_config.language = lang;
+        let text = draw(&mut app, 60, 21);
+        for (key, label) in [
+            ("D", Msg::CancelDiscTitle),
+            ("A", Msg::CancelAnalysisTitle),
+            ("E", Msg::CancelEncodingTitle),
+            ("Esc", Msg::Back),
+        ] {
+            let hint = format!("{key} {}", t(lang, label));
+            assert!(text.contains(&hint), "{lang:?} {hint}\n{text}");
+        }
+    }
 }
 
 /// Every route with representative rows, for comparing icon and border sets.

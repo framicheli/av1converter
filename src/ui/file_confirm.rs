@@ -5,15 +5,16 @@ use crate::i18n::{Msg, t};
 use crate::utils::format_file_size;
 use ratatui::{Frame, style::Style, widgets::ListItem};
 
+pub(super) const KEYS: [(&str, Msg); 4] = [
+    ("↑↓", Msg::Navigate),
+    ("Enter", Msg::Proceed),
+    ("Esc", Msg::Back),
+    ("q", Msg::Quit),
+];
+
 pub fn render_file_confirm(f: &mut Frame, app: &mut App) {
     let palette = app.palette;
-    let keys = [
-        ("↑↓", Msg::Navigate),
-        ("Enter", Msg::Proceed),
-        ("Esc", Msg::Back),
-        ("q", Msg::Quit),
-    ];
-    let area = dashboard::page(f, app, Msg::ConfirmSelection, &keys, 8);
+    let area = dashboard::page(f, app, Msg::ConfirmSelection, &KEYS, 8);
     let batch = &app.queue.jobs[app.batch_start.min(app.queue.jobs.len())..];
     let total_size: u64 = batch.iter().filter_map(|j| j.source_size).sum();
     let count =
