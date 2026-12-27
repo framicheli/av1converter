@@ -10,7 +10,7 @@ use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::Style,
     text::{Line, Span},
-    widgets::{Gauge, List, ListItem, ListState, Paragraph, Wrap},
+    widgets::{Gauge, List, ListItem, Paragraph, Wrap},
 };
 
 /// How a config item's value is changed.
@@ -810,7 +810,7 @@ fn dep_label(key: &str) -> Msg {
 
 /// Render the read-only Dependencies screen: one row per prerequisite with
 /// its status and the install command for this machine.
-pub fn render_deps_screen(f: &mut Frame, app: &App) {
+pub fn render_deps_screen(f: &mut Frame, app: &mut App) {
     let palette = app.palette;
     let lang = app.config.language;
     let mut keys = vec![("↑↓", Msg::Navigate)];
@@ -835,7 +835,8 @@ pub fn render_deps_screen(f: &mut Frame, app: &App) {
             Style::new().fg(palette.danger),
         ));
     }
-    let width = panel.inner(area).width;
+    let inner = panel.inner(area);
+    let width = inner.width;
     let items = app.deps_report.iter().enumerate().map(|(i, dep)| {
         let (mark, status, color) = if dep.installed {
             (Icon::Success, Msg::DepInstalled, palette.success)
@@ -872,8 +873,14 @@ pub fn render_deps_screen(f: &mut Frame, app: &App) {
         }
         ListItem::new(lines)
     });
-    let mut state = ListState::default().with_selected(Some(app.deps_selected));
-    f.render_stateful_widget(List::new(items).block(panel), area, &mut state);
+    let items: Vec<ListItem> = items.collect();
+    app.deps_list_state.select(Some(app.deps_selected));
+    dashboard::fill_panel(&mut app.deps_list_state, &items, inner.height);
+    f.render_stateful_widget(
+        List::new(items).block(panel),
+        area,
+        &mut app.deps_list_state,
+    );
 }
 
 /// Break text at spaces, and inside a word wider than a line, so a long install
@@ -1304,6 +1311,48 @@ mod tests {
         assert_eq!(after[top], before[top]);
         // Two rows and the Disc heading between them.
         assert_eq!(cursor_lines(&after), [cursor_lines(&before)[0] - 3]);
+    }
+
+    #[test]
+    fn dependencies_keep_their_scroll_position() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let mut app = crate::app::tests::empty_app();
+        app.clear_message();
+        let keys = [
+            "ffmpeg",
+            "hevc",
+            "h264",
+            "vc1",
+            "libsvtav1",
+            "libvmaf",
+            "libopus",
+            "libplacebo",
+            "makemkv",
+        ];
+        app.deps_report = keys
+            .map(|key| crate::utils::DependencyReport {
+                key,
+                installed: false,
+                command: None,
+            })
+            .to_vec();
+        let mut terminal = Terminal::new(TestBackend::new(60, 21)).unwrap();
+        let mut first_line = |app: &mut App| -> String {
+            terminal.draw(|f| super::super::render(f, app)).unwrap();
+            let buffer = terminal.backend().buffer();
+            let line = |y: u16| -> String { (0..60).map(|x| buffer[(x, y)].symbol()).collect() };
+            let title = (0..21).find(|&y| line(y).contains('╭')).unwrap();
+            line(title + 1)
+        };
+        app.current_screen = crate::app::Screen::Dependencies;
+        let top = first_line(&mut app);
+        app.deps_selected = keys.len() - 1;
+        let scrolled = first_line(&mut app);
+        assert_ne!(scrolled, top);
+
+        app.deps_selected -= 1;
+
+        assert_eq!(first_line(&mut app), scrolled);
     }
 
     #[test]

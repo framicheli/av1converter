@@ -327,14 +327,16 @@ fn info_lines(app: &App, job: &EncodingJob, locked: bool, width: usize) -> Vec<L
         ]),
         output,
     ];
-    let warning = if locked {
-        Some(Msg::TracksLocked)
-    } else if !job.remux_only && job.metadata.as_ref().is_some_and(|m| m.hdr10_plus) {
-        Some(Msg::Hdr10PlusDroppedHint)
-    } else {
-        None
-    };
-    if let Some(warning) = warning {
+    let no_audio = !job.audio_tracks.is_empty() && job.track_selection.audio_indices.is_empty();
+    let drops_hdr10_plus = !job.remux_only && job.metadata.as_ref().is_some_and(|m| m.hdr10_plus);
+    for (_, warning) in [
+        (locked, Msg::TracksLocked),
+        (!locked && no_audio, Msg::NoAudioSelected),
+        (!locked && drops_hdr10_plus, Msg::Hdr10PlusDroppedHint),
+    ]
+    .into_iter()
+    .filter(|(applies, _)| *applies)
+    {
         lines.push(Line::styled(
             format!("{} {}", palette.icon(Icon::Warning), t(lang, warning)),
             Style::new().fg(palette.warning),

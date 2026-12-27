@@ -225,6 +225,38 @@ fn disc_states_say_what_is_happening_and_long_track_lists_stop_at_the_end() {
 }
 
 #[test]
+fn tracks_warn_when_every_audio_track_is_off() {
+    let mut app = track_config();
+    for lang in Language::ALL {
+        app.config.language = lang;
+        app.queue.jobs[0].track_selection.audio_indices.clear();
+        let text = draw(&mut app, 80, 24);
+        assert_shows(
+            &app,
+            &text,
+            &[Msg::NoAudioSelected, Msg::Hdr10PlusDroppedHint],
+        );
+        app.queue.jobs[0].track_selection.audio_indices = vec![1];
+        let text = draw(&mut app, 80, 24);
+        assert!(!shows(&text, t(lang, Msg::NoAudioSelected)), "{text}");
+    }
+    app.config.language = Language::English;
+    let silent = t(Language::English, Msg::NoAudioSelected);
+
+    // Nothing can be changed any more, so a warning would not help.
+    app.queue.jobs[0].track_selection.audio_indices.clear();
+    app.queue.jobs[0].status = JobStatus::Encoding { progress: 1.0 };
+    let text = draw(&mut app, 80, 24);
+    assert!(!shows(&text, silent), "{text}");
+
+    // A source without audio has nothing to select.
+    app.queue.jobs[0].status = JobStatus::AwaitingConfig;
+    app.queue.jobs[0].audio_tracks.clear();
+    let text = draw(&mut app, 80, 24);
+    assert!(!shows(&text, silent), "{text}");
+}
+
+#[test]
 fn track_warnings_and_controls_fit_the_minimum_size_in_every_language() {
     let mut app = track_config();
     app.queue.jobs[0].dv_mode = Some(DvMode::ToHdr10);

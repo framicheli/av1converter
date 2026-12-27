@@ -9,6 +9,7 @@
 - Choose from eight themes under **Configuration → Appearance → Theme**. Preview with the arrow keys and save the choice to your own `appearance.toml` without changing daemon settings.
 - Choose Unicode, ASCII or Nerd Font icons and rounded or plain borders, and turn the activity spinner on or off, under **Configuration → Appearance**. These are saved with the theme for your user only.
 - A file that your FFmpeg cannot decode now stops at analysis with the reason and, where available, the install command, instead of failing when the encode starts. **Dependencies** lists the HEVC, H.264 and VC-1 decoders, and on Fedora its command replaces `ffmpeg-free` with the full build. AV1 files copied without re-encoding are unaffected.
+- Track configuration warns when a file has audio tracks but none is selected.
 
 ### Changed
 
@@ -25,7 +26,10 @@
 ### Fixed
 
 - Cycling **Quality Preset** in Settings no longer replaces your custom values. Returning to Custom restores them until you close the terminal UI.
-- Moving up in Settings moves the cursor before the list scrolls.
+- Track choices you have not confirmed are kept when you switch files, return to the queue or the daemon refuses them. Before, the next update from the daemon discarded them.
+- In the file picker, `Enter` adds only the files marked with `Space`. It no longer adds the highlighted file as well.
+- Returning to the queue keeps the highlighted file instead of jumping to the first one. After Track configuration, the file you were on is highlighted.
+- Moving up in Settings and Dependencies moves the cursor before the list scrolls.
 - Finish no longer reports success for a job that is still running, and says that the source was kept when verification fails.
 - Settings always shows the Picture and Rate factors headings, whichever encoder is selected.
 - The Dolby Vision dialog no longer offers `Esc Use recommended` when `Esc` keeps an earlier choice.

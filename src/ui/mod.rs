@@ -577,7 +577,7 @@ mod tests {
             },
         ];
 
-        let screen = rendered(100, 24, |frame| super::render_deps_screen(frame, &app));
+        let screen = rendered(100, 24, |frame| super::render_deps_screen(frame, &mut app));
 
         let lang = app.config.language;
         assert!(screen.contains(t(lang, Msg::DepsTitle)));

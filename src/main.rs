@@ -1786,6 +1786,7 @@ mod tests {
         assert_eq!(app.queue.config_job_index, 1);
 
         app.navigate_to_queue();
+        handle_key(&mut app, KeyCode::Up);
         handle_key(&mut app, KeyCode::Char('t'));
         assert_eq!(app.current_screen, Screen::TrackConfig);
         assert_eq!(app.queue.config_job_index, 0);

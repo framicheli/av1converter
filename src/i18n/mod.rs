@@ -454,6 +454,8 @@ pub enum Msg {
     DaemonUnreachableRetrying,
     DaemonTokenRejected,
     JobRemovedByDaemon,
+    TracksNotConfirmed,
+    NoAudioSelected,
     DaemonRestartedEditDiscarded,
     DaemonRequestFailed,
     HostSettingsReadOnly,
@@ -3768,6 +3770,30 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
             De => "Dieser Auftrag ist nicht mehr in der Warteschlange des Daemons.",
             Zh => "此任务已不在守护进程的队列中。",
         },
+        Msg::TracksNotConfirmed => match lang {
+            En => {
+                "Track changes not applied yet. Open the file again and press Enter to apply them."
+            }
+            It => {
+                "Modifiche alle tracce non ancora applicate. Riapri il file e premi Invio per applicarle."
+            }
+            Es => {
+                "Los cambios de pistas aún no se han aplicado. Vuelve a abrir el archivo y pulsa Enter para aplicarlos."
+            }
+            Fr => {
+                "Les modifications des pistes ne sont pas encore appliquées. Rouvrez le fichier et appuyez sur Entrée."
+            }
+            De => "Spuränderungen noch nicht übernommen. Datei erneut öffnen und Enter drücken.",
+            Zh => "轨道更改尚未应用。请重新打开该文件并按 Enter 应用。",
+        },
+        Msg::NoAudioSelected => match lang {
+            En => "No audio selected: the output will be silent.",
+            It => "Nessun audio selezionato: il file di output sarà muto.",
+            Es => "Sin audio seleccionado: la salida no tendrá sonido.",
+            Fr => "Aucune piste audio sélectionnée : la sortie sera muette.",
+            De => "Keine Audiospur ausgewählt: Die Ausgabe hat keinen Ton.",
+            Zh => "未选择音频：输出文件将没有声音。",
+        },
         Msg::DaemonRestartedEditDiscarded => match lang {
             En => "The daemon restarted; the track selection was discarded.",
             It => "Il daemon è stato riavviato; la selezione delle tracce è stata scartata.",
@@ -4335,6 +4361,8 @@ mod tests {
         Msg::DaemonUnreachableRetrying,
         Msg::DaemonTokenRejected,
         Msg::JobRemovedByDaemon,
+        Msg::TracksNotConfirmed,
+        Msg::NoAudioSelected,
         Msg::DaemonRestartedEditDiscarded,
         Msg::DaemonRequestFailed,
         Msg::HostSettingsReadOnly,

@@ -7,10 +7,12 @@ use crate::daemon::client::{ClientError, ClientEvent, ClientRequest, RequestKind
 use crate::disc::{DiscDrive, DiscSource, DiscTitle};
 use crate::i18n::{Msg, t};
 use crate::queue::{EncodingJob, JobStatus, QueueState, is_video_file};
+use crate::tracks::TrackSelection;
 use crate::ui::theme::ColorDepth;
 use crate::utils::DependencyStatus;
 use ratatui::widgets::ListState;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::time::Instant;
@@ -205,6 +207,30 @@ impl RemoteSession {
     }
 }
 
+/// The per-job choices made on Track Config.
+#[derive(Clone, PartialEq)]
+struct TrackChoices {
+    selection: TrackSelection,
+    remux_only: bool,
+    dv_mode: Option<DvMode>,
+}
+
+impl TrackChoices {
+    fn of(job: &EncodingJob) -> Self {
+        Self {
+            selection: job.track_selection.clone(),
+            remux_only: job.remux_only,
+            dv_mode: job.dv_mode,
+        }
+    }
+}
+
+/// Choices not confirmed yet, with those the job had before them.
+struct TrackDraft {
+    original: TrackChoices,
+    edited: TrackChoices,
+}
+
 /// Main application state
 // Flat screen-state flags, read one at a time.
 #[allow(clippy::struct_excessive_bools)]
@@ -284,6 +310,11 @@ pub struct App {
     /// Vertical offset for the active screen's detail panel.
     pub detail_scroll: u16,
 
+    /// Unconfirmed choices of jobs that are not open, by daemon job id.
+    track_drafts: HashMap<u64, TrackDraft>,
+    /// The job open on Track Config and its choices before this TUI edited them.
+    track_baseline: Option<(u64, TrackChoices)>,
+
     // Config screen state
     pub config_selected: usize,
     pub config_list_state: ListState,
@@ -301,6 +332,7 @@ pub struct App {
     /// Prerequisite report captured when the screen was opened.
     pub deps_report: Vec<crate::utils::DependencyReport>,
     pub deps_selected: usize,
+    pub deps_list_state: ListState,
 
     // Finish screen
     pub finish_cursor: usize,
@@ -619,6 +651,23 @@ impl App {
         {
             job.status = JobStatus::Ready;
         }
+        self.track_drafts.remove(&id);
+        if self
+            .track_baseline
+            .as_ref()
+            .is_some_and(|(open, _)| *open == id)
+        {
+            self.track_baseline = None;
+        }
+        if apply_to_remaining {
+            // The daemon confirmed every other job awaiting its tracks too.
+            let jobs = self.session.ids.iter().zip(&self.queue.jobs);
+            let confirmed: Vec<u64> = jobs
+                .filter(|(_, job)| matches!(job.status, JobStatus::AwaitingConfig))
+                .map(|(id, _)| *id)
+                .collect();
+            self.track_drafts.retain(|id, _| !confirmed.contains(id));
+        }
         if self.current_screen != Screen::TrackConfig {
             return;
         }
@@ -690,7 +739,8 @@ impl App {
         let edited_index = editing.map(|(id, job)| {
             let index = remote.ids.iter().position(|&other| other == id);
             if let Some(index) = index {
-                self.queue.jobs[index] = job;
+                let status = self.queue.jobs[index].status.clone();
+                self.queue.jobs[index] = EncodingJob { status, ..job };
                 self.queue.config_job_index = index;
             }
             index
@@ -698,10 +748,12 @@ impl App {
 
         self.mirror_disc(&snapshot.disc);
         self.encoding_active = snapshot.encoding_active;
+        self.restore_track_drafts();
 
         if edited_index == Some(None) {
             let lang = self.config.language;
             self.set_timed_error(t(lang, Msg::JobRemovedByDaemon), 5);
+            self.queue.config_job_index = self.queue_cursor;
             self.navigate_to_queue();
         }
         if was_encoding && !snapshot.encoding_active && self.follows_background_work() {
@@ -729,7 +781,8 @@ impl App {
     }
 
     /// Closes the confirm dialogs about queue jobs and leaves Track
-    /// configuration for the Queue, discarding its edit, with a message.
+    /// configuration for the Queue, discarding unconfirmed track choices, with
+    /// a message.
     fn leave_previous_run(&mut self) {
         if self
             .confirm_dialog
@@ -737,9 +790,15 @@ impl App {
         {
             self.confirm_dialog = None;
         }
-        if self.current_screen == Screen::TrackConfig {
+        let editing = self.current_screen == Screen::TrackConfig;
+        if editing || !self.track_drafts.is_empty() {
             let lang = self.config.language;
             self.set_timed_error(t(lang, Msg::DaemonRestartedEditDiscarded), 5);
+        }
+        // Another run gives the same ids to other jobs.
+        self.track_drafts.clear();
+        self.track_baseline = None;
+        if editing {
             self.navigate_to_queue();
         }
     }
@@ -846,6 +905,8 @@ impl App {
             confirm_dialog: None,
             dv_dialog: None,
             detail_scroll: 0,
+            track_drafts: HashMap::new(),
+            track_baseline: None,
             config_selected: 0,
             config_list_state: ListState::default(),
             config_edit_buffer: None,
@@ -855,6 +916,7 @@ impl App {
             saved_config: config.clone(),
             deps_report: Vec::new(),
             deps_selected: 0,
+            deps_list_state: ListState::default(),
             config,
             finish_cursor: 0,
             finish_list_state: list_state,
@@ -955,11 +1017,18 @@ impl App {
         let Some(meta) = job.metadata.as_ref() else {
             return;
         };
-        if job.remux_only || job.dv_mode.is_some() || meta.hdr_type != HdrType::DolbyVision {
+        // A choice to keep Dolby Vision may predate a switch to a hardware encoder.
+        let svt = self.saved_config.encoder == Encoder::SvtAv1;
+        let decided = match job.dv_mode {
+            None => false,
+            Some(DvMode::KeepDolbyVision) => svt,
+            Some(DvMode::ToHdr10) => true,
+        };
+        if job.remux_only || decided || meta.hdr_type != HdrType::DolbyVision {
             return;
         }
 
-        if self.saved_config.encoder == Encoder::SvtAv1 {
+        if svt {
             let recommended = DvMode::recommended_for(meta.dv_profile);
             self.dv_dialog = Some(dv_mode_index(recommended));
         } else if let Some(job) = self.current_config_job_mut() {
@@ -1036,6 +1105,15 @@ impl App {
         self.audio_cursor = 0;
         self.subtitle_cursor = 0;
         self.maybe_open_dv_dialog();
+        let index = self.queue.config_job_index;
+        self.track_baseline =
+            self.daemon_id(index)
+                .zip(self.queue.jobs.get(index))
+                .map(|(id, job)| {
+                    let draft = self.track_drafts.remove(&id);
+                    let original = draft.map_or_else(|| TrackChoices::of(job), |d| d.original);
+                    (id, original)
+                });
     }
 
     /// Whether finished background work may move the user on: true on the
@@ -1052,7 +1130,12 @@ impl App {
     }
 
     pub fn navigate_to_queue(&mut self) {
-        self.queue_cursor = 0;
+        self.keep_track_draft();
+        if self.current_screen == Screen::TrackConfig {
+            self.queue_cursor = self.queue.config_job_index;
+        }
+        let last = self.queue.jobs.len().saturating_sub(1);
+        self.queue_cursor = self.queue_cursor.min(last);
         self.detail_scroll = 0;
         self.current_screen = Screen::Queue;
     }
@@ -1104,6 +1187,7 @@ impl App {
     pub fn navigate_to_dependencies(&mut self) {
         self.deps_report = crate::utils::dependency_report();
         self.deps_selected = 0;
+        self.deps_list_state = ListState::default();
         self.current_screen = Screen::Dependencies;
     }
 
@@ -1248,13 +1332,8 @@ impl App {
                         if self.append_jobs(vec![selected]) {
                             self.analyze_jobs();
                         }
-                    } else {
-                        if !self.selected_files.contains(&selected) {
-                            self.selected_files.push(selected);
-                        }
-                        if self.append_jobs(self.selected_files.clone()) {
-                            self.navigate_to_file_confirm();
-                        }
+                    } else if self.append_jobs(self.selected_files.clone()) {
+                        self.navigate_to_file_confirm();
                     }
                 }
             }
@@ -1399,6 +1478,73 @@ impl App {
             })
     }
 
+    /// Whether some track choices exist only in this TUI.
+    #[cfg(test)]
+    pub fn has_track_drafts(&self) -> bool {
+        !self.track_drafts.is_empty() || self.open_track_draft().is_some()
+    }
+
+    /// The open job's id and choices, when they differ from the daemon's.
+    fn open_track_draft(&self) -> Option<(u64, TrackDraft)> {
+        let (id, original) = self.track_baseline.as_ref()?;
+        let index = self.queue.config_job_index;
+        if self.daemon_id(index) != Some(*id) || !self.is_track_configurable(index) {
+            return None;
+        }
+        let edited = TrackChoices::of(self.queue.jobs.get(index)?);
+        (edited != *original).then(|| {
+            let original = original.clone();
+            (*id, TrackDraft { original, edited })
+        })
+    }
+
+    /// Set the open job's unconfirmed choices aside before leaving it.
+    fn keep_track_draft(&mut self) {
+        let draft = self.open_track_draft();
+        self.track_baseline = None;
+        let Some((id, draft)) = draft else {
+            return;
+        };
+        self.track_drafts.insert(id, draft);
+        let ready = self
+            .current_config_job()
+            .is_some_and(|job| matches!(job.status, JobStatus::Ready));
+        // A refused request has already explained itself.
+        let refused = self.message.is_some() && self.message_kind == MessageKind::Error;
+        if ready && !refused {
+            self.set_timed_message(t(self.config.language, Msg::TracksNotConfirmed), 5);
+        }
+    }
+
+    /// Put drafts back on the jobs of a new snapshot. Drop those the daemon
+    /// already has and those whose job is gone or no longer accepts changes.
+    fn restore_track_drafts(&mut self) {
+        let mut drafts = std::mem::take(&mut self.track_drafts);
+        let output = self.saved_config.output.clone();
+        drafts.retain(|id, draft| {
+            let index = self.session.ids.iter().position(|other| other == id);
+            let Some(index) = index.filter(|&index| self.is_track_configurable(index)) else {
+                return false;
+            };
+            let job = &mut self.queue.jobs[index];
+            if TrackChoices::of(job) == draft.edited {
+                return false;
+            }
+            let moved = job.remux_only != draft.edited.remux_only;
+            job.track_selection.clone_from(&draft.edited.selection);
+            job.remux_only = draft.edited.remux_only;
+            job.dv_mode = draft.edited.dv_mode;
+            if moved {
+                job.generate_output_path(&output);
+            }
+            true
+        });
+        if !drafts.is_empty() {
+            crate::queue::make_output_paths_unique(&mut self.queue.jobs);
+        }
+        self.track_drafts = drafts;
+    }
+
     pub fn confirm_track_config(&mut self) {
         self.send_track_selection(false);
     }
@@ -1475,6 +1621,7 @@ impl App {
             idx = next;
 
             if self.is_track_configurable(idx) {
+                self.keep_track_draft();
                 self.queue.config_job_index = idx;
                 self.reset_track_config_cursor();
                 return;
@@ -1934,12 +2081,14 @@ pub(crate) mod tests {
         let (mut app, _sent, events) = attached_app();
         app.queue.config_job_index = 1;
         app.current_screen = Screen::TrackConfig;
-        let mut snapshot = snapshot_with(900, false, &["/nonexistent/a.mkv"]);
-        snapshot.queue.ids.truncate(1);
+        app.queue_cursor = 2;
+        let mut snapshot = snapshot_with(900, false, &["/n/x.mkv", "/n/y.mkv", "/n/z.mkv"]);
+        snapshot.queue.ids = vec![101, 102, 103];
 
         feed(&mut app, &events, snapshot);
 
         assert_eq!(app.current_screen, Screen::Queue);
+        assert_eq!(app.queue_cursor, 2);
         assert_eq!(
             app.message.as_deref(),
             Some(t(app.config.language, Msg::JobRemovedByDaemon))
@@ -2631,9 +2780,40 @@ pub(crate) mod tests {
             size: None,
         }];
         app.explorer_index = 0;
-        app.selected_files = vec![PathBuf::from("/m/a.mkv")];
+        app.selected_files = vec![PathBuf::from("/m/a.mkv"), PathBuf::from("/m/b.mkv")];
         app.select_explorer_entry();
         (app, sent, events)
+    }
+
+    #[test]
+    fn enter_adds_only_the_files_marked_with_space() {
+        let entry = |path: &str, is_dir| Entry {
+            path: PathBuf::from(path),
+            is_dir,
+            size: None,
+        };
+        let pending = |app: &App| -> Vec<PathBuf> {
+            let jobs = &app.session.pending;
+            jobs.iter().map(|job| job.path.clone()).collect()
+        };
+        // The marked file is in the open folder or in another one.
+        for marked in ["/m/a.mkv", "/other/a.mkv"] {
+            let (mut app, _sent, _events) = attached_app();
+            app.current_screen = Screen::FileExplorer;
+            app.selection_mode = SelectionMode::File;
+            app.dir_entries = vec![entry("/m/sub", true), entry("/m/b.mkv", false)];
+            app.selected_files = vec![PathBuf::from(marked)];
+
+            app.explorer_index = 0;
+            app.select_explorer_entry();
+            assert_eq!(app.current_screen, Screen::FileExplorer);
+            assert_eq!(app.current_dir, PathBuf::from("/m/sub"));
+
+            app.explorer_index = 1;
+            app.select_explorer_entry();
+            assert_eq!(app.current_screen, Screen::FileConfirm);
+            assert_eq!(pending(&app), [PathBuf::from(marked)]);
+        }
     }
 
     #[test]
@@ -2716,6 +2896,297 @@ pub(crate) mod tests {
         app.queue.config_job_index = 0;
         app.current_screen = Screen::TrackConfig;
         (app, sent, events)
+    }
+
+    /// Jobs with these ids and `status`, named after their id.
+    fn track_snapshot(
+        taken_ms: u64,
+        ids: &[u64],
+        status: &JobStatus,
+    ) -> crate::daemon::client::RemoteSnapshot {
+        let paths: Vec<String> = ids.iter().map(|id| format!("/n/{id}.mkv")).collect();
+        let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+        let mut snapshot = snapshot_with(taken_ms, false, &paths);
+        snapshot.queue.ids = ids.to_vec();
+        for job in &mut snapshot.queue.state.jobs {
+            job.status = status.clone();
+        }
+        snapshot
+    }
+
+    /// Track config open on job 7 of `[7, 9]`, with audio track 3 chosen.
+    fn editing_job_7(
+        status: &JobStatus,
+    ) -> (App, Receiver<ClientRequest>, mpsc::Sender<ClientEvent>) {
+        let (mut app, sent, events) = attached_app();
+        feed(&mut app, &events, track_snapshot(900, &[7, 9], status));
+        app.navigate_to_track_config(0);
+        app.queue.jobs[0].track_selection.audio_indices = vec![3];
+        (app, sent, events)
+    }
+
+    fn audio_of(app: &App, id: u64) -> Vec<usize> {
+        let index = app.session.ids.iter().position(|&o| o == id).unwrap();
+        app.queue.jobs[index].track_selection.audio_indices.clone()
+    }
+
+    #[test]
+    fn track_edits_survive_a_snapshot_after_switching_files() {
+        let waiting = JobStatus::AwaitingConfig;
+        for to_queue in [false, true] {
+            let (mut app, _sent, events) = editing_job_7(&waiting);
+            app.queue.jobs[0].remux_only = true;
+            if to_queue {
+                app.navigate_to_queue();
+            } else {
+                app.step_track_config_job(true);
+            }
+
+            for taken_ms in [901, 902] {
+                feed(
+                    &mut app,
+                    &events,
+                    track_snapshot(taken_ms, &[7, 9], &waiting),
+                );
+            }
+
+            assert_eq!(audio_of(&app, 7), vec![3]);
+            assert!(app.queue.jobs[0].remux_only);
+            assert_eq!(
+                app.queue.jobs[0].output_path,
+                Some(PathBuf::from("/n/7_remux.mkv"))
+            );
+            assert_eq!(audio_of(&app, 9), Vec::<usize>::new());
+            assert!(app.has_track_drafts());
+            assert_ne!(
+                app.message.as_deref(),
+                Some(t(app.config.language, Msg::TracksNotConfirmed))
+            );
+        }
+    }
+
+    #[test]
+    fn keeping_dolby_vision_does_not_outlive_a_switch_to_a_hardware_encoder() {
+        let waiting = JobStatus::AwaitingConfig;
+        let (mut app, sent, events) = attached_app();
+        app.saved_config.encoder = Encoder::SvtAv1;
+        let dolby = |taken_ms| {
+            let mut snapshot = track_snapshot(taken_ms, &[7, 9], &waiting);
+            let job = &mut snapshot.queue.state.jobs[0];
+            job.dv_mode = Some(DvMode::ToHdr10);
+            job.metadata = Some(crate::analyzer::VideoMetadata {
+                width: 3840,
+                height: 2160,
+                hdr_type: HdrType::DolbyVision,
+                dv_profile: Some(8),
+                dv_bl_compat: None,
+                hdr10_static: None,
+                hdr10_plus: false,
+                codec_name: "hevc".into(),
+                frame_rate_num: 24,
+                frame_rate_den: 1,
+                duration_secs: 60.0,
+            });
+            snapshot
+        };
+        feed(&mut app, &events, dolby(900));
+        app.navigate_to_track_config(0);
+        app.queue.jobs[0].dv_mode = Some(DvMode::KeepDolbyVision);
+        app.navigate_to_queue();
+
+        app.saved_config.encoder = Encoder::Nvenc;
+        feed(&mut app, &events, dolby(901));
+        app.navigate_to_track_config(0);
+        app.confirm_track_config();
+
+        assert_eq!(app.queue.jobs[0].dv_mode, Some(DvMode::ToHdr10));
+        let requests = sent_requests(&sent);
+        let Some(ClientRequest::SetTracks(body)) = requests.last() else {
+            panic!("expected SetTracks, got {requests:?}");
+        };
+        assert_eq!(
+            body["dv_mode"],
+            json!(crate::daemon::api::dv_mode_name(DvMode::ToHdr10))
+        );
+    }
+
+    #[test]
+    fn a_draft_the_daemon_already_has_is_dropped() {
+        let waiting = JobStatus::AwaitingConfig;
+        let (mut app, _sent, events) = editing_job_7(&waiting);
+        app.navigate_to_queue();
+
+        let mut applied = track_snapshot(901, &[7, 9], &JobStatus::Ready);
+        applied.queue.state.jobs[0].track_selection.audio_indices = vec![3];
+        feed(&mut app, &events, applied);
+
+        assert!(!app.has_track_drafts());
+    }
+
+    #[test]
+    fn a_file_finished_while_its_tracks_are_open_gives_no_advice_to_reopen_it() {
+        let (mut app, _sent, events) = editing_job_7(&JobStatus::Ready);
+        app.clear_message();
+        let mut finished = track_snapshot(901, &[7, 9], &JobStatus::Ready);
+        finished.queue.state.jobs[0].status = JobStatus::Done;
+        feed(&mut app, &events, finished);
+
+        assert!(matches!(app.queue.jobs[0].status, JobStatus::Done));
+        app.navigate_to_queue();
+        assert_eq!(app.message, None);
+        assert!(!app.has_track_drafts());
+    }
+
+    #[test]
+    fn undoing_a_track_edit_later_removes_the_draft() {
+        let waiting = JobStatus::AwaitingConfig;
+        let (mut app, _sent, events) = editing_job_7(&waiting);
+        app.navigate_to_queue();
+        feed(&mut app, &events, track_snapshot(901, &[7, 9], &waiting));
+
+        app.navigate_to_track_config(0);
+        app.queue.jobs[0].track_selection.audio_indices.clear();
+        feed(&mut app, &events, track_snapshot(902, &[7, 9], &waiting));
+        assert_eq!(audio_of(&app, 7), Vec::<usize>::new());
+        app.navigate_to_queue();
+
+        assert!(!app.has_track_drafts());
+    }
+
+    #[test]
+    fn returning_to_the_queue_keeps_the_highlighted_file() {
+        let waiting = JobStatus::AwaitingConfig;
+        let (mut app, _sent, events) = attached_app();
+        feed(&mut app, &events, track_snapshot(900, &[7, 8, 9], &waiting));
+        app.navigate_to_queue();
+        app.queue_cursor = 2;
+
+        app.configure_next_job();
+        assert_eq!(app.queue.config_job_index, 2);
+        app.navigate_to_queue();
+        assert_eq!(app.queue_cursor, 2);
+
+        app.configure_next_job();
+        app.step_track_config_job(false);
+        app.navigate_to_queue();
+        assert_eq!(app.queue_cursor, 1);
+
+        app.navigate_to_home();
+        app.navigate_to_queue();
+        assert_eq!(app.queue_cursor, 1);
+
+        app.queue_cursor = 2;
+        app.navigate_to_home();
+        app.queue.jobs.truncate(1);
+        app.navigate_to_queue();
+        assert_eq!(app.queue_cursor, 0);
+        app.queue.jobs.clear();
+        app.navigate_to_queue();
+        assert_eq!(app.queue_cursor, 0);
+    }
+
+    #[test]
+    fn a_track_draft_follows_its_job_when_the_queue_reorders() {
+        let waiting = JobStatus::AwaitingConfig;
+        let (mut app, _sent, events) = editing_job_7(&waiting);
+        app.navigate_to_queue();
+
+        feed(&mut app, &events, track_snapshot(901, &[9, 7], &waiting));
+        assert_eq!(audio_of(&app, 7), vec![3]);
+        assert_eq!(audio_of(&app, 9), Vec::<usize>::new());
+
+        feed(&mut app, &events, track_snapshot(902, &[9], &waiting));
+        assert_eq!(audio_of(&app, 9), Vec::<usize>::new());
+        assert!(!app.has_track_drafts());
+    }
+
+    #[test]
+    fn an_unedited_job_takes_the_daemons_choices() {
+        let waiting = JobStatus::AwaitingConfig;
+        let (mut app, _sent, events) = attached_app();
+        feed(&mut app, &events, track_snapshot(900, &[7, 9], &waiting));
+        app.navigate_to_track_config(0);
+        app.navigate_to_queue();
+
+        let mut newer = track_snapshot(901, &[7, 9], &waiting);
+        newer.queue.state.jobs[0].track_selection.audio_indices = vec![5];
+        feed(&mut app, &events, newer);
+
+        assert_eq!(audio_of(&app, 7), vec![5]);
+    }
+
+    #[test]
+    fn a_daemon_restart_drops_track_drafts() {
+        let waiting = JobStatus::AwaitingConfig;
+        let (mut app, _sent, events) = editing_job_7(&waiting);
+        app.navigate_to_queue();
+
+        let mut restarted = track_snapshot(901, &[7, 9], &waiting);
+        restarted.instance = remote(&app).instance + 1;
+        feed(&mut app, &events, restarted);
+
+        assert!(!app.has_track_drafts());
+        assert_eq!(audio_of(&app, 7), Vec::<usize>::new());
+        assert_eq!(
+            app.message.as_deref(),
+            Some(t(app.config.language, Msg::DaemonRestartedEditDiscarded))
+        );
+    }
+
+    #[test]
+    fn confirming_or_starting_a_job_drops_its_draft() {
+        let waiting = JobStatus::AwaitingConfig;
+        for apply_to_remaining in [false, true] {
+            let (mut app, _sent, events) = editing_job_7(&waiting);
+            app.step_track_config_job(true);
+            app.queue.jobs[1].track_selection.audio_indices = vec![4];
+            app.send_track_selection(apply_to_remaining);
+            reply(
+                &mut app,
+                &events,
+                RequestKind::SetTracks,
+                Ok(json!({"applied": 2})),
+            );
+            // The other file keeps its draft unless it was confirmed too.
+            assert_eq!(app.has_track_drafts(), !apply_to_remaining);
+            assert_eq!(audio_of(&app, 7), vec![3]);
+            assert_eq!(app.current_screen == Screen::Queue, apply_to_remaining);
+        }
+
+        let (mut app, _sent, events) = editing_job_7(&waiting);
+        app.navigate_to_queue();
+        let encoding = JobStatus::Encoding { progress: 1.0 };
+        feed(&mut app, &events, track_snapshot(901, &[7, 9], &encoding));
+        assert_eq!(audio_of(&app, 7), Vec::<usize>::new());
+        assert!(!app.has_track_drafts());
+    }
+
+    #[test]
+    fn refused_track_choices_are_kept_with_the_reason() {
+        let waiting = JobStatus::AwaitingConfig;
+        let (mut app, _sent, events) = editing_job_7(&waiting);
+        app.confirm_track_config();
+        reply(&mut app, &events, RequestKind::SetTracks, http_error("no"));
+        feed(&mut app, &events, track_snapshot(901, &[7, 9], &waiting));
+
+        assert_eq!(app.current_screen, Screen::Queue);
+        assert_eq!(audio_of(&app, 7), vec![3]);
+        assert_eq!(app.message.as_deref(), Some("no"));
+    }
+
+    #[test]
+    fn leaving_a_ready_job_with_changes_says_they_are_not_applied() {
+        let (mut app, _sent, _events) = editing_job_7(&JobStatus::Ready);
+        app.navigate_to_queue();
+        assert_eq!(
+            app.message.as_deref(),
+            Some(t(app.config.language, Msg::TracksNotConfirmed))
+        );
+
+        app.clear_message();
+        app.navigate_to_track_config(1);
+        app.navigate_to_queue();
+        assert_eq!(app.message, None);
     }
 
     #[test]
