@@ -734,7 +734,7 @@ fn run_app(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, app: &mut App)
                     || (compact && key.code == KeyCode::Char('q') && app.confirm_dialog.is_none());
                 if quit_request {
                     app.request_exit();
-                } else if !(app.config_edit_buffer.is_some() && is_shortcut_char(key)) {
+                } else if !(app.is_typing() && is_shortcut_char(key)) {
                     handle_key(app, key.code);
                 }
             }
@@ -780,13 +780,13 @@ fn handle_key(app: &mut App, key: KeyCode) {
         return;
     }
 
-    // Global quit shortcut, available on every screen. Suppressed while typing
-    // in a Configuration text field, where 'q' is an ordinary character.
-    if key == KeyCode::Char('q') && app.config_edit_buffer.is_none() {
+    // Global quit shortcut, available on every screen. Suppressed while typing,
+    // when 'q' is an ordinary character.
+    if key == KeyCode::Char('q') && !app.is_typing() {
         app.request_exit();
         return;
     }
-    if key == KeyCode::Char('?') && app.config_edit_buffer.is_none() {
+    if key == KeyCode::Char('?') && !app.is_typing() {
         app.help_open = true;
         return;
     }
@@ -866,7 +866,11 @@ fn allowed_while_unreachable(app: &App, key: KeyCode) -> bool {
         ))
     );
     local_confirm
-        || (key == KeyCode::Char('?') && app.config_edit_buffer.is_none())
+        || (key == KeyCode::Char('?') && !app.is_typing())
+        // Searching only moves the cursor.
+        || (app.current_screen == Screen::FileExplorer
+            && app.confirm_dialog.is_none()
+            && (key == KeyCode::Char('/') || app.explorer_search.is_some()))
         || matches!(
             key,
             KeyCode::Up
@@ -1025,9 +1029,22 @@ fn handle_explorer_key(app: &mut App, key: KeyCode) {
         return;
     }
     app.clear_message();
+    if app.explorer_search.is_some() {
+        match key {
+            KeyCode::Esc => app.end_explorer_search(false),
+            KeyCode::Enter => app.end_explorer_search(true),
+            KeyCode::Up => app.step_explorer_search(false),
+            KeyCode::Down => app.step_explorer_search(true),
+            KeyCode::Backspace => app.edit_explorer_search(|text| {
+                text.pop();
+            }),
+            KeyCode::Char(c) => app.edit_explorer_search(|text| text.push(c)),
+            _ => {}
+        }
+        return;
+    }
     if let Some(row) = list_jump(key, app.explorer_index, app.dir_entries.len(), true) {
-        app.explorer_index = row;
-        app.explorer_list_state.select(Some(row));
+        app.explorer_move_to(row);
         return;
     }
 
@@ -1041,6 +1058,8 @@ fn handle_explorer_key(app: &mut App, key: KeyCode) {
                 app.navigate_to_home();
             }
         }
+        KeyCode::Char('/') => app.start_explorer_search(),
+        KeyCode::Char('.') => app.toggle_hidden(),
         KeyCode::Up | KeyCode::Char('k') => app.explorer_move_up(),
         KeyCode::Down | KeyCode::Char('j') => app.explorer_move_down(),
         KeyCode::Enter => match app.selection_mode {
@@ -1078,6 +1097,7 @@ fn handle_file_confirm_key(app: &mut App, key: KeyCode) {
     match key {
         KeyCode::Esc => app.cancel_file_confirm(),
         KeyCode::Enter => app.confirm_queued_files(),
+        KeyCode::Char('x') | KeyCode::Delete => app.remove_reviewed_file(),
         KeyCode::Up | KeyCode::Char('k') if app.file_confirm_scroll > 0 => {
             app.file_confirm_scroll -= 1;
         }
@@ -3022,12 +3042,15 @@ mod tests {
         assert_eq!(app.config_edit_buffer, None);
 
         handle_config_key(&mut app, KeyCode::Char('b'));
-        events
-            .send(daemon::client::ClientEvent::Reply {
-                request: daemon::client::RequestKind::Browse,
-                result: Ok(serde_json::json!({"path": root, "dirs": [{"name": "picked"}]})),
-            })
-            .unwrap();
+        // One reply for each time the browser was opened.
+        for _ in 0..2 {
+            events
+                .send(daemon::client::ClientEvent::Reply {
+                    request: daemon::client::RequestKind::Browse,
+                    result: Ok(serde_json::json!({"path": root, "dirs": [{"name": "picked"}]})),
+                })
+                .unwrap();
+        }
         app.process_client_events();
         app.explorer_index = app
             .dir_entries

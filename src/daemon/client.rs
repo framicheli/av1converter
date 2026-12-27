@@ -6,6 +6,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -438,12 +439,33 @@ fn percent_encode(s: &str) -> String {
 fn perform(client: &DaemonClient, request: ClientRequest) -> Result<Value, ClientError> {
     let mut reply = Value::Null;
     let mut added = 0;
+    let several_files = matches!(request, ClientRequest::Add { .. });
+    let mut refused: Vec<(u16, String)> = Vec::new();
     for (path, body) in request.calls() {
-        reply = match body {
-            Some(body) => client.post(&path, &body)?,
-            None => client.get(&path)?,
+        let answer = match &body {
+            Some(body) => client.post(&path, body),
+            None => client.get(&path),
+        };
+        reply = match (answer, body) {
+            // One file the daemon refuses must not hold back the others.
+            (Err(ClientError::Http { status, error }), Some(body))
+                if several_files && status != 401 && status < 500 =>
+            {
+                let file = Path::new(body["path"].as_str().unwrap_or_default());
+                let name = file.file_name().unwrap_or_default().to_string_lossy();
+                refused.push((status, format!("{name}: {error}")));
+                continue;
+            }
+            (answer, _) => answer?,
         };
         added += reply["added"].as_u64().unwrap_or(0);
+    }
+    let others = refused.len().saturating_sub(1);
+    if let Some((status, mut error)) = refused.into_iter().next() {
+        if others > 0 {
+            error = format!("{error} (+{others})");
+        }
+        return Err(ClientError::Http { status, error });
     }
     if reply.get("added").is_some() {
         reply["added"] = json!(added);
@@ -1007,7 +1029,7 @@ mod tests {
     }
 
     #[test]
-    fn add_posts_each_file_in_order_and_stops_at_the_first_error() {
+    fn add_posts_each_file_in_order_and_names_those_refused() {
         let dir = std::env::temp_dir().join(format!("av1c-client-add-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("a temp dir");
         let (a, b) = (dir.join("a.mkv"), dir.join("b.mkv"));
@@ -1017,12 +1039,17 @@ mod tests {
         let (addr, shutdown, handles) = real_server(&shared);
         let client = DaemonClient::new(addr, TOKEN.to_string());
 
-        let paths = [&a, &dir.join("missing.mkv"), &b]
+        let missing = [dir.join("missing.mkv"), dir.join("gone.mkv")];
+        let paths = [&a, &missing[0], &missing[1], &b]
             .map(|p| p.to_string_lossy().into_owned())
             .to_vec();
         let result = perform(&client, ClientRequest::Add { paths });
 
-        assert!(matches!(result, Err(ClientError::Http { status: 400, .. })));
+        let Err(ClientError::Http { status: 400, error }) = result else {
+            panic!("expected a refusal, got {result:?}");
+        };
+        assert!(error.starts_with("missing.mkv: "), "{error}");
+        assert!(error.ends_with(" (+1)"), "{error}");
         let queued: Vec<String> = lock(&shared)
             .queue
             .state
@@ -1030,7 +1057,7 @@ mod tests {
             .iter()
             .map(|job| job.path.file_name().unwrap().to_string_lossy().into_owned())
             .collect();
-        assert_eq!(queued, vec!["a.mkv".to_string()]);
+        assert_eq!(queued, ["a.mkv", "b.mkv"]);
         stop_server(&shutdown, handles);
         let _ = std::fs::remove_dir_all(&dir);
     }

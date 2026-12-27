@@ -47,7 +47,7 @@ pub(super) fn page(
 /// The usable shortcuts, with the help key before going back and quitting.
 pub(super) fn footer(app: &App, width: u16, keys: &[(&'static str, Msg)]) -> Vec<Line<'static>> {
     let mut keys = usable(app, keys);
-    if app.config_edit_buffer.is_none() {
+    if !app.is_typing() {
         let end = keys.iter().position(|(key, _)| matches!(*key, "Esc" | "q"));
         keys.insert(end.unwrap_or(keys.len()), ("?", Msg::Help));
     }
@@ -60,9 +60,10 @@ pub(super) fn usable(app: &App, keys: &[(&'static str, Msg)]) -> Vec<(&'static s
     keys.iter()
         .filter(|(key, _)| {
             !app.daemon_blocked()
+                || (*key == "Enter" && app.explorer_search.is_some())
                 || matches!(
                     *key,
-                    "↑↓" | "←→" | "Tab" | "Home/End" | "PgUp/PgDn" | "Esc" | "q"
+                    "↑↓" | "←→" | "Tab" | "Home/End" | "PgUp/PgDn" | "/" | "Esc" | "q"
                 )
         })
         .copied()

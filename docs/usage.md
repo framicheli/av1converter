@@ -62,8 +62,8 @@ These settings are in the same **Appearance** group. They preview, save and disc
 ## Workflow
 
 1. **Home menu** — Open a single file, a folder, or a folder recursively; rip a DVD or Blu-ray; or go to Configuration. Encodes and analysis use the saved configuration; edits on the Configuration screen take effect once saved.
-2. **Selection** — Navigate with arrow keys. For a file, `Enter` picks it; to add several, mark them with `Space`, then `Enter` on any file continues with only the marked ones. For a folder, `Enter` opens it and `Space` selects the highlighted subfolder, or the open folder when the cursor is on `..` or a file. For a disc, pick the drive (skipped when there is only one), or open a disc folder or `.iso` image, then toggle titles with `Space`; extraction feeds the same steps below.
-3. **File review** — Confirm the list of files found (multiple files or a folder only; a single file skips this step).
+2. **Selection** — Navigate with arrow keys, or press `/` to search the open folder. Hidden files and folders are listed only after you press `.`. For a file, `Enter` picks it; to add several, mark them with `Space`, then `Enter` on any file continues with only the marked ones. For a folder, `Enter` opens it and `Space` selects the highlighted subfolder, or the open folder when the cursor is on `..` or a file. For a disc, pick the drive (skipped when there is only one), or open a disc folder or `.iso` image, then toggle titles with `Space`; extraction feeds the same steps below.
+3. **File review** — Confirm the list of files found (multiple files or a folder only; a single file skips this step). `x` takes the highlighted file off the list.
 4. **Analysis** — Each file is probed for its streams, resolution and HDR format.
 5. **Track configuration** — Select audio and subtitle tracks to include (see [Subtitle files](#subtitle-files)), and switch the per-file mode (encode or demux/remux) with `r`. Encoding starts as soon as the first file is confirmed. Configure the others while it runs, or apply your choices to all waiting files with `A`. `Esc` returns to the queue and leaves unconfirmed jobs waiting. Choices you have not confirmed are kept in this terminal while you visit other files or screens, until the TUI or the daemon restarts; a file already confirmed encodes with its confirmed choices.
 6. **Encoding and VMAF verification** — Watch progress in the queue or press `a` to add more files, folders or a disc. Cancel the disc rip with `D`, the analysis with `A` or the encode with `E`. Each asks for confirmation. `Esc` goes back to Home and cancels nothing. Cancelling analysis leaves files already analysed in the queue. The daemon can [delete the source](#source-deletion) only if both the mean and minimum sampled-frame VMAF scores pass.
@@ -79,7 +79,7 @@ Home shows connection status, a queue summary and the encoder and VMAF settings.
 - **Files** lists each job’s stage. Long filenames are shortened in the middle to keep extensions and episode numbers visible. Move with `↑` / `↓` or `k` / `j` without changing the running job.
 - **Selected file** shows the highlighted file’s progress, available media information or result. Use `PgUp` / `PgDn` for long errors. The pane sits beside the list at 108 columns or more and below it on narrower terminals.
 
-The footer shows the available actions, and `?` lists every key of the current screen. Track configuration keeps its less common keys, such as `r` and `d`, in that list only. Other screens use the same layout: connection status and messages at the top, keys that apply to the current row at the bottom. While the daemon is unreachable, only navigation, `?`, `Esc` and `q` are offered. Disc titles and Finish also place details beside the list at 108 columns or more. Track configuration places audio and subtitles side by side at 120 columns or more.
+The footer shows the available actions, and `?` lists every key of the current screen. Track configuration keeps its less common keys, such as `r` and `d`, in that list only. Other screens use the same layout: connection status and messages at the top, keys that apply to the current row at the bottom. While the daemon is unreachable, only navigation, searching the open folder, `?`, `Esc` and `q` are offered. Disc titles and Finish also place details beside the list at 108 columns or more. Track configuration places audio and subtitles side by side at 120 columns or more.
 
 On the queue, `Enter` confirms pending tracks or opens the summary once all jobs have finished and work has stopped.
 
@@ -182,10 +182,13 @@ A kept source says why: in the queue and Finish screens, and in the log.
 | `Enter` | Everywhere | Select / Confirm; on the queue, configure the highlighted waiting job or the first job waiting for tracks. `Enter Continue` opens the summary only when the queue is nonempty, all jobs have finished and no work is active |
 | `a` | Disc titles | Select every title, or clear them |
 | `Space` | Selection, disc titles, track config | Select the highlighted or open folder, toggle a disc title, toggle the highlighted track |
-| `?` | Everywhere | List every key the current screen accepts. `?`, `Esc`, `q` or `Enter` closes the list |
+| `?` | Everywhere, except while typing | List every key the current screen accepts. `?`, `Esc`, `q` or `Enter` closes the list |
 | `Esc` | Everywhere | Go back; on the queue, open Home without cancelling anything |
 | `Home` / `End` | File browser, file review, disc drives and titles, queue, finish, Dependencies | First / last row |
 | `PgUp` / `PgDn` | File browser, file review | Move 10 rows |
+| `/` | File browser | Search the open folder by name. `↑` / `↓` go to the previous / next match, `Enter` ends the search on the current row and `Esc` returns to where it started |
+| `.` | File browser | Show or hide hidden files and folders until you close the TUI |
+| `x` / `Delete` | File review | Take the highlighted file off the list |
 | `PgUp` / `PgDn` | Queue, finish, disc titles | Scroll the detail pane |
 | `K` | Queue | Move the highlighted waiting job up |
 | `a` | Queue | Add files, folders or a disc (opens Home; `Esc` returns to the queue while jobs are listed or work is active, even before the first disc title arrives) |
@@ -208,7 +211,7 @@ A kept source says why: in the queue and Finish screens, and in the log.
 | `1` / `2` | Dolby Vision dialog | Pick an option; `↑`/`↓` or `Tab` then `Enter` also work. `Esc` keeps the current choice, or applies the recommended one when there is none yet |
 | `y` / `n` | Confirmation dialogs | Answer yes / no |
 | `←` / `h`, `→` / `l`, `Enter` | Confirmation dialogs | Highlight Yes or No, then answer with the highlighted one (No unless changed) |
-| `q`, `Ctrl+C` | Everywhere | Close this client. It asks first only if you would lose unsaved settings, files in review or track choices you have not confirmed. Changes you have just confirmed are sent before it closes; if that takes a while, `Ctrl+C` stops waiting. Active work continues, and a message after closing says so. `q` is ignored while editing text. |
+| `q`, `Ctrl+C` | Everywhere | Close this client. It asks first only if you would lose unsaved settings, files in review or track choices you have not confirmed. Changes you have just confirmed are sent before it closes; if that takes a while, `Ctrl+C` stops waiting. Active work continues, and a message after closing says so. `q` is ordinary text while you edit a setting or search. |
 
 ## Encoding presets
 

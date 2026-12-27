@@ -5,9 +5,10 @@ use crate::i18n::{Msg, t};
 use crate::utils::format_file_size;
 use ratatui::{Frame, style::Style, widgets::ListItem};
 
-pub(super) const KEYS: [(&str, Msg); 4] = [
+pub(super) const KEYS: [(&str, Msg); 5] = [
     ("↑↓", Msg::Navigate),
     ("Enter", Msg::Proceed),
+    ("x", Msg::RemoveFromList),
     ("Esc", Msg::Back),
     ("q", Msg::Quit),
 ];
@@ -16,12 +17,12 @@ pub fn render_file_confirm(f: &mut Frame, app: &mut App) {
     let palette = app.palette;
     let area = dashboard::page(f, app, Msg::ConfirmSelection, &KEYS, 8);
     let batch = &app.queue.jobs[app.batch_start.min(app.queue.jobs.len())..];
-    let total_size: u64 = batch.iter().filter_map(|j| j.source_size).sum();
+    // Files only the daemon can read have no size here.
+    let total_size: Option<u64> = batch.iter().map(|job| job.source_size).sum();
+    let total_size = total_size.map_or_default(|size| format!("· {} ", format_file_size(size)));
     let count =
         t(app.config.language, Msg::FilesSelectedCount).replace("{n}", &batch.len().to_string());
-    let panel = palette
-        .block(true)
-        .title(format!(" {count} · {} ", format_file_size(total_size)));
+    let panel = palette.block(true).title(format!(" {count} {total_size}"));
     app.file_confirm_list_state
         .select(Some(app.file_confirm_scroll));
     dashboard::rows(

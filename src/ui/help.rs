@@ -34,6 +34,14 @@ pub fn screen_keys(app: &App) -> Vec<(&'static str, Msg)> {
         }
         _ => &[("Home/End", Msg::FirstLast)],
     };
+    if let Some(search) = keys.iter().position(|(key, _)| *key == "/") {
+        let hidden = if app.show_hidden {
+            Msg::HideHidden
+        } else {
+            Msg::ShowHidden
+        };
+        keys.insert(search + 1, (".", hidden));
+    }
     if let Some(arrows) = keys.iter().position(|(key, _)| *key == "↑↓") {
         for (n, jump) in jumps.iter().enumerate() {
             keys.insert(arrows + 1 + n, *jump);

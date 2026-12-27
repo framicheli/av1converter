@@ -621,6 +621,100 @@ fn an_install_address_wider_than_the_screen_is_shown_in_full() {
 }
 
 #[test]
+fn the_file_picker_names_what_enter_does() {
+    let mut app = routes()
+        .into_iter()
+        .find(|app| app.current_screen == Screen::FileExplorer)
+        .unwrap();
+    app.selection_mode = SelectionMode::File;
+    let entry = |path: &str, is_dir| Entry {
+        path: path.into(),
+        is_dir,
+        size: None,
+    };
+    app.dir_entries = vec![
+        entry("..", true),
+        entry("/m/a", true),
+        entry("/m/b.mkv", false),
+    ];
+    for (row, video) in [(0, false), (1, false), (2, true)] {
+        app.explorer_index = row;
+        let keys = super::help::screen_keys(&app);
+        let enter = if video {
+            Msg::Proceed
+        } else {
+            Msg::OpenFolderAction
+        };
+        assert!(keys.contains(&("Enter", enter)), "row {row}: {keys:?}");
+        assert_eq!(
+            keys.iter().any(|(key, _)| *key == "Space"),
+            video,
+            "row {row}"
+        );
+        assert!(keys.contains(&(".", Msg::ShowHidden)));
+        assert!(keys.contains(&("/", Msg::Search)));
+    }
+    app.show_hidden = true;
+    assert!(super::help::screen_keys(&app).contains(&(".", Msg::HideHidden)));
+}
+
+#[test]
+fn the_search_text_is_shown_with_its_own_keys() {
+    let mut app = routes()
+        .into_iter()
+        .find(|app| app.current_screen == Screen::FileExplorer)
+        .unwrap();
+    app.selection_mode = SelectionMode::File;
+    app.selected_files.push("film.mkv".into());
+    for lang in Language::ALL {
+        app.config.language = lang;
+        app.saved_config.language = lang;
+        app.explorer_search = None;
+        let text = draw(&mut app, 60, 21);
+        assert!(
+            text.contains(&format!("/ {}", t(lang, Msg::Search))),
+            "{text}"
+        );
+        for (typed, shown) in [
+            ("two w", "/two w|".to_string()),
+            (&"é".repeat(90), "éé|".into()),
+        ] {
+            app.explorer_search = Some((typed.to_string(), 0));
+            let text = draw(&mut app, 60, 21);
+            assert!(text.contains(&shown), "{text}");
+            assert_shows(&app, &text, &[Msg::Confirm, Msg::Cancel]);
+            assert!(
+                !text.contains(&format!("? {}", t(lang, Msg::Help))),
+                "{text}"
+            );
+            assert!(!text.contains(t(lang, Msg::Quit)), "{text}");
+            app.session.reachable = false;
+            let text = draw(&mut app, 60, 21);
+            assert_shows(&app, &text, &[Msg::Confirm, Msg::Cancel]);
+            app.session.reachable = true;
+        }
+    }
+}
+
+#[test]
+fn an_unknown_size_is_not_shown_as_zero() {
+    let mut app = crate::app::tests::empty_app();
+    app.current_screen = Screen::FileConfirm;
+    let sized = |size| {
+        let mut job = EncodingJob::new("a.mkv".into());
+        job.source_size = size;
+        job
+    };
+    app.queue.jobs = vec![sized(Some(1 << 30)), sized(Some(1 << 30))];
+    assert!(draw(&mut app, 60, 21).contains("2.00 GiB"));
+    app.queue.jobs[0].source_size = None;
+    let text = draw(&mut app, 60, 21);
+    let title = text.lines().find(|line| line.contains("2 files selected"));
+    let title = title.expect("the file count");
+    assert!(!title.contains('·') && !title.contains("iB"), "{text}");
+}
+
+#[test]
 fn the_exit_prompt_names_everything_that_would_be_lost() {
     let mut app = crate::app::tests::empty_app();
     app.confirm_dialog = Some((ConfirmAction::ExitApp, false));

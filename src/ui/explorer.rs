@@ -36,6 +36,10 @@ pub fn render_explorer(f: &mut Frame, app: &mut App) {
             palette.heading(),
         ));
     }
+    if let Some((text, _)) = &app.explorer_search {
+        let text = truncate_path_start(text, usize::from(area.width / 2));
+        panel = panel.title_bottom(Line::styled(format!(" /{text}| "), palette.key_hint()));
+    }
     let mut state = app.explorer_list_state;
     dashboard::rows(
         f,
@@ -54,25 +58,32 @@ pub(super) fn explorer_keys(app: &App) -> Vec<(&'static str, Msg)> {
     if app.folder_scan_active() {
         return vec![("Esc", Msg::Cancel), ("q", Msg::Quit)];
     }
+    if app.explorer_search.is_some() {
+        return vec![
+            ("↑↓", Msg::Navigate),
+            ("Enter", Msg::Confirm),
+            ("Esc", Msg::Cancel),
+        ];
+    }
     let entry = app.dir_entries.get(app.explorer_index);
     let (enter, space) = match app.selection_mode {
-        SelectionMode::File => (Msg::Proceed, Msg::Toggle),
+        SelectionMode::File if entry.is_some_and(|entry| !entry.is_dir) => {
+            (Msg::Proceed, Some(Msg::Toggle))
+        }
+        SelectionMode::File => (Msg::OpenFolderAction, None),
         SelectionMode::DiscFolder if entry.is_some_and(|entry| is_iso(&entry.path)) => {
-            (Msg::DiscScanThisImage, Msg::DiscScanThisImage)
+            (Msg::DiscScanThisImage, Some(Msg::DiscScanThisImage))
         }
-        SelectionMode::DiscFolder => (Msg::OpenFolderAction, Msg::DiscScanThisFolder),
+        SelectionMode::DiscFolder => (Msg::OpenFolderAction, Some(Msg::DiscScanThisFolder)),
         _ if entry.is_some_and(|entry| entry.is_dir && !entry.is_parent()) => {
-            (Msg::OpenFolderAction, Msg::SelectThisFolder)
+            (Msg::OpenFolderAction, Some(Msg::SelectThisFolder))
         }
-        _ => (Msg::OpenFolderAction, Msg::SelectCurrentFolder),
+        _ => (Msg::OpenFolderAction, Some(Msg::SelectCurrentFolder)),
     };
-    vec![
-        ("↑↓", Msg::Navigate),
-        ("Enter", enter),
-        ("Space", space),
-        ("Esc", Msg::Back),
-        ("q", Msg::Quit),
-    ]
+    let mut keys = vec![("↑↓", Msg::Navigate), ("Enter", enter)];
+    keys.extend(space.map(|space| ("Space", space)));
+    keys.extend([("/", Msg::Search), ("Esc", Msg::Back), ("q", Msg::Quit)]);
+    keys
 }
 
 /// Fit a path to terminal-cell width, preserving its trailing component.

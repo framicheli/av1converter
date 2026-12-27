@@ -11,6 +11,8 @@
 - A file that your FFmpeg cannot decode now stops at analysis with the reason and, where available, the install command, instead of failing when the encode starts. **Dependencies** lists the HEVC, H.264 and VC-1 decoders, and on Fedora its command replaces `ffmpeg-free` with the full build. AV1 files copied without re-encoding are unaffected.
 - Track configuration warns when a file has audio tracks but none is selected.
 - Press `?` on any screen to list every key it accepts. Track configuration now shows its less common keys only there, so its footer stays short.
+- Press `/` in the file browser to search the open folder by name. `↑` and `↓` move between matches.
+- Press `x` or `Delete` in file review to take a file off the list before adding the rest.
 - `Home` and `End` jump to the first or last row of file, disc, queue, result and Dependencies lists. `PgUp` and `PgDn` move 10 rows in the file browser and file review.
 
 ### Changed
@@ -21,6 +23,8 @@
 - The terminal UI defaults to Tokyo Night with rounded borders across screens and dialogs on truecolor and 256-color terminals. Basic terminals keep their own foreground and background colors.
 - Saving a newly selected encoder that FFmpeg does not include now shows a warning.
 - Quitting asks for confirmation only if you would lose unsaved settings, files in review or unconfirmed track choices. It waits for changes you have just confirmed to reach the daemon. If work is still running, a message after closing says that it continues.
+- Going up in the file browser highlights the folder you left. If the daemon refuses a folder, the current one stays open.
+- The file browser no longer lists hidden files and folders. Press `.` to show or hide them.
 - Settings says that **Run at Startup** applies immediately, without saving.
 - All terminal sessions share the daemon’s queue. Leaving track configuration keeps the job waiting, and closing a terminal leaves staged rips intact.
 - Building from source now requires Rust 1.100.
@@ -33,6 +37,9 @@
 - In the file picker, `Enter` adds only the files marked with `Space`. It no longer adds the highlighted file as well.
 - Returning to the queue keeps the highlighted file instead of jumping to the first one. After Track configuration, the file you were on is highlighted.
 - Settings can no longer be changed while the daemon is unreachable.
+- The file browser no longer offers `Enter Proceed` and `Space Toggle` on folders.
+- When you add several files and the daemon refuses one, the others are still added and the message names the refused file.
+- File review shows the total size only if it knows the size of every file.
 - Moving up in Settings and Dependencies moves the cursor before the list scrolls.
 - Finish no longer reports success for a job that is still running, and says that the source was kept when verification fails.
 - Settings always shows the Picture and Rate factors headings, whichever encoder is selected.

@@ -474,6 +474,10 @@ pub enum Msg {
     DepCopyCommand,
     DepCopied,
     DepNoCommand,
+    ShowHidden,
+    HideHidden,
+    Search,
+    RemoveFromList,
     WorkContinues,
     FinishingRequests,
     ExitAppAllPrompt,
@@ -2097,6 +2101,38 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
                 "Ungespeicherte Einstellungen und nicht bestätigte Dateien oder Spuren gehen verloren. Trotzdem beenden?"
             }
             Zh => "未保存的设置以及未确认的文件或轨道选择将丢失。仍要退出吗？",
+        },
+        Msg::ShowHidden => match lang {
+            En => "Show hidden",
+            It => "Mostra nascosti",
+            Es => "Mostrar ocultos",
+            Fr => "Afficher les masqués",
+            De => "Versteckte zeigen",
+            Zh => "显示隐藏项",
+        },
+        Msg::HideHidden => match lang {
+            En => "Hide hidden",
+            It => "Nascondi nascosti",
+            Es => "Ocultar ocultos",
+            Fr => "Masquer les masqués",
+            De => "Versteckte ausblenden",
+            Zh => "隐藏隐藏项",
+        },
+        Msg::Search => match lang {
+            En => "Search",
+            It => "Cerca",
+            Es => "Buscar",
+            Fr => "Rechercher",
+            De => "Suchen",
+            Zh => "搜索",
+        },
+        Msg::RemoveFromList => match lang {
+            En => "Remove from list",
+            It => "Togli dall’elenco",
+            Es => "Quitar de la lista",
+            Fr => "Retirer de la liste",
+            De => "Aus der Liste entfernen",
+            Zh => "从列表中移除",
         },
         Msg::Help => match lang {
             En => "Help",
@@ -4079,6 +4115,10 @@ mod tests {
     /// Every message the app can display. The coverage tests walk this list;
     /// a new variant must be added here to be checked.
     const ALL_MESSAGES: &[Msg] = &[
+        Msg::ShowHidden,
+        Msg::HideHidden,
+        Msg::Search,
+        Msg::RemoveFromList,
         Msg::WorkContinues,
         Msg::FinishingRequests,
         Msg::ExitAppAllPrompt,

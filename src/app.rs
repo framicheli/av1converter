@@ -13,6 +13,7 @@ use crate::utils::DependencyStatus;
 use ratatui::widgets::ListState;
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::time::Instant;
@@ -257,6 +258,17 @@ pub struct App {
     // File explorer
     pub current_dir: PathBuf,
     pub dir_entries: Vec<Entry>,
+    /// Name to highlight in the next listing: the folder just left, or the
+    /// entry highlighted before a reload.
+    explorer_return: Option<OsString>,
+    /// The open folder is being left for one the daemon has yet to list.
+    explorer_opening: bool,
+    /// Folder requests without a reply. Only the last reply counts.
+    explorer_requests: usize,
+    /// Hidden files and folders are listed too.
+    pub show_hidden: bool,
+    /// Search text in the open folder and the row it started from.
+    pub explorer_search: Option<(String, usize)>,
     pub explorer_index: usize,
     pub explorer_list_state: ListState,
     // Queue state
@@ -461,6 +473,12 @@ impl App {
         !self.session.pending.is_empty() || self.has_track_drafts()
     }
 
+    /// Whether characters are text rather than shortcuts.
+    pub fn is_typing(&self) -> bool {
+        self.config_edit_buffer.is_some()
+            || (self.current_screen == Screen::FileExplorer && self.explorer_search.is_some())
+    }
+
     /// Whether a setting is changed or still being typed.
     pub fn unsaved_settings(&self) -> bool {
         self.config_is_dirty() || self.config_edit_buffer.is_some()
@@ -555,6 +573,9 @@ impl App {
             self.session.cancelled_previews -= 1;
             return;
         }
+        if request == RequestKind::Browse {
+            self.explorer_requests = self.explorer_requests.saturating_sub(1);
+        }
         let value = match result {
             Ok(value) => value,
             Err(error) if request == RequestKind::SettingsSet => {
@@ -629,7 +650,12 @@ impl App {
     /// Settles the screen after the daemon refused `request`.
     fn request_failed(&mut self, request: RequestKind) {
         match request {
-            // A refused folder falls back once to the daemon's start folder.
+            RequestKind::Browse if self.explorer_requests > 0 => {}
+            // A folder that cannot be opened leaves the current one in place.
+            RequestKind::Browse if std::mem::take(&mut self.explorer_opening) => {
+                self.explorer_return = None;
+            }
+            // A refused start folder falls back once to the daemon's own.
             RequestKind::Browse if !self.current_dir.as_os_str().is_empty() => {
                 self.current_dir = PathBuf::new();
                 self.refresh_dir_entries();
@@ -649,6 +675,9 @@ impl App {
 
     /// Fills the explorer from a daemon directory listing.
     fn show_daemon_directory(&mut self, listing: &Value) {
+        if self.explorer_requests > 0 {
+            return;
+        }
         let Some(path) = listing["path"].as_str() else {
             return;
         };
@@ -679,8 +708,19 @@ impl App {
                 });
             }
         }
-        self.explorer_index = 0;
-        self.explorer_list_state.select(Some(0));
+        self.explorer_opening = false;
+        let name = self.explorer_return.take();
+        let row = self
+            .dir_entries
+            .iter()
+            .position(|entry| name.is_some() && entry.path.file_name() == name.as_deref());
+        let row = row.unwrap_or(0);
+        self.explorer_move_to(row);
+        // Text still being typed now searches the new listing.
+        if let Some((_, start)) = &mut self.explorer_search {
+            *start = row;
+        }
+        self.edit_explorer_search(|_| {});
     }
 
     /// Shows the files a folder preview found, when the explorer still waits for them.
@@ -940,6 +980,11 @@ impl App {
             selection_mode: SelectionMode::File,
             current_dir,
             dir_entries: Vec::new(),
+            explorer_return: None,
+            explorer_opening: false,
+            explorer_requests: 0,
+            show_hidden: false,
+            explorer_search: None,
             explorer_index: 0,
             explorer_list_state: list_state,
             queue: QueueState::new(),
@@ -1314,24 +1359,108 @@ impl App {
 
     /// Keep the current rows until the listing arrives.
     pub fn refresh_dir_entries(&mut self) {
+        self.explorer_opening = false;
+        self.explorer_return = None;
+        self.explorer_search = None;
+        self.browse(&self.current_dir.clone());
+    }
+
+    fn browse(&mut self, folder: &Path) {
+        self.explorer_requests += 1;
         self.send_to_daemon(ClientRequest::Browse {
-            path: self.current_dir.to_string_lossy().into_owned(),
-            show_hidden: true,
+            path: folder.to_string_lossy().into_owned(),
+            show_hidden: self.show_hidden,
         });
     }
 
-    pub fn explorer_move_up(&mut self) {
-        if self.explorer_index > 0 {
-            self.explorer_index -= 1;
-            self.explorer_list_state.select(Some(self.explorer_index));
+    /// Open `folder` once the daemon has listed it, highlighting `name` there.
+    fn open_directory(&mut self, folder: &Path, name: Option<OsString>) {
+        if self.explorer_requests > 0 {
+            return;
         }
+        self.explorer_opening = true;
+        self.explorer_return = name;
+        self.browse(folder);
+    }
+
+    /// Show or hide hidden entries, keeping the highlighted one.
+    pub fn toggle_hidden(&mut self) {
+        if self.explorer_requests > 0 {
+            return;
+        }
+        self.show_hidden = !self.show_hidden;
+        self.refresh_dir_entries();
+        let entry = self.dir_entries.get(self.explorer_index);
+        self.explorer_return = entry.and_then(|entry| entry.path.file_name().map(Into::into));
+    }
+
+    pub fn explorer_move_to(&mut self, row: usize) {
+        self.explorer_index = row;
+        self.explorer_list_state.select(Some(row));
+    }
+
+    pub fn explorer_move_up(&mut self) {
+        let len = self.dir_entries.len();
+        self.explorer_move_to(step_cursor(self.explorer_index, len, false));
     }
 
     pub fn explorer_move_down(&mut self) {
-        if self.explorer_index < self.dir_entries.len().saturating_sub(1) {
-            self.explorer_index += 1;
-            self.explorer_list_state.select(Some(self.explorer_index));
+        let len = self.dir_entries.len();
+        self.explorer_move_to(step_cursor(self.explorer_index, len, true));
+    }
+
+    pub fn start_explorer_search(&mut self) {
+        self.explorer_search = Some((String::new(), self.explorer_index));
+    }
+
+    /// End the search, returning to the row it started from unless `keep`.
+    pub fn end_explorer_search(&mut self, keep: bool) {
+        if let Some((_, start)) = self.explorer_search.take()
+            && !keep
+        {
+            self.explorer_move_to(start);
         }
+    }
+
+    /// Change the search text and highlight its first match from the row the
+    /// search started at. Without a match the cursor stays.
+    pub fn edit_explorer_search(&mut self, edit: impl FnOnce(&mut String)) {
+        let Some((text, start)) = &mut self.explorer_search else {
+            return;
+        };
+        edit(text);
+        let start = *start;
+        if text.is_empty() {
+            self.explorer_move_to(start);
+        } else if let Some(row) = self.explorer_match(start, true) {
+            self.explorer_move_to(row);
+        }
+    }
+
+    /// Highlight the next or previous match, wrapping around.
+    pub fn step_explorer_search(&mut self, forward: bool) {
+        let len = self.dir_entries.len();
+        if len == 0 {
+            return;
+        }
+        let from = self.explorer_index + if forward { 1 } else { len - 1 };
+        if let Some(row) = self.explorer_match(from % len, forward) {
+            self.explorer_move_to(row);
+        }
+    }
+
+    /// The first row from `start` on, wrapping, whose name contains the
+    /// search text in any letter case.
+    fn explorer_match(&self, start: usize, forward: bool) -> Option<usize> {
+        let (text, _) = self.explorer_search.as_ref()?;
+        let text = text.to_lowercase();
+        let len = self.dir_entries.len();
+        (0..len)
+            .map(|step| (start + if forward { step } else { len - step }) % len)
+            .find(|&row| {
+                let entry = &self.dir_entries[row];
+                !entry.is_parent() && entry.name().to_lowercase().contains(&text)
+            })
     }
 
     /// Toggle a file in the multi-select list
@@ -1359,6 +1488,22 @@ impl App {
         self.analyze_jobs();
     }
 
+    /// Take the highlighted file off the review list. A trimmed folder is
+    /// added file by file, so that the daemon does not find the file again.
+    pub fn remove_reviewed_file(&mut self) {
+        let row = self.file_confirm_scroll;
+        if row >= self.session.pending.len() || self.batch_start + row >= self.queue.jobs.len() {
+            return;
+        }
+        self.session.pending.remove(row);
+        self.queue.jobs.remove(self.batch_start + row);
+        self.session.pending_folder = None;
+        self.file_confirm_scroll = row.min(self.session.pending.len().saturating_sub(1));
+        if self.session.pending.is_empty() {
+            self.cancel_file_confirm();
+        }
+    }
+
     /// Navigate back from file confirm to the explorer
     pub fn cancel_file_confirm(&mut self) {
         self.session.pending.clear();
@@ -1382,13 +1527,12 @@ impl App {
         let entry = self.dir_entries[self.explorer_index].clone();
 
         if entry.is_parent() {
-            if let Some(parent) = self.current_dir.parent() {
-                self.current_dir = parent.to_path_buf();
-                self.refresh_dir_entries();
+            let left = self.current_dir.file_name().map(Into::into);
+            if let Some(parent) = self.current_dir.parent().map(Path::to_path_buf) {
+                self.open_directory(&parent, left);
             }
         } else if entry.is_dir {
-            self.current_dir = entry.path;
-            self.refresh_dir_entries();
+            self.open_directory(&entry.path, None);
         }
     }
 
@@ -2652,7 +2796,7 @@ pub(crate) mod tests {
             sent_requests(&sent),
             vec![ClientRequest::Browse {
                 path: "/srv/media".into(),
-                show_hidden: true,
+                show_hidden: false,
             }]
         );
 
@@ -2708,12 +2852,331 @@ pub(crate) mod tests {
             sent_requests(&sent),
             vec![ClientRequest::Browse {
                 path: String::new(),
-                show_hidden: true,
+                show_hidden: false,
             }]
         );
 
         reply(&mut app, &events, RequestKind::Browse, http_error("no"));
         assert_eq!(sent_requests(&sent), vec![]);
+    }
+
+    /// The folders asked for since the last call, and whether with hidden entries.
+    fn browsed(sent: &Receiver<ClientRequest>) -> Vec<(String, bool)> {
+        sent_requests(sent)
+            .into_iter()
+            .filter_map(|request| match request {
+                ClientRequest::Browse { path, show_hidden } => Some((path, show_hidden)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Answers a browse request with the folder `path` holding `dirs`.
+    fn list_folder(app: &mut App, events: &mpsc::Sender<ClientEvent>, path: &str, dirs: &[&str]) {
+        let dirs: Vec<_> = dirs.iter().map(|name| json!({"name": name})).collect();
+        let listing = json!({"path": path, "parent": "/", "dirs": dirs, "files": []});
+        reply(app, events, RequestKind::Browse, Ok(listing));
+    }
+
+    /// The file explorer open on `path` with `dirs` below `..`.
+    fn exploring(
+        path: &str,
+        dirs: &[&str],
+    ) -> (App, Receiver<ClientRequest>, mpsc::Sender<ClientEvent>) {
+        let (mut app, sent, events) = attached_app();
+        app.navigate_to_explorer(false, false);
+        list_folder(&mut app, &events, path, dirs);
+        let _ = sent_requests(&sent);
+        (app, sent, events)
+    }
+
+    fn highlighted(app: &App) -> String {
+        assert_eq!(app.explorer_list_state.selected(), Some(app.explorer_index));
+        app.dir_entries[app.explorer_index].name()
+    }
+
+    #[test]
+    fn going_up_highlights_the_folder_you_left() {
+        let (mut app, sent, events) = exploring("/m/Films", &["a"]);
+        app.enter_directory();
+        assert_eq!(browsed(&sent), [("/m".to_string(), false)]);
+        list_folder(&mut app, &events, "/m", &["Books", "Films", "Shows"]);
+        assert_eq!(highlighted(&app), "Films");
+
+        // Opening a subfolder starts at the top.
+        app.enter_directory();
+        assert_eq!(browsed(&sent), [("/m/Films".to_string(), false)]);
+        list_folder(&mut app, &events, "/m/Films", &["Films", "Films2"]);
+        assert_eq!(app.explorer_index, 0);
+
+        // So does a parent that no longer lists the folder.
+        app.enter_directory();
+        list_folder(&mut app, &events, "/m", &["Books", "Shows"]);
+        assert_eq!(app.explorer_index, 0);
+    }
+
+    #[test]
+    fn a_refused_folder_keeps_the_listing_and_the_cursor() {
+        let (mut app, sent, events) = exploring("/m", &["Films", "private"]);
+        let rows = app.dir_entries.clone();
+        for row in [0, 2] {
+            app.explorer_index = row;
+            app.explorer_list_state.select(Some(row));
+            app.enter_directory();
+            app.enter_directory();
+            app.toggle_hidden();
+            assert_eq!(browsed(&sent).len(), 1, "one folder at a time");
+            assert_eq!(app.current_dir, PathBuf::from("/m"), "until it is listed");
+            reply(
+                &mut app,
+                &events,
+                RequestKind::Browse,
+                http_error("refused"),
+            );
+
+            assert_eq!(browsed(&sent), []);
+            assert_eq!(app.current_dir, PathBuf::from("/m"));
+            assert_eq!(app.dir_entries, rows);
+            assert_eq!(app.explorer_index, row);
+            assert_eq!(app.explorer_return, None);
+            assert_eq!(app.message.as_deref(), Some("refused"));
+        }
+    }
+
+    #[test]
+    fn hidden_folders_are_listed_only_on_request() {
+        let press =
+            |app: &mut App, key| crate::handle_key(app, crossterm::event::KeyCode::Char(key));
+        let (mut app, sent, events) = exploring("/m", &["Films", "Shows"]);
+        app.explorer_move_down();
+        app.explorer_move_down();
+        press(&mut app, '.');
+        assert_eq!(browsed(&sent), [("/m".to_string(), true)]);
+        list_folder(&mut app, &events, "/m", &[".cache", "Films", "Shows"]);
+        assert_eq!(highlighted(&app), "Shows");
+
+        press(&mut app, '.');
+        assert_eq!(browsed(&sent), [("/m".to_string(), false)]);
+        list_folder(&mut app, &events, "/m", &["Films", "Shows"]);
+        assert_eq!(highlighted(&app), "Shows");
+    }
+
+    /// Types each character, then checks the highlighted name.
+    fn type_and_expect(app: &mut App, steps: &[(char, &str)]) {
+        for &(c, name) in steps {
+            crate::handle_key(app, crossterm::event::KeyCode::Char(c));
+            assert_eq!(highlighted(app), name, "after {c:?}");
+        }
+    }
+
+    #[test]
+    fn search_moves_to_matching_names() {
+        use crossterm::event::KeyCode;
+        let names = ["Alien", "Beta", "ÈVE", "alphabet", "Zeta"];
+        let (mut app, _sent, _events) = exploring("/m", &names);
+        // The search starts below "Alien", so "al" finds the later match first.
+        app.explorer_move_down();
+        app.explorer_move_down();
+        type_and_expect(&mut app, &[('/', "Beta"), ('A', "Beta"), ('L', "alphabet")]);
+        for name in ["Alien", "alphabet"] {
+            crate::handle_key(&mut app, KeyCode::Down);
+            assert_eq!(highlighted(&app), name);
+        }
+        for name in ["Alien", "alphabet"] {
+            crate::handle_key(&mut app, KeyCode::Up);
+            assert_eq!(highlighted(&app), name);
+        }
+        // Without a match the cursor stays.
+        type_and_expect(&mut app, &[('x', "alphabet")]);
+        crate::handle_key(&mut app, KeyCode::Down);
+        assert_eq!(highlighted(&app), "alphabet");
+        for _ in 0..3 {
+            crate::handle_key(&mut app, KeyCode::Backspace);
+        }
+        assert_eq!(highlighted(&app), "Beta");
+        type_and_expect(&mut app, &[('è', "ÈVE")]);
+        // ".." never matches.
+        crate::handle_key(&mut app, KeyCode::Backspace);
+        type_and_expect(&mut app, &[('.', "Beta")]);
+    }
+
+    #[test]
+    fn ending_a_search_keeps_or_restores_the_row() {
+        use crossterm::event::KeyCode;
+        for (key, name) in [(KeyCode::Enter, "Zeta"), (KeyCode::Esc, "Alien")] {
+            let (mut app, sent, _events) = exploring("/m", &["Alien", "Zeta"]);
+            app.explorer_move_down();
+            type_and_expect(&mut app, &[('/', "Alien"), ('z', "Zeta")]);
+            crate::handle_key(&mut app, key);
+            assert_eq!(app.explorer_search, None);
+            assert_eq!(highlighted(&app), name);
+            assert_eq!(app.current_screen, Screen::FileExplorer);
+            assert_eq!(browsed(&sent), [], "Enter must not open the folder");
+        }
+    }
+
+    #[test]
+    fn shortcut_letters_are_text_while_searching() {
+        for reachable in [true, false] {
+            let (mut app, sent, _events) = exploring("/m", &["Alien"]);
+            app.session.reachable = reachable;
+            for c in "/qjk? ./".chars() {
+                crate::handle_key(&mut app, crossterm::event::KeyCode::Char(c));
+            }
+            assert_eq!(app.explorer_search, Some(("qjk? ./".into(), 0)));
+            assert!(app.is_typing());
+            assert!(!app.should_quit && !app.help_open && !app.show_hidden);
+            assert_eq!(sent_requests(&sent), []);
+        }
+    }
+
+    #[test]
+    fn a_new_listing_keeps_the_text_being_typed() {
+        let (mut app, sent, events) = exploring("/m", &["Alien", "Zeta"]);
+        app.explorer_move_down();
+        app.enter_directory();
+        assert_eq!(browsed(&sent).len(), 1);
+        type_and_expect(&mut app, &[('/', "Alien"), ('e', "Alien")]);
+        list_folder(&mut app, &events, "/m/Alien", &["Beta", "Eq", "Sequel"]);
+        assert_eq!(highlighted(&app), "Beta");
+        type_and_expect(&mut app, &[('q', "Eq"), ('u', "Sequel")]);
+        assert!(!app.should_quit);
+        // Esc returns to where the new listing started.
+        crate::handle_key(&mut app, crossterm::event::KeyCode::Esc);
+        assert_eq!(app.explorer_index, 0);
+
+        // A search does not survive leaving the explorer.
+        crate::handle_key(&mut app, crossterm::event::KeyCode::Char('/'));
+        assert!(app.is_typing());
+        app.navigate_to_home();
+        assert!(!app.is_typing());
+        app.navigate_to_explorer(false, false);
+        assert_eq!(app.explorer_search, None);
+    }
+
+    #[test]
+    fn only_the_last_of_several_folder_requests_counts() {
+        // A folder refused after the browser was closed and opened again.
+        let (mut app, sent, events) = exploring("/m", &["private"]);
+        app.explorer_move_down();
+        app.enter_directory();
+        app.navigate_to_home();
+        app.navigate_to_explorer(false, false);
+        assert_eq!(browsed(&sent).len(), 2);
+        reply(
+            &mut app,
+            &events,
+            RequestKind::Browse,
+            http_error("refused"),
+        );
+        assert_eq!(browsed(&sent), []);
+        assert_eq!(app.current_dir, PathBuf::from("/m"));
+        list_folder(&mut app, &events, "/m", &["Films"]);
+        assert_eq!(app.dir_entries.len(), 2);
+
+        // Nothing else is asked for until the reload is answered, whatever it says.
+        app.explorer_index = 1;
+        app.toggle_hidden();
+        app.toggle_hidden();
+        app.enter_directory();
+        assert_eq!(browsed(&sent), [("/m".to_string(), true)]);
+        reply(&mut app, &events, RequestKind::Browse, Ok(json!({})));
+        app.enter_directory();
+        assert_eq!(browsed(&sent), [("/m/Films".to_string(), true)]);
+    }
+
+    fn reviewed(app: &App) -> Vec<String> {
+        let shown = app.queue.jobs[app.batch_start..].iter();
+        let shown: Vec<_> = shown.map(EncodingJob::filename).collect();
+        let pending: Vec<_> = remote(app)
+            .pending
+            .iter()
+            .map(EncodingJob::filename)
+            .collect();
+        assert_eq!(shown, pending);
+        shown
+    }
+
+    #[test]
+    fn a_file_can_be_removed_during_review() {
+        use crossterm::event::KeyCode;
+        let (mut app, sent, events) = attached_app();
+        app.selection_mode = SelectionMode::File;
+        let paths = ["/m/a.mkv", "/m/b.mkv", "/m/c.mkv", "/m/d.mkv"];
+        assert!(app.append_jobs(paths.map(PathBuf::from).to_vec()));
+        app.navigate_to_file_confirm();
+        let queued = app.batch_start;
+
+        app.file_confirm_scroll = 1;
+        crate::handle_key(&mut app, KeyCode::Char('x'));
+        assert_eq!(reviewed(&app), ["a.mkv", "c.mkv", "d.mkv"]);
+        assert_eq!(app.file_confirm_scroll, 1);
+
+        app.file_confirm_scroll = 2;
+        crate::handle_key(&mut app, KeyCode::Delete);
+        assert_eq!(reviewed(&app), ["a.mkv", "c.mkv"]);
+        assert_eq!(app.file_confirm_scroll, 1);
+
+        // A shorter daemon queue moves the batch but not its files.
+        feed(
+            &mut app,
+            &events,
+            snapshot_with(u64::MAX, false, &["/n/a.mkv"]),
+        );
+        assert_eq!((queued, app.batch_start), (2, 1));
+        assert_eq!(reviewed(&app), ["a.mkv", "c.mkv"]);
+        crate::handle_key(&mut app, KeyCode::Char('x'));
+        assert_eq!(reviewed(&app), ["a.mkv"]);
+        assert_eq!(app.queue.jobs.len(), 2);
+        assert_eq!(sent_requests(&sent), []);
+
+        // Going back keeps the marks of the files that are left.
+        crate::handle_key(&mut app, KeyCode::Esc);
+        assert_eq!(app.selected_files, [PathBuf::from("/m/a.mkv")]);
+    }
+
+    #[test]
+    fn a_trimmed_folder_is_reviewed_and_added_file_by_file() {
+        use crossterm::event::KeyCode;
+        for trimmed in [true, false] {
+            let (mut app, sent, events) = attached_app();
+            app.navigate_to_explorer(true, true);
+            app.scan_folder(Path::new("/m"), true);
+            let files = json!({"files": ["/m/a.mkv", "/m/b.mkv", "/m/c.mkv"]});
+            reply(&mut app, &events, RequestKind::AddPreview, Ok(files));
+            assert_eq!(app.current_screen, Screen::FileConfirm);
+            let _ = sent_requests(&sent);
+
+            if trimmed {
+                crate::handle_key(&mut app, KeyCode::Char('x'));
+            }
+            crate::handle_key(&mut app, KeyCode::Enter);
+
+            let expected = if trimmed {
+                ClientRequest::Add {
+                    paths: vec!["/m/b.mkv".into(), "/m/c.mkv".into()],
+                }
+            } else {
+                ClientRequest::AddFolder {
+                    path: "/m".into(),
+                    mode: "folder_recursive",
+                }
+            };
+            assert_eq!(sent_requests(&sent), [expected]);
+        }
+    }
+
+    #[test]
+    fn removing_the_last_reviewed_file_returns_to_the_browser() {
+        let (mut app, sent, _events) = picked_files();
+        for _ in 0..2 {
+            crate::handle_key(&mut app, crossterm::event::KeyCode::Char('x'));
+        }
+        assert_eq!(app.current_screen, Screen::FileExplorer);
+        assert_eq!(app.selected_files, Vec::<PathBuf>::new());
+        assert!(!app.unconfirmed_choices());
+        assert_eq!(app.queue.jobs.len(), 2);
+        assert_eq!(sent_requests(&sent), []);
     }
 
     #[test]
@@ -2901,7 +3364,7 @@ pub(crate) mod tests {
         };
         // The marked file is in the open folder or in another one.
         for marked in ["/m/a.mkv", "/other/a.mkv"] {
-            let (mut app, _sent, _events) = attached_app();
+            let (mut app, sent, _events) = attached_app();
             app.current_screen = Screen::FileExplorer;
             app.selection_mode = SelectionMode::File;
             app.dir_entries = vec![entry("/m/sub", true), entry("/m/b.mkv", false)];
@@ -2910,7 +3373,7 @@ pub(crate) mod tests {
             app.explorer_index = 0;
             app.select_explorer_entry();
             assert_eq!(app.current_screen, Screen::FileExplorer);
-            assert_eq!(app.current_dir, PathBuf::from("/m/sub"));
+            assert_eq!(browsed(&sent), [("/m/sub".to_string(), false)]);
 
             app.explorer_index = 1;
             app.select_explorer_entry();
