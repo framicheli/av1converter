@@ -1524,7 +1524,12 @@ fn commit_config_edit(app: &mut App) {
             if let Some((min, max)) = ui::config_screen::number_range(field)
                 && !set_typed_number(&mut app.config, field, &value, min..=max)
             {
-                let message = t(app.config.language, Msg::InvalidNumber)
+                let message = if field == ConfigField::VmafThreshold {
+                    Msg::InvalidNumber
+                } else {
+                    Msg::InvalidWholeNumber
+                };
+                let message = t(app.config.language, message)
                     .replace("{min}", &min.to_string())
                     .replace("{max}", &max.to_string());
                 app.set_timed_error(&message, 5);
@@ -1547,8 +1552,9 @@ fn set_typed_number(
     use crate::ui::config_screen::ConfigField;
     if field == ConfigField::VmafThreshold {
         let range = f64::from(*range.start())..=f64::from(*range.end());
-        let typed = text.replace(',', ".").parse().ok();
-        let Some(value) = typed.filter(|value| range.contains(value)) else {
+        let typed = text.replace(',', ".").parse::<f64>().ok();
+        // `-0` equals zero, so the range alone would accept it.
+        let Some(value) = typed.filter(|v| range.contains(v) && v.is_sign_positive()) else {
             return false;
         };
         config.quality.vmaf_threshold = value;
@@ -2612,7 +2618,7 @@ mod tests {
         for (field, texts, max) in [
             (
                 ConfigField::VmafThreshold,
-                &["", "NaN", "inf", "-1", "100.5", "9.3.2"][..],
+                &["", "NaN", "inf", "-1", "-0", "-0.0", "100.5", "9.3.2"][..],
                 "100",
             ),
             (ConfigField::SvtPreset, &["", "14", "4.5", "-1"], "13"),
@@ -2629,6 +2635,39 @@ mod tests {
                 let message = app.message.clone().unwrap();
                 assert!(message.contains(max), "{message}");
             }
+        }
+    }
+
+    #[test]
+    fn a_rejected_number_says_when_it_must_be_whole() {
+        use ui::config_screen::ConfigField;
+        for lang in crate::i18n::Language::ALL {
+            for (field, text, expected, range) in [
+                (
+                    ConfigField::SvtPreset,
+                    "4.5",
+                    Msg::InvalidWholeNumber,
+                    ["0", "13"],
+                ),
+                (
+                    ConfigField::VmafThreshold,
+                    "101",
+                    Msg::InvalidNumber,
+                    ["0", "100"],
+                ),
+            ] {
+                let mut app = settings_on(field);
+                app.config.language = lang;
+                type_value(&mut app, text);
+                let expected = t(lang, expected)
+                    .replace("{min}", range[0])
+                    .replace("{max}", range[1]);
+                assert_eq!(app.message.as_deref(), Some(expected.as_str()), "{lang:?}");
+            }
+            assert_ne!(
+                t(lang, Msg::InvalidWholeNumber),
+                t(lang, Msg::InvalidNumber)
+            );
         }
     }
 

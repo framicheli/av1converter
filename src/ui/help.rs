@@ -42,6 +42,13 @@ pub fn screen_keys(app: &App) -> Vec<(&'static str, Msg)> {
         };
         keys.insert(search + 1, (".", hidden));
     }
+    if let Some(tab) = keys.iter().position(|(key, _)| *key == "Tab") {
+        let back = match keys[tab].1 {
+            Msg::NextSection => Msg::PreviousSection,
+            label => label,
+        };
+        keys.insert(tab + 1, ("Shift+Tab", back));
+    }
     if let Some(arrows) = keys.iter().position(|(key, _)| *key == "↑↓") {
         for (n, jump) in jumps.iter().enumerate() {
             keys.insert(arrows + 1 + n, *jump);

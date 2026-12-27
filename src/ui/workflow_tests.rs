@@ -1061,6 +1061,24 @@ fn help_lists_every_key_the_screen_accepts() {
 }
 
 #[test]
+fn help_lists_shift_tab_wherever_tab_works() {
+    for mut app in busy_routes() {
+        let screen = app.current_screen;
+        let back = match screen {
+            Screen::Configuration => Some(Msg::PreviousSection),
+            Screen::TrackConfig => Some(Msg::SwitchPanel),
+            _ => None,
+        };
+        for reachable in [true, false] {
+            app.session.reachable = reachable;
+            let keys = super::help::screen_keys(&app);
+            let listed = keys.iter().find(|(key, _)| *key == "Shift+Tab");
+            assert_eq!(listed.map(|(_, label)| *label), back, "{screen:?}");
+        }
+    }
+}
+
+#[test]
 fn every_footer_offers_help() {
     for mut app in busy_routes() {
         let screen = app.current_screen;

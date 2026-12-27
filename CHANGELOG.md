@@ -16,7 +16,7 @@
 - Press `r` in the queue or results to retry a failed or cancelled file, or `R` to retry all of them. Files that have not changed keep their track choices.
 - Press `S` in the queue to skip the file being encoded without cancelling the others.
 - Results show the full path of each output. Press `y` to copy it.
-- Press `Enter` on a number in Settings to type it. The VMAF threshold takes decimals, such as `93.25`.
+- Press `Enter` on a number in Settings to type it. The VMAF threshold takes decimals, such as `93.25`; the other numbers must be whole.
 - Settings describes the highlighted setting below the list.
 - `Tab` and `Shift+Tab` in Settings go to the next or previous section.
 - `Home` and `End` jump to the first or last row of file, disc, queue, result, Settings and Dependencies lists. `PgUp` and `PgDn` move 10 rows in the file browser and file review.

@@ -90,7 +90,14 @@ pub(super) fn usable(app: &App, keys: &[(&'static str, Msg)]) -> Vec<(&'static s
                 || (*key == "Enter" && app.explorer_search.is_some())
                 || matches!(
                     *key,
-                    "↑↓" | "←→" | "Tab" | "Home/End" | "PgUp/PgDn" | "/" | "Esc" | "q"
+                    "↑↓" | "←→"
+                        | "Tab"
+                        | "Shift+Tab"
+                        | "Home/End"
+                        | "PgUp/PgDn"
+                        | "/"
+                        | "Esc"
+                        | "q"
                 )
         })
         .copied()
