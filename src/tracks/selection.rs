@@ -1,7 +1,6 @@
 use crate::config::{AudioConfig, AudioMode};
 use crate::tracks::AudioTrack;
 
-/// Track selection for encoding
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TrackSelection {
     pub audio_indices: Vec<usize>,

@@ -93,11 +93,6 @@ pub(crate) fn pid_alive(pid: u32) -> bool {
     {
         pid_exists_windows(pid)
     }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = pid;
-        false
-    }
 }
 
 /// True when Windows reports any process with this PID (any image name).
@@ -132,9 +127,6 @@ pub(crate) fn kill_pid(pid: u32) {
         .args(["/PID", &pid.to_string(), "/T", "/F"])
         .output();
 }
-
-#[cfg(not(any(unix, windows)))]
-pub(crate) fn kill_pid(_pid: u32) {}
 
 /// Kernel starttime for `pid`, when the platform exposes one. Compared before
 /// a kill to tell a reused pid from the original child.

@@ -1048,7 +1048,7 @@ mod tests {
     fn a_staged_job_encodes_outside_its_staging_directory() {
         let root = scratch("output");
         let file = staged_rip(&root, DEAD_PID);
-        let mut job = temporary_job(file.clone(), JobStatus::Ready);
+        let mut job = temporary_job(file, JobStatus::Ready);
         let config = OutputConfig {
             same_directory: true,
             output_directory: Some("/library".to_string()),

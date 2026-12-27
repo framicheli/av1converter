@@ -96,7 +96,6 @@ impl Hdr10StaticMetadata {
     }
 }
 
-/// Video metadata from analysis
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct VideoMetadata {
     pub width: u32,
@@ -119,13 +118,12 @@ pub struct VideoMetadata {
 }
 
 impl VideoMetadata {
-    /// Get resolution string
     pub fn resolution_string(&self) -> String {
         format!("{}x{}", self.width, self.height)
     }
 
-    /// Get HDR status string, with `HDR10+` added for a source carrying
-    /// HDR10+ dynamic metadata
+    /// The HDR type, with `HDR10+` added for a source carrying HDR10+ dynamic
+    /// metadata
     pub fn hdr_string(&self) -> &'static str {
         match (self.hdr_type, self.hdr10_plus) {
             (HdrType::Pq, true) => "HDR10+",

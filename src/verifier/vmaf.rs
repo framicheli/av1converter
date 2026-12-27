@@ -84,7 +84,6 @@ pub enum VmafOutcome {
     Cancelled,
 }
 
-/// VMAF quality result
 #[derive(Debug, Clone)]
 pub struct VmafResult {
     /// Mean VMAF score (0-100, higher is better)

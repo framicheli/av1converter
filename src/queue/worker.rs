@@ -350,7 +350,7 @@ mod tests {
 
         // With deletion off, only the warning is sent.
         let (carry_on, messages) = report(FullEncodeResult::QualityWarning {
-            vmaf: vmaf.clone(),
+            vmaf,
             threshold: 98.0,
         });
         assert!(carry_on);

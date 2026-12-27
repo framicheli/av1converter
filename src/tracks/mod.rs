@@ -69,7 +69,6 @@ pub fn subtitle_codecs_for(
 
 pub use selection::{AudioStreamPlan, OpusLayout, OutputTracks, TrackSelection};
 
-/// Audio track information
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct AudioTrack {
     pub index: usize,
@@ -129,7 +128,6 @@ impl AudioTrack {
     }
 }
 
-/// Subtitle track information
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct SubtitleTrack {
     pub index: usize,

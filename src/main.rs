@@ -1621,7 +1621,7 @@ fn parse_lang_list(s: &str) -> Vec<String> {
 }
 
 /// Login autostart is independent of opening the TUI.
-fn apply_autostart(app: &mut App, enable: bool) {
+fn apply_autostart(app: &App, enable: bool) {
     if !app.daemon_blocked() && !app.host_settings_read_only() {
         app.send_to_daemon(daemon::client::ClientRequest::ServiceSet(
             serde_json::json!({"enabled": enable}),
@@ -2273,10 +2273,10 @@ mod tests {
 
     #[test]
     fn autostart_while_attached_asks_the_daemon() {
-        let (mut app, sent, _events) = app::tests::attached_app();
+        let (app, sent, _events) = app::tests::attached_app();
 
-        apply_autostart(&mut app, true);
-        apply_autostart(&mut app, false);
+        apply_autostart(&app, true);
+        apply_autostart(&app, false);
 
         assert_eq!(
             sent.try_iter().collect::<Vec<_>>(),
@@ -2296,7 +2296,7 @@ mod tests {
             .unwrap();
         app.process_client_events();
 
-        apply_autostart(&mut app, true);
+        apply_autostart(&app, true);
 
         assert!(sent.try_recv().is_err());
     }

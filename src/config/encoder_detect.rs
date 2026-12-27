@@ -3,7 +3,6 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-/// AV1 encoders
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Encoder {
     /// NVIDIA NVENC
@@ -18,7 +17,6 @@ pub enum Encoder {
 }
 
 impl Encoder {
-    /// `FFmpeg` encoder name
     pub fn ffmpeg_name(self) -> &'static str {
         match self {
             Encoder::Nvenc => "av1_nvenc",
@@ -28,7 +26,6 @@ impl Encoder {
         }
     }
 
-    /// Display name for UI
     pub fn display_name(self) -> &'static str {
         match self {
             Encoder::Nvenc => "NVENC (NVIDIA)",

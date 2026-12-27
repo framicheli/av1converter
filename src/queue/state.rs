@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use tracing::warn;
 
-/// Overall queue state
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct QueueState {

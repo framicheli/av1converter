@@ -692,7 +692,6 @@ fn claim_probe(state: &mut DaemonState, id: u64) -> Option<Arc<AtomicBool>> {
 /// Returns `(added, duplicates, filtered)` where `filtered` covers paths
 /// rejected for reasons other than already being queued (e.g. outside the
 /// live browse root).
-#[allow(clippy::too_many_lines)]
 fn add_paths(
     shared: &SharedState,
     probe_tx: &Sender<(u64, String)>,
@@ -1582,7 +1581,7 @@ pub(crate) mod tests {
             let mut done = EncodingJob::new(std::path::PathBuf::from("done.mkv"));
             done.status = JobStatus::Done;
             state.queue.push(done);
-            let mut ready = EncodingJob::new(source.clone());
+            let mut ready = EncodingJob::new(source);
             ready.status = JobStatus::Ready;
             ready.metadata = Some(crate::analyzer::VideoMetadata {
                 width: 1920,

@@ -172,7 +172,7 @@ pub enum JobStatus {
     DoneWithVmaf { score: f64 },
     /// Encoded successfully but VMAF check could not run
     DoneVmafFailed { reason: String },
-    /// Skipped (e.g., already AV1, cancelled)
+    /// Not encoded: cancelled, or a disc title the rip never reached
     Skipped { reason: String },
     /// Error occurred
     Error { message: String },
@@ -351,7 +351,6 @@ impl EncodingJob {
         self.dv_mode = None;
     }
 
-    /// Get the filename
     pub fn filename(&self) -> String {
         self.path.file_name().map_or_else(
             || "Unknown".to_string(),
@@ -359,14 +358,12 @@ impl EncodingJob {
         )
     }
 
-    /// Get the resolution string
     pub fn resolution_string(&self) -> String {
         self.metadata
             .as_ref()
             .map_or_else(|| "Unknown".to_string(), VideoMetadata::resolution_string)
     }
 
-    /// Get the HDR string
     pub fn hdr_string(&self) -> &str {
         self.metadata
             .as_ref()

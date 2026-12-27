@@ -19,7 +19,6 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::Instant;
 use tracing::{info, warn};
 
-/// Application screens
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Screen {
     Home,
@@ -76,7 +75,6 @@ impl Entry {
     }
 }
 
-/// File selection mode
 #[derive(Debug, Clone, PartialEq)]
 pub enum SelectionMode {
     File,
@@ -88,7 +86,6 @@ pub enum SelectionMode {
     SettingFolder,
 }
 
-/// Track configuration focus
 #[derive(Debug, Clone, PartialEq)]
 pub enum TrackFocus {
     Audio,
@@ -96,7 +93,6 @@ pub enum TrackFocus {
     Confirm,
 }
 
-/// Confirmation dialog action
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ConfirmAction {
     CancelEncoding,
@@ -1385,7 +1381,7 @@ impl App {
         self.detail_scroll = 0;
     }
 
-    pub fn queue_move_selected_up(&mut self) {
+    pub fn queue_move_selected_up(&self) {
         if let Some(id) = self.daemon_id(self.queue_cursor) {
             self.send_to_daemon(ClientRequest::MoveUp(id));
         }
@@ -1711,7 +1707,7 @@ impl App {
 
     /// Cancel every outstanding probe, keeping analysed jobs and concurrent
     /// work. No-op once the analysis round has ended.
-    pub fn cancel_analysis(&mut self) {
+    pub fn cancel_analysis(&self) {
         self.send_to_daemon(ClientRequest::CancelAnalysis);
     }
 
@@ -1926,7 +1922,7 @@ impl App {
         }
     }
 
-    pub fn cancel_encoding(&mut self) {
+    pub fn cancel_encoding(&self) {
         self.send_to_daemon(ClientRequest::Cancel);
     }
 
@@ -2122,7 +2118,7 @@ impl App {
     }
 
     /// Remove the job at `index`, deleting a ripped title's staging files.
-    pub fn remove_job(&mut self, index: usize) {
+    pub fn remove_job(&self, index: usize) {
         if let Some(id) = self.daemon_id(index) {
             self.send_to_daemon(ClientRequest::Remove(id));
         }

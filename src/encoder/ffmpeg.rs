@@ -98,7 +98,6 @@ pub enum EncodeResult {
     Error(String),
 }
 
-/// Encode a video file using `FFmpeg`
 #[allow(clippy::too_many_lines)]
 pub fn encode_video(
     params: &EncodingParams,

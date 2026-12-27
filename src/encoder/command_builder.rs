@@ -124,7 +124,6 @@ impl EncodingParams {
     }
 }
 
-/// Build `FFmpeg` arguments for encoding
 pub fn build_ffmpeg_args(params: &EncodingParams) -> Vec<String> {
     // Stats go to the -progress file
     let mut args = vec![
@@ -316,7 +315,6 @@ fn build_subtitle_args(codecs: &[Option<&str>]) -> Vec<String> {
         .collect()
 }
 
-/// Get encoder-specific quality parameters
 fn get_quality_params(params: &EncodingParams) -> Vec<String> {
     match params.encoder {
         Encoder::SvtAv1 => get_svtav1_params(params),

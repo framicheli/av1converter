@@ -72,7 +72,6 @@ pub fn probe_duration_secs(path: &str, cancel: &AtomicBool) -> Option<f64> {
     (secs > 0.0).then_some(secs)
 }
 
-/// Analyze the primary video stream
 fn analyze_video_stream(input_path: &str, cancel: &AtomicBool) -> Result<VideoMetadata, AppError> {
     let args = [
         "-v",

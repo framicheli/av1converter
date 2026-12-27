@@ -65,7 +65,6 @@ impl CrfMode {
     }
 }
 
-/// Quality configuration
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct QualityConfig {
@@ -97,13 +96,11 @@ impl Default for QualityConfig {
     }
 }
 
-/// Performance configuration
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PerformanceConfig {
     /// SVT-AV1 preset (0-13, lower = slower/better)
     pub svt_preset: u8,
-    /// NVENC preset name
     pub nvenc_preset: String,
 }
 
@@ -332,11 +329,9 @@ impl Default for EncodingPresetsConfig {
     }
 }
 
-/// Output configuration
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OutputConfig {
-    /// Output file suffix
     pub suffix: String,
     /// Output container format, one of [`OutputConfig::CONTAINERS`]
     pub container: String,
@@ -371,7 +366,6 @@ impl Default for OutputConfig {
     }
 }
 
-/// Daemon configuration
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DaemonConfig {
@@ -433,7 +427,6 @@ impl Default for DaemonConfig {
     }
 }
 
-/// Disc ripping configuration
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct DiscConfig {
@@ -490,7 +483,6 @@ pub struct VideoConfig {
     pub delete_hdr10plus_source: bool,
 }
 
-/// Audio transcoding configuration
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AudioConfig {
@@ -525,13 +517,10 @@ impl Default for AudioConfig {
     }
 }
 
-/// Track selection preset configuration
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TrackPresetConfig {
-    /// Preferred audio languages
     pub preferred_audio_languages: Vec<String>,
-    /// Preferred subtitle languages
     pub preferred_subtitle_languages: Vec<String>,
     /// Whether to auto-select all tracks when no preference matches
     pub select_all_fallback: bool,

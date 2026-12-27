@@ -14,36 +14,27 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use tracing::{info, warn};
 
-/// Main application configuration
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
-    /// UI language
     pub language: Language,
-    /// Selected encoder
     pub encoder: Encoder,
     /// Overall quality preset. New configs and `Default` use `Medium`; a
     /// missing TOML key deserializes as `Custom` for legacy files (see
     /// [`default_quality_preset`]).
     #[serde(default = "default_quality_preset")]
     pub quality_preset: QualityPreset,
-    /// Quality settings
     pub quality: QualityConfig,
-    /// Performance settings
     pub performance: PerformanceConfig,
     /// Encoding presets per resolution tier
     pub presets: EncodingPresetsConfig,
-    /// Output settings
     pub output: OutputConfig,
     /// Track selection presets
     pub tracks: TrackPresetConfig,
-    /// Audio transcoding settings
     pub audio: AudioConfig,
     /// Crop and deinterlace settings
     pub video: VideoConfig,
-    /// Daemon settings
     pub daemon: DaemonConfig,
-    /// Disc ripping settings
     pub disc: DiscConfig,
 }
 
@@ -649,14 +640,14 @@ mod tests {
             config.presets.sd,
             EncodingPreset {
                 crf: 20,
-                ..defaults.sd.clone()
+                ..defaults.sd
             }
         );
         assert_eq!(
             config.presets.uhd_dv,
             EncodingPreset {
                 film_grain: 9,
-                ..defaults.uhd_dv.clone()
+                ..defaults.uhd_dv
             }
         );
         assert_eq!(config.presets.hd, defaults.hd);
