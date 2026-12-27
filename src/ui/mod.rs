@@ -263,7 +263,7 @@ mod tests {
         }
         crate::handle_key(&mut app, KeyCode::Enter);
         assert_eq!(app.current_screen, Screen::Configuration);
-        let settings = rendered(80, 24, |f| super::render_config_screen(f, &app));
+        let settings = rendered(80, 24, |f| super::render_config_screen(f, &mut app));
         for label in [Msg::CfgLanguage, Msg::Save, Msg::Back] {
             assert!(settings.contains(t(lang, label)), "{settings}");
         }

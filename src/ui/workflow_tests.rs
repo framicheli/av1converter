@@ -476,6 +476,36 @@ fn results_never_imply_success_and_say_what_happened_to_each_source() {
 }
 
 #[test]
+fn the_autostart_hint_says_it_applies_immediately() {
+    use super::config_screen::{ConfigField, visible_config_items};
+    if !crate::daemon::service::supported() {
+        return;
+    }
+    let mut app = crate::app::tests::empty_app();
+    app.clear_message();
+    app.current_screen = Screen::Configuration;
+    app.config_selected = visible_config_items(&app.config)
+        .iter()
+        .position(|item| item.field == ConfigField::DaemonAutostart)
+        .unwrap();
+    for (lang, sentence) in [
+        (Language::English, "Applies immediately, without saving."),
+        (Language::Italian, "Si applica subito, senza salvare."),
+        (Language::Spanish, "Se aplica al instante, sin guardar."),
+        (
+            Language::French,
+            "S’applique immédiatement, sans enregistrer.",
+        ),
+        (Language::German, "Wird sofort übernommen, ohne Speichern."),
+        (Language::Chinese, "立即生效，无需保存。"),
+    ] {
+        app.config.language = lang;
+        let text = draw(&mut app, 80, 24);
+        assert!(shows(&text, sentence), "{text}");
+    }
+}
+
+#[test]
 fn settings_name_the_section_and_keep_an_edited_value_on_screen() {
     use super::config_screen::{ConfigField, visible_config_items};
     let mut app = crate::app::tests::empty_app();

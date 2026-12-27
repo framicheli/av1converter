@@ -942,7 +942,7 @@ fn config_keys(app: &App, item: Option<&ConfigItem>) -> Vec<(&'static str, Msg)>
     keys
 }
 
-pub fn render_config_screen(f: &mut Frame, app: &App) {
+pub fn render_config_screen(f: &mut Frame, app: &mut App) {
     let palette = app.palette;
     let lang = app.config.language;
     let item = selected_config_item(app);
@@ -973,11 +973,16 @@ pub fn render_config_screen(f: &mut Frame, app: &App) {
         title = format!("{title}· {} ", t(lang, config_section(item.field)));
     }
     let items = build_config_items(app, list_area.width.saturating_sub(2) as usize);
-    let mut state = ListState::default().with_selected(Some(app.config_selected));
+    app.config_list_state.select(Some(app.config_selected));
+    dashboard::fill_panel(
+        &mut app.config_list_state,
+        &items,
+        list_area.height.saturating_sub(2),
+    );
     let list = List::new(items)
         .block(palette.block(true).title(title))
         .scroll_padding(1);
-    f.render_stateful_widget(list, list_area, &mut state);
+    f.render_stateful_widget(list, list_area, &mut app.config_list_state);
     if let Some(hint) = hint {
         f.render_widget(
             Paragraph::new(hint)
@@ -1258,6 +1263,91 @@ mod tests {
             .collect()
     }
 
+    fn drawn_lines(
+        terminal: &mut ratatui::Terminal<ratatui::backend::TestBackend>,
+        app: &mut App,
+    ) -> Vec<String> {
+        terminal.draw(|f| render_config_screen(f, app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        (0..buffer.area.height)
+            .map(|y| {
+                (0..buffer.area.width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect()
+            })
+            .collect()
+    }
+
+    fn cursor_lines(lines: &[String]) -> Vec<usize> {
+        (0..lines.len())
+            .filter(|&y| lines[y].contains("> "))
+            .collect()
+    }
+
+    #[test]
+    fn moving_up_moves_the_cursor_before_the_list() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let mut app = crate::app::tests::empty_app();
+        // Wide enough for a one-line footer on every row, so the panel keeps its height.
+        let mut terminal = Terminal::new(TestBackend::new(120, 24)).unwrap();
+        app.config_selected = visible_config_items(&app.config).len() - 1;
+        let before = drawn_lines(&mut terminal, &mut app);
+        let top = before
+            .iter()
+            .position(|line| line.contains(t(app.config.language, Msg::Settings)))
+            .unwrap()
+            + 1;
+
+        app.config_selected -= 2;
+        let after = drawn_lines(&mut terminal, &mut app);
+
+        assert_eq!(after[top], before[top]);
+        // Two rows and the Disc heading between them.
+        assert_eq!(cursor_lines(&after), [cursor_lines(&before)[0] - 3]);
+    }
+
+    #[test]
+    fn a_taller_panel_is_filled_when_the_last_row_is_selected() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let mut app = crate::app::tests::empty_app();
+        let mut fresh = crate::app::tests::empty_app();
+        for app in [&mut app, &mut fresh] {
+            app.clear_message();
+            app.config_selected = visible_config_items(&app.config).len() - 1;
+        }
+        let draw_at = |app: &mut App, height| {
+            drawn_lines(
+                &mut Terminal::new(TestBackend::new(80, height)).unwrap(),
+                app,
+            )
+        };
+        draw_at(&mut app, 24);
+
+        assert_eq!(draw_at(&mut app, 45), draw_at(&mut fresh, 45));
+    }
+
+    #[test]
+    fn a_shrinking_list_keeps_the_cursor_on_screen() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let mut app = crate::app::tests::empty_app();
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        app.config.quality_preset = QualityPreset::Custom;
+        app.config_selected = visible_config_items(&app.config).len() - 1;
+        drawn_lines(&mut terminal, &mut app);
+
+        app.config.quality_preset = QualityPreset::High;
+        app.clamp_settings_cursor();
+        let lines = drawn_lines(&mut terminal, &mut app);
+
+        let cursor = cursor_lines(&lines);
+        assert_eq!(cursor.len(), 1, "{lines:#?}");
+        let label = t(
+            app.config.language,
+            selected_config_item(&app).unwrap().label,
+        );
+        assert!(lines[cursor[0]].contains(label), "{lines:#?}");
+    }
+
     fn remote_attach(local: bool) -> App {
         let (mut app, _sent, events) = crate::app::tests::attached_app();
         events
@@ -1478,7 +1568,9 @@ mod tests {
             app.config.language = lang;
             for (width, height) in [(80, 24), (100, 30)] {
                 let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-                terminal.draw(|f| render_config_screen(f, &app)).unwrap();
+                terminal
+                    .draw(|f| render_config_screen(f, &mut app))
+                    .unwrap();
                 // Skip continuation cells of double-width characters.
                 let buffer = terminal.backend().buffer();
                 let mut text = String::new();

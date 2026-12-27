@@ -286,8 +286,13 @@ pub struct App {
 
     // Config screen state
     pub config_selected: usize,
+    pub config_list_state: ListState,
     pub config_edit_buffer: Option<String>,
     pub config_edit_cursor: usize,
+    /// Custom quality values set aside while another preset is selected.
+    pub custom_presets: Option<crate::config::EncodingPresetsConfig>,
+    /// `custom_presets` as of the last save, which discarding returns to.
+    saved_custom_presets: Option<crate::config::EncodingPresetsConfig>,
     /// The configuration as last loaded or saved. Encodes, analysis and track
     /// choices read it; the Settings screen edits `config`.
     pub saved_config: AppConfig,
@@ -842,8 +847,11 @@ impl App {
             dv_dialog: None,
             detail_scroll: 0,
             config_selected: 0,
+            config_list_state: ListState::default(),
             config_edit_buffer: None,
             config_edit_cursor: 0,
+            custom_presets: None,
+            saved_custom_presets: None,
             saved_config: config.clone(),
             deps_report: Vec::new(),
             deps_selected: 0,
@@ -1088,6 +1096,7 @@ impl App {
         self.send_to_daemon(ClientRequest::SettingsAccess);
         self.send_to_daemon(ClientRequest::SettingsGet);
         self.config_selected = 0;
+        self.config_list_state = ListState::default();
         self.current_screen = Screen::Configuration;
     }
 

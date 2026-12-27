@@ -16,12 +16,16 @@
 - File and disc selection, Track configuration, Settings, dialogs and Finish use the same layout as the dashboard. Warnings and long names stay readable on small terminals, and the footer lists only keys that work for the current row.
 - Finish puts failures and what happened to the source before file sizes, and shows the highlighted file's details beside the list on wide terminals.
 - The terminal UI defaults to Tokyo Night with rounded borders across screens and dialogs on truecolor and 256-color terminals. Basic terminals keep their own foreground and background colors.
+- Saving a newly selected encoder that FFmpeg does not include now shows a warning.
+- Settings says that **Run at Startup** applies immediately, without saving.
 - All terminal sessions share the daemon’s queue. Leaving track configuration keeps the job waiting, and closing a terminal leaves staged rips intact.
 - Building from source now requires Rust 1.100.
 - `av1converter --start`, `--status` and `--install-service` print the bare listening address; no printed URL carries the access token any more.
 
 ### Fixed
 
+- Cycling **Quality Preset** in Settings no longer replaces your custom values. Returning to Custom restores them until you close the terminal UI.
+- Moving up in Settings moves the cursor before the list scrolls.
 - Finish no longer reports success for a job that is still running, and says that the source was kept when verification fails.
 - Settings always shows the Picture and Rate factors headings, whichever encoder is selected.
 - The Dolby Vision dialog no longer offers `Esc Use recommended` when `Esc` keeps an earlier choice.

@@ -97,6 +97,18 @@ pub(super) fn rows(
     f.render_stateful_widget(list, area, &mut visible);
 }
 
+/// Limit a kept offset to the last full page of items that vary in height, so
+/// a taller panel or a shorter list leaves no blank rows below the last item.
+pub(super) fn fill_panel(state: &mut ListState, items: &[ListItem], height: u16) {
+    let mut rows = 0;
+    let page = items.iter().rev().take_while(|item| {
+        rows += item.height();
+        rows <= usize::from(height)
+    });
+    let last = items.len() - page.count();
+    *state.offset_mut() = state.offset().min(last);
+}
+
 /// Draw wrapped text and return the scroll offset, limited to the last full page.
 pub(super) fn scrolled(
     f: &mut Frame,

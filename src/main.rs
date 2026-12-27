@@ -1606,13 +1606,16 @@ fn adjust_config_value(app: &mut App, index: usize, increase: bool) {
 
 /// Cycle the overall quality preset and apply its per-tier values.
 ///
-/// `Low`/`Medium`/`High` overwrite the per-tier presets; `Custom` keeps the
-/// user's own values. Toggling visibility of the RF rows can shrink the list,
-/// and the selection index is clamped afterward.
+/// `Low`/`Medium`/`High` overwrite the per-tier presets; `Custom` brings back
+/// the values it had when it was last left. Toggling visibility of the RF rows
+/// can shrink the list, and the selection index is clamped afterward.
 fn cycle_quality_preset(app: &mut App, increase: bool) {
+    if app.config.quality_preset == config::QualityPreset::Custom {
+        app.custom_presets = Some(app.config.presets.clone());
+    }
     let next = app.config.quality_preset.cycle(increase);
     app.config.quality_preset = next;
-    if let Some(presets) = next.presets() {
+    if let Some(presets) = next.presets().or_else(|| app.custom_presets.take()) {
         app.config.presets = presets;
     }
     app.clamp_settings_cursor();
@@ -1693,6 +1696,70 @@ mod tests {
 
         let remote = &app.session;
         assert!(remote.reachable);
+    }
+
+    #[test]
+    fn cycling_the_quality_preset_brings_custom_values_back() {
+        for forward in [true, false] {
+            let mut app = app::tests::empty_app();
+            app.config.quality_preset = config::QualityPreset::Custom;
+            app.config.presets.uhd.crf = 41;
+            let custom = app.config.presets.clone();
+            for _ in 0..3 {
+                cycle_quality_preset(&mut app, forward);
+                assert_ne!(app.config.presets, custom);
+            }
+            cycle_quality_preset(&mut app, forward);
+            assert_eq!(app.config.quality_preset, config::QualityPreset::Custom);
+            assert_eq!(app.config.presets, custom);
+        }
+    }
+
+    #[test]
+    fn custom_values_set_aside_before_a_save_survive_a_later_discard() {
+        use daemon::client::{ClientEvent, RequestKind};
+        let (mut app, _sent, events) = app::tests::attached_app();
+        app.config.quality_preset = config::QualityPreset::Custom;
+        app.config.presets.uhd.crf = 41;
+        let custom = app.config.presets.clone();
+        cycle_quality_preset(&mut app, false);
+        save_config(&mut app);
+        events
+            .send(ClientEvent::Reply {
+                request: RequestKind::SettingsSet,
+                result: Ok(serde_json::to_value(&app.config).unwrap()),
+            })
+            .unwrap();
+        app.process_client_events();
+        assert_eq!(app.saved_config.quality_preset, config::QualityPreset::High);
+
+        // Values changed since that save go; the ones it set aside stay.
+        cycle_quality_preset(&mut app, true);
+        app.config.presets.uhd.crf = 30;
+        cycle_quality_preset(&mut app, true);
+        app.discard_settings();
+        cycle_quality_preset(&mut app, true);
+
+        assert_eq!(app.config.quality_preset, config::QualityPreset::Custom);
+        assert_eq!(app.config.presets, custom);
+    }
+
+    #[test]
+    fn discarded_custom_values_do_not_come_back() {
+        let mut app = app::tests::empty_app();
+        app.config.quality_preset = config::QualityPreset::High;
+        app.config.presets = config::EncodingPresetsConfig::high();
+        app.saved_config = app.config.clone();
+        cycle_quality_preset(&mut app, true);
+        assert_eq!(app.config.quality_preset, config::QualityPreset::Custom);
+        app.config.presets.uhd.crf = 41;
+        cycle_quality_preset(&mut app, true);
+
+        app.discard_settings();
+        cycle_quality_preset(&mut app, true);
+
+        assert_eq!(app.config.quality_preset, config::QualityPreset::Custom);
+        assert_eq!(app.config.presets, config::EncodingPresetsConfig::high());
     }
 
     /// An attached app on the Queue with two Ready jobs.

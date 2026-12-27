@@ -10,6 +10,7 @@ const MOTION_STEP_MS: u128 = 250;
 /// There is no request ID on a settings reply. Allow one submission at a time.
 pub(super) struct PendingSave {
     submitted: AppConfig,
+    custom_presets: Option<crate::config::EncodingPresetsConfig>,
     pub(super) appearance_saved: bool,
     discarded: bool,
 }
@@ -68,6 +69,7 @@ impl App {
             pending.discarded = true;
         }
         self.config.clone_from(&self.saved_config);
+        self.custom_presets.clone_from(&self.saved_custom_presets);
         self.appearance.clone_from(&self.saved_appearance);
         self.apply_appearance();
     }
@@ -126,6 +128,10 @@ impl App {
                 return;
             }
         };
+        if pending.discarded {
+            self.custom_presets.clone_from(&pending.custom_presets);
+        }
+        self.saved_custom_presets = pending.custom_presets;
         // A later edit must not be overwritten by the daemon's normalized copy.
         if self.config == pending.submitted
             || (pending.discarded && self.config == self.saved_config)
@@ -177,6 +183,7 @@ pub fn save_config(app: &mut App) {
     }
     app.pending_settings = Some(PendingSave {
         submitted: app.config.clone(),
+        custom_presets: app.custom_presets.clone(),
         appearance_saved,
         discarded: false,
     });

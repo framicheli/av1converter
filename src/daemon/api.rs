@@ -1206,8 +1206,10 @@ pub fn settings_post(shared: &SharedState, body: &Value, local_request: bool) ->
     }
     let output_changed = state.config.output != config.output;
     let mut saved = redacted(&config);
-    if output_directory_missing {
-        saved["_warning"] = json!(t(config.language, Msg::OutputDirectoryMissing));
+    if let Some(warning) =
+        save_warning(config.language, output_directory_missing, encoder_available)
+    {
+        saved["_warning"] = json!(warning);
     }
     state.config = config;
     if let Some(available) = encoder_available {
@@ -1223,6 +1225,24 @@ pub fn settings_post(shared: &SharedState, body: &Value, local_request: bool) ->
         make_output_paths_unique(&mut state.queue.state.jobs);
     }
     (200, saved)
+}
+
+/// What a successful save should warn about. `encoder_available` is `None` when
+/// the encoder did not change.
+fn save_warning(
+    lang: crate::i18n::Language,
+    output_directory_missing: bool,
+    encoder_available: Option<bool>,
+) -> Option<String> {
+    let warnings: Vec<&str> = [
+        (output_directory_missing, Msg::OutputDirectoryMissing),
+        (encoder_available == Some(false), Msg::EncoderUnavailable),
+    ]
+    .into_iter()
+    .filter(|(applies, _)| *applies)
+    .map(|(_, warning)| t(lang, warning))
+    .collect();
+    (!warnings.is_empty()).then(|| warnings.join(" · "))
 }
 
 /// Install or remove the user-level daemon autostart service.
@@ -2643,6 +2663,26 @@ mod tests {
 
             body["output"]["output_directory"] = json!(gone.join("other"));
             assert!(merged_settings(&body, &current, false).is_err());
+        }
+
+        #[test]
+        fn a_save_warns_about_each_unusable_choice() {
+            use crate::i18n::Language;
+
+            let lang = Language::English;
+            let folder = t(lang, Msg::OutputDirectoryMissing);
+            let encoder = t(lang, Msg::EncoderUnavailable);
+            assert_eq!(save_warning(lang, false, None), None);
+            assert_eq!(save_warning(lang, false, Some(true)), None);
+            assert_eq!(
+                save_warning(lang, false, Some(false)).as_deref(),
+                Some(encoder)
+            );
+            assert_eq!(save_warning(lang, true, None).as_deref(), Some(folder));
+            assert_eq!(
+                save_warning(lang, true, Some(false)),
+                Some(format!("{folder} · {encoder}"))
+            );
         }
 
         #[test]

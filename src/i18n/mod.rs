@@ -2717,18 +2717,22 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
             Zh => "登录时启动",
         },
         Msg::CfgDaemonAutostartHint => match lang {
-            En => "Start the daemon at login to resume queued work without opening the TUI.",
-            It => {
-                "Avvia il daemon all’accesso per riprendere i lavori in coda senza aprire la TUI."
+            En => {
+                "Start the daemon at login to resume queued work without opening the TUI. Applies immediately, without saving."
             }
-            Es => "Inicia el daemon al iniciar sesión para reanudar la cola sin abrir la TUI.",
+            It => {
+                "Avvia il daemon all’accesso per riprendere i lavori in coda senza aprire la TUI. Si applica subito, senza salvare."
+            }
+            Es => {
+                "Inicia el daemon al iniciar sesión para reanudar la cola sin abrir la TUI. Se aplica al instante, sin guardar."
+            }
             Fr => {
-                "Démarrer le daemon à la connexion pour reprendre les tâches en attente sans ouvrir la TUI."
+                "Démarrer le daemon à la connexion pour reprendre les tâches en attente sans ouvrir la TUI. S’applique immédiatement, sans enregistrer."
             }
             De => {
-                "Den Daemon bei der Anmeldung starten, um die Warteschlange ohne Öffnen der TUI fortzusetzen."
+                "Den Daemon bei der Anmeldung starten, um die Warteschlange ohne Öffnen der TUI fortzusetzen. Wird sofort übernommen, ohne Speichern."
             }
-            Zh => "登录时启动守护进程，无需打开终端界面即可恢复队列中的任务。",
+            Zh => "登录时启动守护进程，无需打开终端界面即可恢复队列中的任务。立即生效，无需保存。",
         },
         Msg::CfgDaemonBindAddress => match lang {
             En => "Daemon Bind Address",

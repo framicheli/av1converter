@@ -77,7 +77,7 @@ If you edit both appearance and daemon settings, `s` saves the appearance first.
 
 **Unreadable file.** If `config.toml` cannot be read or parsed, the TUI and daemon refuse to start and leave the file untouched. Fix the reported problem or restore a known-good copy, then try again. `--restart` checks the file before stopping a running daemon.
 
-**Quality presets.** Each resolution preset exposes per-encoder quality values (`crf`, `nvenc_cq`, `qsv_quality`, `amf_quality`). `film_grain` synthesis strength is SVT-AV1 only. `quality_preset` controls how those values are managed: `low`, `medium`, and `high` apply built-in values across every tier at once (the `[presets.*]` tables are rewritten whenever the configuration is loaded or saved), while `custom` lets you edit every tier in Settings or `config.toml`.
+**Quality presets.** Each resolution preset exposes per-encoder quality values (`crf`, `nvenc_cq`, `qsv_quality`, `amf_quality`). `film_grain` synthesis strength is SVT-AV1 only. `quality_preset` controls how those values are managed: `low`, `medium`, and `high` apply built-in values across every tier at once (the `[presets.*]` tables are rewritten whenever the configuration is loaded or saved), while `custom` lets you edit every tier in Settings or `config.toml`. If you switch from `custom` to another preset in Settings, switching back restores your values until you close the TUI. Discarding changes drops only the values entered since the last save.
 
 **CRF selection.** With `crf_mode = "fixed"` every encode uses its tier's value from the presets table. With `"auto"`, that value is only the starting point of a sample search for the highest value that meets `vmaf_threshold` (see [Automatic CRF](usage.md#automatic-crf)). The search applies to whichever encoder is selected, through its own quality value (`crf`, `nvenc_cq`, `qsv_quality` or `amf_quality`). It needs VMAF: with `vmaf_enabled = false`, `auto` behaves like `fixed` and the TUI hides the row.
 
@@ -89,7 +89,7 @@ If you edit both appearance and daemon settings, `s` saves the appearance first.
 
 **Dependencies.** The Dependencies view the Settings screen opens with `d` lists every prerequisite (FFmpeg/FFprobe, the HEVC, H.264 and VC-1 decoders, the SVT-AV1 encoder, VMAF, Opus, libplacebo, MakeMKV) with its installed status and the install command for the current platform. The command is copyable (`y`); nothing is installed for you. Prerequisite checks look on `PATH` only — a `makemkvcon_path` outside `PATH` is still found at rip time but shows as missing here.
 
-**When changes apply.** Saving in the TUI updates the running daemon. The daemon reads direct edits to `config.toml` on its next start. Bind-address and port changes take effect after a daemon restart. Encoder, quality and output changes update waiting jobs; track defaults apply only to files added after the change.
+**When changes apply.** Saving in the TUI updates the running daemon. The daemon reads direct edits to `config.toml` on its next start. Bind-address and port changes take effect after a daemon restart. If you change the encoder to one your FFmpeg build does not include, the save succeeds and Settings warns that encodes will fail. Encoder, quality and output changes update waiting jobs; track defaults apply only to files added after the change.
 
 ## Debugging
 

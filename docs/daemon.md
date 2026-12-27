@@ -34,7 +34,7 @@ av1converter --stop        # stop it; an active encode starts over on the next s
 
 AV1Converter supports login autostart on Linux and macOS. On Windows, opening the TUI or running `av1converter --start` starts the daemon in the background, but neither sets it up to run at login.
 
-On Linux or macOS, turn on **Run at Startup** in Settings or use these commands:
+On Linux or macOS, turn on **Run at Startup** in Settings, which applies immediately without saving, or use these commands:
 
 ```bash
 av1converter --install-service    # systemd user unit (Linux) or launchd agent (macOS)
