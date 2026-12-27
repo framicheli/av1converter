@@ -17,6 +17,7 @@
 - Press `S` in the queue to skip the file being encoded without cancelling the others.
 - Results show the full path of each output. Press `y` to copy it.
 - Press `Enter` on a number in Settings to type it. The VMAF threshold takes decimals, such as `93.25`.
+- Settings describes the highlighted setting below the list.
 - `Tab` and `Shift+Tab` in Settings go to the next or previous section.
 - `Home` and `End` jump to the first or last row of file, disc, queue, result, Settings and Dependencies lists. `PgUp` and `PgDn` move 10 rows in the file browser and file review.
 
@@ -33,6 +34,7 @@
 - Going up in the file browser highlights the folder you left. If the daemon refuses a folder, the current one stays open.
 - The file browser no longer lists hidden files and folders. Press `.` to show or hide them.
 - Settings shows only the preset and quality values of the selected encoder. The values of the others are kept.
+- Settings lines up its values, marks unsaved changes with `*` and shows `‹ ›` around a value that `←` and `→` change.
 - Settings says that **Run at Startup** applies immediately, without saving.
 - All terminal sessions share the daemon’s queue. Leaving track configuration keeps the job waiting, and closing a terminal leaves staged rips intact.
 - Building from source now requires Rust 1.100.
@@ -44,6 +46,7 @@
 - Track choices you have not confirmed are kept when you switch files, return to the queue or the daemon refuses them. Before, the next update from the daemon discarded them.
 - In the file picker, `Enter` adds only the files marked with `Space`. It no longer adds the highlighted file as well.
 - Returning to the queue keeps the highlighted file instead of jumping to the first one. After Track configuration, the file you were on is highlighted.
+- Empty settings say what they mean, such as **Automatic** or **All tracks**, instead of showing a dash.
 - Settings can no longer be changed while the daemon is unreachable.
 - The file browser no longer offers `Enter Proceed` and `Space Toggle` on folders.
 - When you add several files and the daemon refuses one, the others are still added and the message names the refused file.

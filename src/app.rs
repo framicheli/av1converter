@@ -260,7 +260,7 @@ pub struct App {
     /// Resolved for this terminal only; daemon snapshots never replace it.
     pub palette: crate::ui::theme::Palette,
     pub appearance: Appearance,
-    saved_appearance: Appearance,
+    pub saved_appearance: Appearance,
     color_depth: ColorDepth,
     pending_settings: Option<settings::PendingSave>,
     pub current_screen: Screen,

@@ -265,7 +265,6 @@ pub enum Msg {
 
     // ── Config screen ────────────────────────────────────────────────────────
     Settings,
-    EnterToEdit,
     SavedExclaim,
     UnsavedChanges,
     InvalidAddress,
@@ -485,6 +484,43 @@ pub enum Msg {
     FinishedWithErrors,
     ApplyRemainingPrompt,
     ApplyRemainingDiffers,
+    ValueNone,
+    DescRateFactorAuto,
+    ValueNotSet,
+    ValueUnrestricted,
+    ValueAutomatic,
+    ValueSystemTemp,
+    ValueAllTracks,
+    DescLanguage,
+    DescEncoder,
+    DescBorders,
+    DescSvtPreset,
+    DescNvencPreset,
+    DescQualityPreset,
+    DescVmafEnabled,
+    DescVmafThreshold,
+    DescRateFactor,
+    DescFilmGrain,
+    DescOutputSuffix,
+    DescOutputContainer,
+    DescSameDirectory,
+    DescOutputDirectory,
+    DescTrackLanguages,
+    DescSelectAllFallback,
+    DescAudioMode,
+    DescOpusBitrate,
+    DescSkipOpus,
+    DescCrop,
+    DescDeinterlace,
+    DescDiscRipsOnly,
+    DescBindAddress,
+    DescPort,
+    DescBrowseRoot,
+    DescAccessToken,
+    InsecureLanWarning,
+    DescBehindProxy,
+    DescMakemkvconPath,
+    DescStagingDirectory,
     EditValue,
     InvalidNumber,
     NextSection,
@@ -2214,6 +2250,442 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
             De => "Dateien mit anderen Spuren: {m}. Bitte zuerst prüfen.",
             Zh => "轨道不同的文件：{m} 个。请先检查。",
         },
+        Msg::ValueNone => match lang {
+            En => "None",
+            It => "Nessuno",
+            Es => "Ninguno",
+            Fr => "Aucun",
+            De => "Keins",
+            Zh => "无",
+        },
+        Msg::DescRateFactorAuto => match lang {
+            En => {
+                "Where automatic CRF starts searching for the highest value that meets the VMAF threshold."
+            }
+            It => {
+                "Punto da cui il CRF automatico cerca il valore più alto che raggiunge la soglia VMAF."
+            }
+            Es => {
+                "Punto desde el que el CRF automático busca el valor más alto que alcanza el umbral VMAF."
+            }
+            Fr => {
+                "Point de départ du CRF automatique, qui cherche la valeur la plus haute atteignant le seuil VMAF."
+            }
+            De => {
+                "Startpunkt, ab dem der automatische CRF den höchsten Wert sucht, der die VMAF-Schwelle erreicht."
+            }
+            Zh => "自动 CRF 从此值开始搜索达到 VMAF 阈值的最高值。",
+        },
+        Msg::ValueNotSet => match lang {
+            En => "Not set",
+            It => "Non impostata",
+            Es => "Sin definir",
+            Fr => "Non défini",
+            De => "Nicht festgelegt",
+            Zh => "未设置",
+        },
+        Msg::ValueUnrestricted => match lang {
+            En => "Unrestricted",
+            It => "Nessun limite",
+            Es => "Sin límite",
+            Fr => "Sans restriction",
+            De => "Uneingeschränkt",
+            Zh => "不限制",
+        },
+        Msg::ValueSystemTemp => match lang {
+            En => "System temp folder",
+            It => "Cartella temporanea di sistema",
+            Es => "Carpeta temporal del sistema",
+            Fr => "Dossier temporaire du système",
+            De => "Temporärer Systemordner",
+            Zh => "系统临时文件夹",
+        },
+        Msg::ValueAllTracks => match lang {
+            En => "All tracks",
+            It => "Tutte le tracce",
+            Es => "Todas las pistas",
+            Fr => "Toutes les pistes",
+            De => "Alle Spuren",
+            Zh => "所有轨道",
+        },
+        Msg::DescLanguage => match lang {
+            En => "Language of the interface and daemon messages.",
+            It => "Lingua dell’interfaccia e dei messaggi del daemon.",
+            Es => "Idioma de la interfaz y de los mensajes del daemon.",
+            Fr => "Langue de l’interface et des messages du daemon.",
+            De => "Sprache der Oberfläche und der Daemon-Meldungen.",
+            Zh => "界面和守护进程消息的语言。",
+        },
+        Msg::DescEncoder => match lang {
+            En => "SVT-AV1 runs on the CPU. The others need a supported NVIDIA, Intel or AMD GPU.",
+            It => {
+                "SVT-AV1 usa la CPU. Gli altri richiedono una GPU NVIDIA, Intel o AMD supportata."
+            }
+            Es => "SVT-AV1 usa la CPU. Los demás necesitan una GPU NVIDIA, Intel o AMD compatible.",
+            Fr => {
+                "SVT-AV1 utilise le processeur. Les autres exigent un GPU NVIDIA, Intel ou AMD compatible."
+            }
+            De => {
+                "SVT-AV1 läuft auf der CPU. Die anderen benötigen eine unterstützte GPU von NVIDIA, Intel oder AMD."
+            }
+            Zh => "SVT-AV1 在 CPU 上运行。其他编码器需要受支持的 NVIDIA、Intel 或 AMD GPU。",
+        },
+        Msg::DescBorders => match lang {
+            En => "Corner style of panels and dialogs.",
+            It => "Stile degli angoli di pannelli e finestre.",
+            Es => "Estilo de las esquinas de paneles y diálogos.",
+            Fr => "Style des coins des panneaux et des dialogues.",
+            De => "Eckenform von Bereichen und Dialogen.",
+            Zh => "面板和对话框的边角样式。",
+        },
+        Msg::DescSvtPreset => match lang {
+            En => "0 is slowest and compresses best; 13 is fastest. Default: 4.",
+            It => "0 è il più lento e comprime meglio; 13 è il più veloce. Predefinito: 4.",
+            Es => {
+                "0 es el más lento y el que mejor comprime; 13 es el más rápido. Predeterminado: 4."
+            }
+            Fr => {
+                "0 est le plus lent et compresse le mieux ; 13 est le plus rapide. Par défaut : 4."
+            }
+            De => {
+                "0 ist am langsamsten und komprimiert am besten; 13 ist am schnellsten. Standard: 4."
+            }
+            Zh => "0 最慢，压缩效果最好；13 最快。默认值：4。",
+        },
+        Msg::DescNvencPreset => match lang {
+            En => "p1 is fastest; p7 is slowest and gives the best quality. Default: p4.",
+            It => {
+                "p1 è il più veloce; p7 è il più lento e offre la qualità migliore. Predefinito: p4."
+            }
+            Es => {
+                "p1 es el más rápido; p7 es el más lento y ofrece la mejor calidad. Predeterminado: p4."
+            }
+            Fr => {
+                "p1 est le plus rapide ; p7 est le plus lent et offre la meilleure qualité. Par défaut : p4."
+            }
+            De => {
+                "p1 ist am schnellsten; p7 ist am langsamsten und liefert die beste Qualität. Standard: p4."
+            }
+            Zh => "p1 最快；p7 最慢，质量最好。默认值：p4。",
+        },
+        Msg::DescQualityPreset => match lang {
+            En => {
+                "Higher quality makes larger files. Custom lets you set each resolution yourself."
+            }
+            It => {
+                "Una qualità più alta produce file più grandi. Con Personalizzato imposti tu ogni risoluzione."
+            }
+            Es => {
+                "Más calidad produce archivos más grandes. Con Personalizado ajustas tú cada resolución."
+            }
+            Fr => {
+                "Une qualité supérieure produit des fichiers plus gros. Personnalisé permet de régler chaque résolution."
+            }
+            De => {
+                "Höhere Qualität ergibt größere Dateien. Mit Benutzerdefiniert legen Sie jede Auflösung selbst fest."
+            }
+            Zh => "质量越高，文件越大。选择自定义可自行设置每种分辨率。",
+        },
+        Msg::DescVmafEnabled => match lang {
+            En => {
+                "Compare each output with its source after encoding. Needed for automatic CRF and source deletion."
+            }
+            It => {
+                "Confronta ogni output con la sorgente dopo la codifica. Serve per il CRF automatico e per eliminare le sorgenti."
+            }
+            Es => {
+                "Compara cada salida con su origen tras codificar. Necesario para el CRF automático y para eliminar orígenes."
+            }
+            Fr => {
+                "Compare chaque sortie à sa source après l’encodage. Nécessaire au CRF automatique et à la suppression des sources."
+            }
+            De => {
+                "Vergleicht jede Ausgabe nach dem Kodieren mit der Quelle. Nötig für automatischen CRF und das Löschen von Quellen."
+            }
+            Zh => "编码后将每个输出与源文件比较。自动 CRF 和删除源文件需要此项。",
+        },
+        Msg::DescVmafThreshold => match lang {
+            En => {
+                "Minimum score, from 0 to 100, for both the average and the worst sampled frame. Default: 90."
+            }
+            It => {
+                "Punteggio minimo, da 0 a 100, sia per la media sia per il peggior fotogramma campionato. Predefinito: 90."
+            }
+            Es => {
+                "Puntuación mínima, de 0 a 100, tanto para la media como para el peor fotograma muestreado. Predeterminado: 90."
+            }
+            Fr => {
+                "Score minimal, de 0 à 100, pour la moyenne comme pour la pire image échantillonnée. Par défaut : 90."
+            }
+            De => {
+                "Mindestwert von 0 bis 100, sowohl für den Durchschnitt als auch für das schlechteste geprüfte Bild. Standard: 90."
+            }
+            Zh => "最低分数（0 到 100），平均值和最差的采样帧都必须达到。默认值：90。",
+        },
+        Msg::DescRateFactor => match lang {
+            En => "Lower values give better quality and larger files.",
+            It => "Valori più bassi danno qualità migliore e file più grandi.",
+            Es => "Los valores más bajos dan mejor calidad y archivos más grandes.",
+            Fr => {
+                "Des valeurs plus basses donnent une meilleure qualité et des fichiers plus gros."
+            }
+            De => "Niedrigere Werte ergeben bessere Qualität und größere Dateien.",
+            Zh => "数值越低，质量越好，文件越大。",
+        },
+        Msg::DescFilmGrain => match lang {
+            En => "Strength of recreated film grain, from 0 (off) to 50.",
+            It => "Intensità della grana pellicola ricreata, da 0 (disattivata) a 50.",
+            Es => "Intensidad del grano de película recreado, de 0 (desactivado) a 50.",
+            Fr => "Intensité du grain de film recréé, de 0 (désactivé) à 50.",
+            De => "Stärke des nachgebildeten Filmkorns, von 0 (aus) bis 50.",
+            Zh => "重建胶片颗粒的强度，从 0（关闭）到 50。",
+        },
+        Msg::DescOutputSuffix => match lang {
+            En => "Added to the end of output filenames.",
+            It => "Aggiunto alla fine dei nomi dei file di output.",
+            Es => "Se añade al final de los nombres de los archivos de salida.",
+            Fr => "Ajouté à la fin des noms des fichiers de sortie.",
+            De => "Wird an die Namen der Ausgabedateien angehängt.",
+            Zh => "添加到输出文件名的末尾。",
+        },
+        Msg::DescOutputContainer => match lang {
+            En => "File format of new outputs.",
+            It => "Formato dei nuovi file di output.",
+            Es => "Formato de los nuevos archivos de salida.",
+            Fr => "Format des nouveaux fichiers de sortie.",
+            De => "Dateiformat neuer Ausgaben.",
+            Zh => "新输出文件的格式。",
+        },
+        Msg::DescSameDirectory => match lang {
+            En => "Save each output next to its source. When off, use the output directory.",
+            It => {
+                "Salva ogni output accanto alla sorgente. Se disattivato, usa la cartella di output."
+            }
+            Es => {
+                "Guarda cada salida junto a su origen. Si está desactivado, usa la carpeta de salida."
+            }
+            Fr => {
+                "Enregistre chaque sortie à côté de sa source. Sinon, utilise le dossier de sortie."
+            }
+            De => {
+                "Speichert jede Ausgabe neben der Quelle. Wenn aus, wird der Ausgabeordner verwendet."
+            }
+            Zh => "将每个输出保存在源文件旁。关闭时使用输出目录。",
+        },
+        Msg::DescOutputDirectory => match lang {
+            En => {
+                "Existing folder for outputs when they are not saved next to the source. Disc rips always use it."
+            }
+            It => {
+                "Cartella esistente per gli output non salvati accanto alla sorgente. Le estrazioni da disco la usano sempre."
+            }
+            Es => {
+                "Carpeta existente para las salidas que no se guardan junto al origen. Las extracciones de disco siempre la usan."
+            }
+            Fr => {
+                "Dossier existant pour les sorties non enregistrées à côté de la source. Les extractions de disque l’utilisent toujours."
+            }
+            De => {
+                "Vorhandener Ordner für Ausgaben, die nicht neben der Quelle gespeichert werden. Disc-Rips verwenden ihn immer."
+            }
+            Zh => "输出不保存在源文件旁时使用的现有文件夹。光盘提取始终使用它。",
+        },
+        Msg::DescTrackLanguages => match lang {
+            En => {
+                "Language codes separated by commas, for example eng, ita. Matching tracks are selected."
+            }
+            It => {
+                "Codici lingua separati da virgole, ad esempio eng, ita. Le tracce corrispondenti vengono selezionate."
+            }
+            Es => {
+                "Códigos de idioma separados por comas, por ejemplo eng, ita. Se seleccionan las pistas que coinciden."
+            }
+            Fr => {
+                "Codes de langue séparés par des virgules, par exemple eng, ita. Les pistes correspondantes sont sélectionnées."
+            }
+            De => {
+                "Durch Kommas getrennte Sprachcodes, zum Beispiel eng, ita. Passende Spuren werden ausgewählt."
+            }
+            Zh => "以逗号分隔的语言代码，例如 eng, ita。匹配的轨道会被选中。",
+        },
+        Msg::DescSelectAllFallback => match lang {
+            En => {
+                "When no track matches, select them all. When off, keep the first audio track and no subtitles."
+            }
+            It => {
+                "Se nessuna traccia corrisponde, le seleziona tutte. Se disattivato, tiene la prima traccia audio e nessun sottotitolo."
+            }
+            Es => {
+                "Si no coincide ninguna pista, las selecciona todas. Si está desactivado, conserva la primera pista de audio y ningún subtítulo."
+            }
+            Fr => {
+                "Si aucune piste ne correspond, les sélectionne toutes. Sinon, garde la première piste audio et aucun sous-titre."
+            }
+            De => {
+                "Passt keine Spur, werden alle ausgewählt. Wenn aus, bleiben die erste Audiospur und keine Untertitel."
+            }
+            Zh => "没有匹配的轨道时全部选中。关闭时保留第一条音频轨道，不保留字幕。",
+        },
+        Msg::DescAudioMode => match lang {
+            En => "What new files start with. You can change it for each track.",
+            It => "L’impostazione iniziale dei nuovi file. Puoi cambiarla per ogni traccia.",
+            Es => "El ajuste inicial de los archivos nuevos. Puedes cambiarlo en cada pista.",
+            Fr => {
+                "Le réglage initial des nouveaux fichiers. Vous pouvez le changer pour chaque piste."
+            }
+            De => "Die Anfangseinstellung neuer Dateien. Sie können sie für jede Spur ändern.",
+            Zh => "新文件的初始设置。可以为每条轨道单独更改。",
+        },
+        Msg::DescOpusBitrate => match lang {
+            En => "Stereo uses twice this value and 5.1 six times. Default: 64.",
+            It => "Lo stereo usa il doppio di questo valore e il 5.1 sei volte. Predefinito: 64.",
+            Es => "El estéreo usa el doble de este valor y el 5.1 seis veces. Predeterminado: 64.",
+            Fr => "La stéréo utilise deux fois cette valeur et le 5.1 six fois. Par défaut : 64.",
+            De => "Stereo verwendet das Doppelte dieses Werts, 5.1 das Sechsfache. Standard: 64.",
+            Zh => "立体声使用此值的两倍，5.1 使用六倍。默认值：64。",
+        },
+        Msg::DescSkipOpus => match lang {
+            En => "Copy Opus tracks instead of encoding them again.",
+            It => "Copia le tracce Opus invece di ricodificarle.",
+            Es => "Copia las pistas Opus en lugar de volver a codificarlas.",
+            Fr => "Copie les pistes Opus au lieu de les réencoder.",
+            De => "Kopiert Opus-Spuren, statt sie erneut zu kodieren.",
+            Zh => "复制 Opus 轨道，而不是重新编码。",
+        },
+        Msg::DescCrop => match lang {
+            En => "Detect black bars and remove them.",
+            It => "Rileva le bande nere e le rimuove.",
+            Es => "Detecta las bandas negras y las elimina.",
+            Fr => "Détecte les bandes noires et les supprime.",
+            De => "Erkennt schwarze Balken und entfernt sie.",
+            Zh => "检测并移除黑边。",
+        },
+        Msg::DescDeinterlace => match lang {
+            En => "Detect interlaced video, common on DVDs, and convert it to full frames.",
+            It => {
+                "Rileva il video interlacciato, comune nei DVD, e lo converte in fotogrammi interi."
+            }
+            Es => {
+                "Detecta el vídeo entrelazado, común en los DVD, y lo convierte en fotogramas completos."
+            }
+            Fr => {
+                "Détecte la vidéo entrelacée, courante sur les DVD, et la convertit en images complètes."
+            }
+            De => "Erkennt Halbbildvideo, wie auf DVDs üblich, und wandelt es in Vollbilder um.",
+            Zh => "检测 DVD 上常见的隔行视频，并转换为完整帧。",
+        },
+        Msg::DescDiscRipsOnly => match lang {
+            En => "Leave files you add yourself uncropped and interlaced.",
+            It => "I file che aggiungi tu non vengono ritagliati né deinterlacciati.",
+            Es => "Los archivos que añades tú no se recortan ni se desentrelazan.",
+            Fr => "Les fichiers que vous ajoutez ne sont ni recadrés ni désentrelacés.",
+            De => "Selbst hinzugefügte Dateien werden weder beschnitten noch deinterlaced.",
+            Zh => "您自行添加的文件不会被裁剪或去隔行。",
+        },
+        Msg::DescBindAddress => match lang {
+            En => "Address the daemon listens on. 127.0.0.1 allows only this computer.",
+            It => "Indirizzo su cui ascolta il daemon. 127.0.0.1 consente solo questo computer.",
+            Es => "Dirección en la que escucha el daemon. 127.0.0.1 solo permite este equipo.",
+            Fr => "Adresse sur laquelle le daemon écoute. 127.0.0.1 n’autorise que cet ordinateur.",
+            De => "Adresse, auf der der Daemon lauscht. 127.0.0.1 erlaubt nur diesen Computer.",
+            Zh => "守护进程监听的地址。127.0.0.1 仅允许本机访问。",
+        },
+        Msg::DescPort => match lang {
+            En => "Port the daemon listens on. Default: 8399.",
+            It => "Porta su cui ascolta il daemon. Predefinita: 8399.",
+            Es => "Puerto en el que escucha el daemon. Predeterminado: 8399.",
+            Fr => "Port sur lequel le daemon écoute. Par défaut : 8399.",
+            De => "Port, auf dem der Daemon lauscht. Standard: 8399.",
+            Zh => "守护进程监听的端口。默认值：8399。",
+        },
+        Msg::DescBrowseRoot => match lang {
+            En => {
+                "Only files in this folder can be browsed or converted. Required for network access."
+            }
+            It => {
+                "Solo i file in questa cartella possono essere sfogliati o convertiti. Obbligatoria per l’accesso dalla rete."
+            }
+            Es => {
+                "Solo se pueden explorar o convertir los archivos de esta carpeta. Obligatoria para el acceso por red."
+            }
+            Fr => {
+                "Seuls les fichiers de ce dossier peuvent être parcourus ou convertis. Obligatoire pour l’accès réseau."
+            }
+            De => {
+                "Nur Dateien in diesem Ordner können durchsucht oder konvertiert werden. Für Netzwerkzugriff erforderlich."
+            }
+            Zh => "只能浏览或转换此文件夹中的文件。网络访问时必填。",
+        },
+        Msg::DescAccessToken => match lang {
+            En => {
+                "Password clients use to connect to the daemon. Created automatically. Leave blank to keep the current one."
+            }
+            It => {
+                "Password con cui i client si collegano al daemon. Creata automaticamente. Lascia vuoto per mantenere quella attuale."
+            }
+            Es => {
+                "Contraseña con la que los clientes se conectan al daemon. Se crea automáticamente. Déjala en blanco para conservar la actual."
+            }
+            Fr => {
+                "Mot de passe utilisé par les clients pour se connecter au daemon. Créé automatiquement. Laissez vide pour garder l’actuel."
+            }
+            De => {
+                "Passwort, mit dem sich Clients beim Daemon anmelden. Wird automatisch erstellt. Leer lassen, um das aktuelle zu behalten."
+            }
+            Zh => "客户端连接守护进程时使用的密码。自动创建。留空则保留当前密码。",
+        },
+        Msg::InsecureLanWarning => match lang {
+            En => {
+                "When on with a network bind address, other devices can reach the daemon and the access token travels unencrypted."
+            }
+            It => {
+                "Se attivo con un indirizzo di ascolto di rete, altri dispositivi possono raggiungere il daemon e il token di accesso viaggia in chiaro."
+            }
+            Es => {
+                "Si está activado con una dirección de escucha de red, otros dispositivos pueden acceder al daemon y el token de acceso viaja sin cifrar."
+            }
+            Fr => {
+                "Si activé avec une adresse d’écoute réseau, d’autres appareils peuvent atteindre le daemon et le jeton d’accès circule en clair."
+            }
+            De => {
+                "Wenn aktiv und an eine Netzwerkadresse gebunden, können andere Geräte den Daemon erreichen, und das Zugriffstoken wird unverschlüsselt übertragen."
+            }
+            Zh => "启用并绑定网络地址后，其他设备可以访问守护进程，且访问令牌以明文传输。",
+        },
+        Msg::DescBehindProxy => match lang {
+            En => {
+                "Turn on when a reverse proxy on this computer forwards to the daemon. Every client then counts as remote."
+            }
+            It => {
+                "Attiva se un reverse proxy su questo computer inoltra al daemon. Ogni client viene allora considerato remoto."
+            }
+            Es => {
+                "Actívalo si un proxy inverso en este equipo reenvía al daemon. Todos los clientes se consideran entonces remotos."
+            }
+            Fr => {
+                "À activer si un reverse proxy sur cet ordinateur redirige vers le daemon. Tous les clients sont alors considérés comme distants."
+            }
+            De => {
+                "Aktivieren, wenn ein Reverse-Proxy auf diesem Computer an den Daemon weiterleitet. Alle Clients gelten dann als entfernt."
+            }
+            Zh => "当本机上的反向代理转发到守护进程时启用。此后所有客户端都视为远程。",
+        },
+        Msg::DescMakemkvconPath => match lang {
+            En => "Location of makemkvcon. Leave blank to find it automatically.",
+            It => "Posizione di makemkvcon. Lascia vuoto per trovarlo automaticamente.",
+            Es => "Ubicación de makemkvcon. Déjalo en blanco para encontrarlo automáticamente.",
+            Fr => "Emplacement de makemkvcon. Laissez vide pour le trouver automatiquement.",
+            De => "Speicherort von makemkvcon. Leer lassen, um ihn automatisch zu finden.",
+            Zh => "makemkvcon 的位置。留空则自动查找。",
+        },
+        Msg::DescStagingDirectory => match lang {
+            En => "Where ripped titles wait to be encoded.",
+            It => "Dove i titoli estratti attendono la codifica.",
+            Es => "Donde los títulos extraídos esperan a ser codificados.",
+            Fr => "Où les titres extraits attendent d’être encodés.",
+            De => "Hier warten ausgelesene Titel auf die Kodierung.",
+            Zh => "提取的标题在此等待编码。",
+        },
         Msg::EditValue => match lang {
             En => "Type value",
             It => "Digita valore",
@@ -2375,14 +2847,6 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
             Fr => "Paramètres",
             De => "Einstellungen",
             Zh => "设置",
-        },
-        Msg::EnterToEdit => match lang {
-            En => " (Enter to edit)",
-            It => " (Invio per modificare)",
-            Es => " (Enter para editar)",
-            Fr => " (Entrée pour modifier)",
-            De => " (Enter zum Bearbeiten)",
-            Zh => "（按 Enter 编辑）",
         },
         Msg::SavedExclaim => match lang {
             En => "Saved!",
@@ -2702,7 +3166,7 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
             De => "Fest",
             Zh => "固定",
         },
-        Msg::CrfModeAuto => match lang {
+        Msg::ValueAutomatic | Msg::CrfModeAuto => match lang {
             En => "Automatic",
             It => "Automatico",
             Es => "Automático",
@@ -2739,14 +3203,14 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
             Zh => "自定义",
         },
         // Resolution/rate-factor labels are technical and stay language-invariant.
-        Msg::CfgRfSd => "RF SD",
-        Msg::CfgRfHd => "RF HD (720p)",
-        Msg::CfgRfFullHd => "RF 1080p SDR",
-        Msg::CfgRfFullHdHdr => "RF 1080p HDR",
-        Msg::CfgRfFullHdDv => "RF 1080p DV",
-        Msg::CfgRfUhd => "RF 4K SDR",
-        Msg::CfgRfUhdHdr => "RF 4K HDR",
-        Msg::CfgRfUhdDv => "RF 4K DV",
+        Msg::CfgRfSd => "SD",
+        Msg::CfgRfHd => "HD (720p)",
+        Msg::CfgRfFullHd => "1080p SDR",
+        Msg::CfgRfFullHdHdr => "1080p HDR",
+        Msg::CfgRfFullHdDv => "1080p DV",
+        Msg::CfgRfUhd => "4K SDR",
+        Msg::CfgRfUhdHdr => "4K HDR",
+        Msg::CfgRfUhdDv => "4K DV",
         Msg::CfgFilmGrain => match lang {
             En => "Film Grain",
             It => "Grana pellicola",
@@ -3131,12 +3595,12 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
             Zh => "允许不安全的局域网绑定（明文 HTTP）",
         },
         Msg::CfgDaemonBehindProxy => match lang {
-            En => "Behind a reverse proxy (treat every web request as remote)",
-            It => "Dietro un reverse proxy (tratta ogni richiesta web come remota)",
-            Es => "Detrás de un proxy inverso (tratar cada petición web como remota)",
-            Fr => "Derrière un reverse proxy (traiter chaque requête web comme distante)",
-            De => "Hinter einem Reverse-Proxy (jede Web-Anfrage als entfernt behandeln)",
-            Zh => "位于反向代理之后（将每个 Web 请求视为远程请求）",
+            En => "Behind a reverse proxy",
+            It => "Dietro un reverse proxy",
+            Es => "Detrás de un proxy inverso",
+            Fr => "Derrière un reverse proxy",
+            De => "Hinter einem Reverse-Proxy",
+            Zh => "位于反向代理之后",
         },
         Msg::DaemonLegacyConsent => match lang {
             En => {
@@ -3588,12 +4052,12 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
             Zh => "码率因子",
         },
         Msg::CfgOutputDirectory => match lang {
-            En => "Output directory (also used for disc rips)",
-            It => "Cartella di output (usata anche per le estrazioni da disco)",
-            Es => "Carpeta de salida (también para las extracciones de disco)",
-            Fr => "Dossier de sortie (également pour les extractions de disque)",
-            De => "Ausgabeordner (auch für Disc-Rips)",
-            Zh => "输出目录（光盘提取也使用）",
+            En => "Output directory",
+            It => "Cartella di output",
+            Es => "Carpeta de salida",
+            Fr => "Dossier de sortie",
+            De => "Ausgabeordner",
+            Zh => "输出目录",
         },
         Msg::CfgSelectAllFallback => match lang {
             En => "Select all tracks as fallback",
@@ -4262,6 +4726,43 @@ mod tests {
         Msg::FinishedWithErrors,
         Msg::ApplyRemainingPrompt,
         Msg::ApplyRemainingDiffers,
+        Msg::ValueNone,
+        Msg::DescRateFactorAuto,
+        Msg::ValueNotSet,
+        Msg::ValueUnrestricted,
+        Msg::ValueAutomatic,
+        Msg::ValueSystemTemp,
+        Msg::ValueAllTracks,
+        Msg::DescLanguage,
+        Msg::DescEncoder,
+        Msg::DescBorders,
+        Msg::DescSvtPreset,
+        Msg::DescNvencPreset,
+        Msg::DescQualityPreset,
+        Msg::DescVmafEnabled,
+        Msg::DescVmafThreshold,
+        Msg::DescRateFactor,
+        Msg::DescFilmGrain,
+        Msg::DescOutputSuffix,
+        Msg::DescOutputContainer,
+        Msg::DescSameDirectory,
+        Msg::DescOutputDirectory,
+        Msg::DescTrackLanguages,
+        Msg::DescSelectAllFallback,
+        Msg::DescAudioMode,
+        Msg::DescOpusBitrate,
+        Msg::DescSkipOpus,
+        Msg::DescCrop,
+        Msg::DescDeinterlace,
+        Msg::DescDiscRipsOnly,
+        Msg::DescBindAddress,
+        Msg::DescPort,
+        Msg::DescBrowseRoot,
+        Msg::DescAccessToken,
+        Msg::InsecureLanWarning,
+        Msg::DescBehindProxy,
+        Msg::DescMakemkvconPath,
+        Msg::DescStagingDirectory,
         Msg::EditValue,
         Msg::InvalidNumber,
         Msg::NextSection,
@@ -4464,7 +4965,6 @@ mod tests {
         Msg::Yes,
         Msg::No,
         Msg::Settings,
-        Msg::EnterToEdit,
         Msg::SavedExclaim,
         Msg::UnsavedChanges,
         Msg::InvalidAddress,

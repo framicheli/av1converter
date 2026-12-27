@@ -691,7 +691,7 @@ fn audio_mode_name(lang: crate::i18n::Language, mode: AudioMode) -> &'static str
 
 /// Display a field from either the daemon draft or the local appearance preview.
 pub fn get_config_value(config: &AppConfig, field: ConfigField, look: &Appearance) -> String {
-    match field {
+    let value = match field {
         ConfigField::Theme => look.theme.name().to_owned(),
         ConfigField::Icons => look.icons.name().to_owned(),
         ConfigField::Borders => t(
@@ -722,11 +722,7 @@ pub fn get_config_value(config: &AppConfig, field: ConfigField, look: &Appearanc
         ConfigField::OutputSuffix => config.output.suffix.clone(),
         ConfigField::OutputContainer => config.output.container.clone(),
         ConfigField::SameDirectory => bool_display(config.language, config.output.same_directory),
-        ConfigField::OutputDirectory => config
-            .output
-            .output_directory
-            .as_deref()
-            .map_or_else(|| "—".to_string(), empty_as_dash),
+        ConfigField::OutputDirectory => config.output.output_directory.clone().unwrap_or_default(),
         ConfigField::AudioLanguages => config.tracks.preferred_audio_languages.join(", "),
         ConfigField::SubtitleLanguages => config.tracks.preferred_subtitle_languages.join(", "),
         ConfigField::SelectAllFallback => {
@@ -758,39 +754,29 @@ pub fn get_config_value(config: &AppConfig, field: ConfigField, look: &Appearanc
         }
         ConfigField::DaemonBindAddress => config.daemon.bind_address.clone(),
         ConfigField::DaemonPort => config.daemon.port.to_string(),
-        ConfigField::DaemonBrowseRoot => empty_as_dash(&config.daemon.browse_root),
-        ConfigField::DiscMakemkvconPath => config
-            .disc
-            .makemkvcon_path
-            .as_deref()
-            .map_or_else(|| "—".to_string(), empty_as_dash),
-        ConfigField::DiscStagingDirectory => config
-            .disc
-            .staging_directory
-            .as_deref()
-            .map_or_else(|| "—".to_string(), empty_as_dash),
-        // Shown as a placeholder rather than the secret itself.
-        ConfigField::DaemonAuthToken => {
-            if config.daemon.auth_token.is_empty() {
-                "—".to_string()
-            } else {
-                "••••••••".to_string()
-            }
+        ConfigField::DaemonBrowseRoot => config.daemon.browse_root.clone(),
+        ConfigField::DiscMakemkvconPath => config.disc.makemkvcon_path.clone().unwrap_or_default(),
+        ConfigField::DiscStagingDirectory => {
+            config.disc.staging_directory.clone().unwrap_or_default()
         }
+        // Never the secret itself. The daemon always has one, but does not send it.
+        ConfigField::DaemonAuthToken => "••••••••".to_string(),
         ConfigField::DaemonAllowInsecureLan => {
             bool_display(config.language, config.daemon.allow_insecure_lan)
         }
         ConfigField::DaemonBehindProxy => bool_display(config.language, config.daemon.behind_proxy),
-    }
-}
-
-/// Render an unset optional text field as a dash rather than as blank.
-fn empty_as_dash(value: &str) -> String {
-    if value.is_empty() {
-        "—".to_string()
-    } else {
-        value.to_string()
-    }
+    };
+    let meaning = match field {
+        _ if !value.is_empty() => return value,
+        ConfigField::OutputSuffix => Msg::ValueNone,
+        ConfigField::OutputDirectory => Msg::ValueNotSet,
+        ConfigField::DaemonBrowseRoot => Msg::ValueUnrestricted,
+        ConfigField::DiscMakemkvconPath => Msg::ValueAutomatic,
+        ConfigField::DiscStagingDirectory => Msg::ValueSystemTemp,
+        ConfigField::AudioLanguages | ConfigField::SubtitleLanguages => Msg::ValueAllTracks,
+        _ => return value,
+    };
+    t(config.language, meaning).to_owned()
 }
 
 fn preset_for_tier(
@@ -993,8 +979,17 @@ pub fn render_config_screen(f: &mut Frame, app: &mut App) {
     let item = selected_config_item(app);
     let area = dashboard::page(f, app, Msg::Configuration, &config_keys(app), 8);
 
-    let hint = selected_config_hint(app).map(|hint| t(lang, hint));
-    let hint_rows = hint.map_or(0, |hint| wrapped_rows(hint, area.width).min(4));
+    let hints: Vec<Line> = selected_config_hints(app)
+        .into_iter()
+        .map(|(hint, warning)| {
+            let color = if warning {
+                palette.warning
+            } else {
+                palette.text
+            };
+            Line::styled(t(lang, hint), Style::new().fg(color))
+        })
+        .collect();
     let preview_rows = if f.area().height >= 30
         && item.is_some_and(|item| config_section(item.field) == Msg::GroupAppearance)
     {
@@ -1005,7 +1000,7 @@ pub fn render_config_screen(f: &mut Frame, app: &mut App) {
     let [list_area, preview, hint_area] = Layout::vertical([
         Constraint::Min(5),
         Constraint::Length(preview_rows),
-        Constraint::Length(hint_rows),
+        Constraint::Length(hint_rows(app, area.width)),
     ])
     .areas(area);
     if preview_rows > 0 {
@@ -1028,15 +1023,10 @@ pub fn render_config_screen(f: &mut Frame, app: &mut App) {
         .block(palette.block(true).title(title))
         .scroll_padding(1);
     f.render_stateful_widget(list, list_area, &mut app.config_list_state);
-    if let Some(hint) = hint {
-        f.render_widget(
-            Paragraph::new(hint)
-                .centered()
-                .style(Style::new().fg(palette.warning))
-                .wrap(Wrap { trim: true }),
-            hint_area,
-        );
-    }
+    f.render_widget(
+        Paragraph::new(hints).centered().wrap(Wrap { trim: true }),
+        hint_area,
+    );
 }
 
 /// A static example, never connected to job progress.
@@ -1087,28 +1077,104 @@ fn render_theme_preview(f: &mut Frame, app: &App, area: Rect) {
     );
 }
 
-/// Footer context for the current row.
-fn selected_config_hint(app: &App) -> Option<Msg> {
-    let field = selected_config_item(app).map(|item| item.field);
-    if app.host_settings_read_only() && field.is_some_and(is_host_field) {
-        return Some(Msg::HostSettingsReadOnly);
+/// Descriptions of the current row; `true` marks a warning.
+fn selected_config_hints(app: &App) -> Vec<(Msg, bool)> {
+    selected_config_item(app).map_or_else(Vec::new, |item| config_hints(app, item.field))
+}
+
+fn config_hints(app: &App, field: ConfigField) -> Vec<(Msg, bool)> {
+    if app.host_settings_read_only() && is_host_field(field) {
+        return vec![(Msg::HostSettingsReadOnly, false)];
     }
-    match field {
-        Some(ConfigField::Theme) => Some(Msg::ThemeHint),
-        Some(ConfigField::Icons) => Some(Msg::IconsHint),
-        Some(ConfigField::Motion) => Some(Msg::MotionHint),
-        Some(ConfigField::DeleteSource) => Some(Msg::DeleteSourceWarning),
-        Some(ConfigField::VideoDeleteProcessedSource) => Some(Msg::DeleteProcessedSourceWarning),
-        Some(ConfigField::VideoDeleteHdr10PlusSource) => Some(Msg::DeleteHdr10PlusSourceWarning),
-        Some(ConfigField::VideoInverseTelecine) => Some(Msg::InverseTelecineHint),
-        Some(ConfigField::CrfMode) => Some(Msg::CrfModeHint),
-        Some(ConfigField::DaemonAutostart) => Some(Msg::CfgDaemonAutostartHint),
-        Some(
-            ConfigField::DaemonBindAddress
-            | ConfigField::DaemonPort
-            | ConfigField::DaemonAllowInsecureLan,
-        ) => Some(Msg::RestartRequired),
-        _ => None,
+    let hint = match field {
+        ConfigField::DeleteSource => return vec![(Msg::DeleteSourceWarning, true)],
+        ConfigField::VideoDeleteProcessedSource => {
+            return vec![(Msg::DeleteProcessedSourceWarning, true)];
+        }
+        ConfigField::VideoDeleteHdr10PlusSource => {
+            return vec![(Msg::DeleteHdr10PlusSourceWarning, true)];
+        }
+        ConfigField::DaemonAllowInsecureLan => {
+            return vec![
+                (Msg::InsecureLanWarning, true),
+                (Msg::RestartRequired, false),
+            ];
+        }
+        ConfigField::DaemonBindAddress => {
+            return vec![(Msg::DescBindAddress, false), (Msg::RestartRequired, false)];
+        }
+        ConfigField::DaemonPort => {
+            return vec![(Msg::DescPort, false), (Msg::RestartRequired, false)];
+        }
+        ConfigField::Language => Msg::DescLanguage,
+        ConfigField::Theme => Msg::ThemeHint,
+        ConfigField::Icons => Msg::IconsHint,
+        ConfigField::Borders => Msg::DescBorders,
+        ConfigField::Motion => Msg::MotionHint,
+        ConfigField::Encoder => Msg::DescEncoder,
+        ConfigField::VmafThreshold => Msg::DescVmafThreshold,
+        ConfigField::VmafEnabled => Msg::DescVmafEnabled,
+        ConfigField::CrfMode => Msg::CrfModeHint,
+        ConfigField::SvtPreset => Msg::DescSvtPreset,
+        ConfigField::NvencPreset => Msg::DescNvencPreset,
+        ConfigField::QualityPreset => Msg::DescQualityPreset,
+        ConfigField::Preset(_, PresetMetric::FilmGrain) => Msg::DescFilmGrain,
+        ConfigField::Preset(..) if app.config.quality.searches_crf() => Msg::DescRateFactorAuto,
+        ConfigField::Preset(..) => Msg::DescRateFactor,
+        ConfigField::OutputSuffix => Msg::DescOutputSuffix,
+        ConfigField::OutputContainer => Msg::DescOutputContainer,
+        ConfigField::SameDirectory => Msg::DescSameDirectory,
+        ConfigField::OutputDirectory => Msg::DescOutputDirectory,
+        ConfigField::AudioLanguages | ConfigField::SubtitleLanguages => Msg::DescTrackLanguages,
+        ConfigField::SelectAllFallback => Msg::DescSelectAllFallback,
+        ConfigField::AudioDefaultMode => Msg::DescAudioMode,
+        ConfigField::OpusBitratePerChannel => Msg::DescOpusBitrate,
+        ConfigField::SkipAlreadyOpus => Msg::DescSkipOpus,
+        ConfigField::VideoCrop => Msg::DescCrop,
+        ConfigField::VideoDeinterlace => Msg::DescDeinterlace,
+        ConfigField::VideoInverseTelecine => Msg::InverseTelecineHint,
+        ConfigField::VideoDiscRipsOnly => Msg::DescDiscRipsOnly,
+        ConfigField::DaemonAutostart => Msg::CfgDaemonAutostartHint,
+        ConfigField::DaemonBrowseRoot => Msg::DescBrowseRoot,
+        ConfigField::DaemonAuthToken => Msg::DescAccessToken,
+        ConfigField::DaemonBehindProxy => Msg::DescBehindProxy,
+        ConfigField::DiscMakemkvconPath => Msg::DescMakemkvconPath,
+        ConfigField::DiscStagingDirectory => Msg::DescStagingDirectory,
+    };
+    vec![(hint, false)]
+}
+
+/// The rows of the tallest description at `width`, so the list keeps its
+/// height as the cursor moves.
+fn hint_rows(app: &App, width: u16) -> u16 {
+    visible_config_items(&app.config)
+        .iter()
+        .map(|item| {
+            config_hints(app, item.field)
+                .iter()
+                .map(|(hint, _)| wrapped_rows(t(app.config.language, *hint), width))
+                .sum()
+        })
+        .max()
+        .unwrap_or(0)
+        .min(4)
+}
+
+/// Tells which settings differ from the saved ones, by stored value: the
+/// displayed text is translated and masked.
+fn changed_fields(app: &App) -> impl Fn(ConfigField) -> bool {
+    let json = |config| serde_json::to_value(config).unwrap_or_default();
+    let (draft, saved) = (json(&app.config), json(&app.saved_config));
+    let (look, saved_look) = (app.appearance.clone(), app.saved_appearance.clone());
+    move |field| match field {
+        ConfigField::Theme => look.theme != saved_look.theme,
+        ConfigField::Icons => look.icons != saved_look.icons,
+        ConfigField::Borders => look.borders != saved_look.borders,
+        ConfigField::Motion => look.motion != saved_look.motion,
+        _ => config_field_path(field).is_some_and(|path| {
+            let path = format!("/{}", path.replace('.', "/"));
+            draft.pointer(&path) != saved.pointer(&path)
+        }),
     }
 }
 
@@ -1120,26 +1186,36 @@ fn build_config_items(app: &App, row_width: usize) -> Vec<ListItem<'static>> {
     let editing = app.config_edit_buffer.is_some();
     let input_buffer = app.config_edit_buffer.as_deref().unwrap_or("");
     let input_cursor = app.config_edit_cursor;
+    let changed = changed_fields(app);
+    let items = visible_config_items(config);
+    // Three cells after the widest label, the last two for the arrow.
+    let widest = items
+        .iter()
+        .map(|item| Line::raw(config_item_label(config.language, item)).width())
+        .max();
+    let column = (4 + widest.unwrap_or(0) + 3).min(row_width / 2);
     let mut section = None;
-    visible_config_items(config)
+    items
         .iter()
         .enumerate()
         .map(|(i, item)| {
             let is_selected = i == selected;
             let is_text = item.kind == ConfigItemKind::Text;
 
-            let prefix = if is_selected { "> " } else { "  " };
-            let label = format!("{}{}: ", prefix, config_item_label(config.language, item));
+            let cursor = if is_selected { '>' } else { ' ' };
+            let mark = if changed(item.field) { '*' } else { ' ' };
+            let mut label = format!(
+                "{cursor} {mark} {}",
+                config_item_label(config.language, item)
+            );
+            let padding = column.saturating_sub(Line::raw(&label).width() + 2).max(1);
+            label.push_str(&" ".repeat(padding));
             let locked = host_read_only && is_host_field(item.field);
-            let hint = if is_text && is_selected && !editing && !locked {
-                t(config.language, Msg::EnterToEdit)
-            } else {
-                ""
-            };
+            let adjustable =
+                is_selected && !is_text && !editing && !locked && !app.daemon_blocked();
+            label.push_str(if adjustable { "‹ " } else { "  " });
 
-            let value_width = row_width
-                .saturating_sub(Line::raw(&label).width())
-                .saturating_sub(Line::raw(hint).width());
+            let value_width = row_width.saturating_sub(Line::raw(&label).width());
             let display_value = if is_selected && editing {
                 edit_display(item.field, input_buffer, input_cursor, value_width)
             } else if is_text {
@@ -1162,7 +1238,7 @@ fn build_config_items(app: &App, row_width: usize) -> Vec<ListItem<'static>> {
             let row = Line::from(vec![
                 Span::styled(label, label_style),
                 Span::styled(display_value, value_style),
-                Span::styled(hint.to_string(), Style::default().fg(palette.muted)),
+                Span::styled(if adjustable { " ›" } else { "" }, value_style),
             ]);
             let mut lines = Vec::new();
             let group = config_section(item.field);
@@ -1452,6 +1528,360 @@ mod tests {
         assert!(lines[cursor[0]].contains(label), "{lines:#?}");
     }
 
+    /// Text of each line, without the continuation cells of wide characters.
+    fn screen(app: &mut App, width: u16, height: u16) -> Vec<String> {
+        use ratatui::{Terminal, backend::TestBackend};
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|f| super::super::render(f, app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        (0..height)
+            .map(|y| {
+                let mut line = String::new();
+                let mut x = 0;
+                while x < width {
+                    let symbol = buffer[(x, y)].symbol();
+                    line.push_str(symbol);
+                    x += u16::try_from(Line::raw(symbol).width().max(1)).unwrap();
+                }
+                line
+            })
+            .collect()
+    }
+
+    /// Settings with every row an encoder can show.
+    fn full_settings(encoder: Encoder) -> App {
+        let mut app = crate::app::tests::empty_app();
+        app.clear_message();
+        app.current_screen = crate::app::Screen::Configuration;
+        app.config.quality_preset = QualityPreset::Custom;
+        app.config.encoder = encoder;
+        app.config.quality.delete_source_on_success = true;
+        app.config.video.crop = true;
+        app.config.video.deinterlace = true;
+        app.saved_config.clone_from(&app.config);
+        app
+    }
+
+    fn select(app: &mut App, field: ConfigField) {
+        app.config_selected = visible_config_items(&app.config)
+            .iter()
+            .position(|item| item.field == field)
+            .unwrap();
+    }
+
+    /// The labels of the rows marked as changed.
+    fn marked(app: &mut App) -> Vec<String> {
+        screen(app, 120, 100)
+            .iter()
+            .filter_map(|line| {
+                let row = line.strip_prefix(" │")?;
+                let row = row.strip_prefix("> * ").or(row.strip_prefix("  * "))?;
+                Some(row.split("  ").next()?.to_owned())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn values_line_up_in_every_language() {
+        // The cell where the value drawn after `label` starts, and the value.
+        let value_at = |lines: &[String], label: &str| {
+            let row = lines.iter().find_map(|line| {
+                let row = line.strip_prefix(" │")?.strip_suffix("│ ")?;
+                let row = row.strip_prefix("> ").or(row.strip_prefix("  "))?;
+                let row = row.strip_prefix("  ").or(row.strip_prefix("* "))?;
+                let rest = row.strip_prefix(label)?;
+                rest.starts_with("  ")
+                    .then_some(rest)
+                    .or(rest.starts_with(" ‹").then_some(rest))
+            });
+            let row = row.unwrap_or_else(|| panic!("{label}\n{}", lines.join("\n")));
+            let value = row.trim_start_matches([' ', '‹']);
+            let gap = Line::raw(&row[..row.len() - value.len()]).width();
+            (
+                4 + Line::raw(label).width() + gap,
+                value.trim_end_matches([' ', '›']).to_owned(),
+            )
+        };
+        let mut app = full_settings(Encoder::SvtAv1);
+        let path = "/a/folder/with/a/very/long/name/on/some/external/disk/Movies";
+        app.config.output.output_directory = Some(path.into());
+        for lang in crate::i18n::Language::ALL {
+            app.config.language = lang;
+            let items = visible_config_items(&app.config);
+            let mut columns = Vec::new();
+            for (index, item) in items.iter().enumerate() {
+                let label = config_item_label(lang, item);
+                app.config_selected = index;
+                let (column, shown) = value_at(&screen(&mut app, 80, 24), &label);
+                let value = get_config_value(&app.config, item.field, &app.appearance);
+                if item.field == ConfigField::OutputDirectory {
+                    assert!(shown.starts_with('…') && shown.ends_with("/disk/Movies"));
+                } else {
+                    assert_eq!(shown, value, "{lang:?} {label}");
+                }
+                let label_end = 4 + Line::raw(&label).width() + 3;
+                if label_end <= 38 {
+                    columns.push(column);
+                } else {
+                    assert_eq!(column, label_end, "{lang:?} {label}");
+                }
+                // Moving the cursor away does not move the value.
+                app.config_selected = if index == 0 { 1 } else { index - 1 };
+                let unselected = value_at(&screen(&mut app, 80, 24), &label);
+                assert_eq!(unselected.0, column, "{lang:?} {label}");
+            }
+            columns.dedup();
+            assert_eq!(columns.len(), 1, "{lang:?} {columns:?}");
+        }
+    }
+
+    #[test]
+    fn only_edited_rows_are_marked() {
+        use crate::ui::theme::Theme;
+        let label = |app: &App, msg| t(app.config.language, msg).to_owned();
+        let mut app = full_settings(Encoder::SvtAv1);
+        assert_eq!(marked(&mut app), Vec::<String>::new());
+
+        app.config.output.suffix = "_new".into();
+        assert_eq!(marked(&mut app), [label(&app, Msg::CfgOutputSuffix)]);
+        app.config.clone_from(&app.saved_config);
+        assert_eq!(marked(&mut app), Vec::<String>::new());
+
+        app.preview_appearance(|draft| draft.theme = Theme::Nord);
+        assert_eq!(marked(&mut app), [label(&app, Msg::CfgTheme)]);
+        app.discard_settings();
+
+        app.config.daemon.auth_token = "typed-secret".into();
+        assert_eq!(marked(&mut app), [label(&app, Msg::CfgDaemonAuthToken)]);
+        let lines = screen(&mut app, 120, 100).join("\n");
+        assert!(!lines.contains("typed-secret"), "{lines}");
+        app.discard_settings();
+
+        app.config.language = crate::i18n::Language::Italian;
+        assert_eq!(marked(&mut app), [label(&app, Msg::CfgLanguage)]);
+        app.discard_settings();
+
+        app.config.presets.uhd.crf += 1;
+        assert_eq!(marked(&mut app), ["4K SDR · CRF"]);
+    }
+
+    #[test]
+    fn only_the_selected_adjustable_row_has_arrows() {
+        let arrows = |app: &mut App| -> Vec<String> {
+            screen(app, 100, 40)
+                .into_iter()
+                .filter(|line| line.contains(['‹', '›']))
+                .collect()
+        };
+        let mut app = full_settings(Encoder::SvtAv1);
+        select(&mut app, ConfigField::VideoCrop);
+        let rows = arrows(&mut app);
+        assert_eq!(rows.len(), 1, "{rows:#?}");
+        assert!(rows[0].contains("> ") && rows[0].contains("‹ Yes ›"));
+
+        select(&mut app, ConfigField::VmafThreshold);
+        assert!(arrows(&mut app)[0].contains("‹ 90 ›"));
+        app.config_edit_buffer = Some("90".into());
+        assert_eq!(arrows(&mut app), Vec::<String>::new());
+        app.config_edit_buffer = None;
+        app.session.reachable = false;
+        assert_eq!(arrows(&mut app), Vec::<String>::new());
+
+        select(&mut app, ConfigField::OutputSuffix);
+        app.session.reachable = true;
+        assert_eq!(arrows(&mut app), Vec::<String>::new());
+
+        let mut remote = remote_attach(false);
+        remote.current_screen = crate::app::Screen::Configuration;
+        select(&mut remote, ConfigField::DaemonBehindProxy);
+        assert_eq!(arrows(&mut remote), Vec::<String>::new());
+        select(&mut remote, ConfigField::VmafEnabled);
+        assert_eq!(arrows(&mut remote).len(), 1);
+
+        app.preview_appearance(|draft| draft.icons = crate::ui::icons::Icons::Ascii);
+        select(&mut app, ConfigField::VideoCrop);
+        assert_eq!(arrows(&mut app), Vec::<String>::new());
+        let lines = screen(&mut app, 100, 40).join("\n");
+        assert!(lines.contains("< Yes >"), "{lines}");
+    }
+
+    #[test]
+    fn empty_settings_say_what_they_mean() {
+        use crate::i18n::Language;
+        let mut app = full_settings(Encoder::SvtAv1);
+        app.config.output.suffix.clear();
+        app.config.output.output_directory = None;
+        app.config.tracks.preferred_audio_languages.clear();
+        app.config.tracks.preferred_subtitle_languages.clear();
+        app.config.daemon.browse_root.clear();
+        app.config.daemon.auth_token.clear();
+        app.config.disc.makemkvcon_path = None;
+        app.config.disc.staging_directory = None;
+        for (field, meaning) in [
+            (ConfigField::OutputSuffix, Msg::ValueNone),
+            (ConfigField::OutputDirectory, Msg::ValueNotSet),
+            (ConfigField::DaemonBrowseRoot, Msg::ValueUnrestricted),
+            (ConfigField::DiscMakemkvconPath, Msg::ValueAutomatic),
+            (ConfigField::DiscStagingDirectory, Msg::ValueSystemTemp),
+            (ConfigField::AudioLanguages, Msg::ValueAllTracks),
+            (ConfigField::SubtitleLanguages, Msg::ValueAllTracks),
+        ] {
+            for lang in Language::ALL {
+                app.config.language = lang;
+                let value = get_config_value(&app.config, field, &app.appearance);
+                assert_eq!(value, t(lang, meaning), "{lang:?} {field:?}");
+            }
+            select(&mut app, field);
+            crate::handle_key(&mut app, crossterm::event::KeyCode::Enter);
+            assert_eq!(app.config_edit_buffer.as_deref(), Some(""), "{field:?}");
+            crate::handle_key(&mut app, crossterm::event::KeyCode::Esc);
+        }
+        for item in visible_config_items(&app.config) {
+            let value = get_config_value(&app.config, item.field, &app.appearance);
+            assert!(!["", "—"].contains(&value.as_str()), "{:?}", item.field);
+        }
+        assert_eq!(
+            get_config_value(&app.config, ConfigField::DaemonAuthToken, &app.appearance),
+            "••••••••"
+        );
+    }
+
+    #[test]
+    fn every_setting_has_a_description() {
+        let mut described = Vec::new();
+        for encoder in [Encoder::SvtAv1, Encoder::Nvenc, Encoder::Qsv, Encoder::Amf] {
+            let mut app = full_settings(encoder);
+            for (index, item) in visible_config_items(&app.config).iter().enumerate() {
+                app.config_selected = index;
+                assert_ne!(selected_config_hints(&app), [], "{:?}", item.field);
+                described.push(item.field);
+            }
+        }
+        for item in CONFIG_ITEMS {
+            assert!(
+                described.contains(&item.field)
+                    || (item.field == ConfigField::DaemonAutostart
+                        && !crate::daemon::service::supported()),
+                "{:?} was never shown",
+                item.field
+            );
+        }
+    }
+
+    #[test]
+    fn rate_factors_are_described_as_a_starting_point_for_automatic_crf() {
+        let mut app = full_settings(Encoder::SvtAv1);
+        select(
+            &mut app,
+            ConfigField::Preset(PresetTier::Uhd, PresetMetric::Crf),
+        );
+        assert_eq!(selected_config_hints(&app), [(Msg::DescRateFactor, false)]);
+        app.config.quality.crf_mode = CrfMode::Auto;
+        assert_eq!(
+            selected_config_hints(&app),
+            [(Msg::DescRateFactorAuto, false)]
+        );
+        // Automatic CRF does nothing without VMAF.
+        app.config.quality.vmaf_enabled = false;
+        select(
+            &mut app,
+            ConfigField::Preset(PresetTier::Uhd, PresetMetric::Crf),
+        );
+        assert_eq!(selected_config_hints(&app), [(Msg::DescRateFactor, false)]);
+    }
+
+    #[test]
+    fn deletion_and_network_risks_are_warnings() {
+        let mut app = full_settings(Encoder::SvtAv1);
+        let mut warnings = Vec::new();
+        for index in 0..visible_config_items(&app.config).len() {
+            app.config_selected = index;
+            let hints = selected_config_hints(&app);
+            warnings.extend(
+                hints
+                    .iter()
+                    .filter(|(_, warning)| *warning)
+                    .map(|(msg, _)| *msg),
+            );
+        }
+        assert_eq!(
+            warnings,
+            [
+                Msg::DeleteSourceWarning,
+                Msg::DeleteProcessedSourceWarning,
+                Msg::DeleteHdr10PlusSourceWarning,
+                Msg::InsecureLanWarning,
+            ]
+        );
+        select(&mut app, ConfigField::DeleteSource);
+        let warning = app.palette.warning;
+        assert_eq!(hint_color(&mut app, Msg::DeleteSourceWarning), warning);
+        select(&mut app, ConfigField::VideoCrop);
+        let text = app.palette.text;
+        assert_ne!(text, warning);
+        assert_eq!(hint_color(&mut app, Msg::DescCrop), text);
+    }
+
+    /// The color of the line where `hint` starts.
+    fn hint_color(app: &mut App, hint: Msg) -> ratatui::style::Color {
+        use ratatui::{Terminal, backend::TestBackend};
+        let hint: String = t(app.config.language, hint).chars().take(20).collect();
+        let y = screen(app, 100, 24)
+            .iter()
+            .position(|line| line.contains(&hint))
+            .unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+        terminal.draw(|f| super::super::render(f, app)).unwrap();
+        terminal.backend().buffer()[(50, u16::try_from(y).unwrap())].fg
+    }
+
+    #[test]
+    fn descriptions_fit_the_minimum_size() {
+        let squash =
+            |text: &str| -> String { text.chars().filter(|c| !c.is_whitespace()).collect() };
+        for encoder in [Encoder::SvtAv1, Encoder::Nvenc] {
+            let mut app = full_settings(encoder);
+            for lang in crate::i18n::Language::ALL {
+                app.config.language = lang;
+                for (index, item) in visible_config_items(&app.config).iter().enumerate() {
+                    app.config_selected = index;
+                    let lines = screen(&mut app, 80, 24);
+                    let text = squash(&lines.concat());
+                    for (hint, _) in selected_config_hints(&app) {
+                        let hint = squash(t(lang, hint));
+                        assert!(
+                            text.contains(&hint),
+                            "{lang:?} {hint}\n{}",
+                            lines.join("\n")
+                        );
+                    }
+                    let label = config_item_label(lang, item);
+                    let row = lines.iter().find(|line| line.starts_with(" │> "));
+                    assert!(
+                        row.is_some_and(|row| row.contains(&label)),
+                        "{lang:?} {label}"
+                    );
+                    assert!(text.contains(&squash(&format!("s {}", t(lang, Msg::Save)))));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_list_keeps_its_height_on_every_row() {
+        let mut app = full_settings(Encoder::SvtAv1);
+        // Wide enough for a one-line footer on every row.
+        let mut bottoms: Vec<_> = (0..visible_config_items(&app.config).len())
+            .map(|index| {
+                app.config_selected = index;
+                let lines = screen(&mut app, 120, 24);
+                lines.iter().position(|line| line.contains('╰')).unwrap()
+            })
+            .collect();
+        bottoms.dedup();
+        assert_eq!(bottoms.len(), 1, "{bottoms:?}");
+    }
+
     fn remote_attach(local: bool) -> App {
         let (mut app, _sent, events) = crate::app::tests::attached_app();
         events
@@ -1474,7 +1904,7 @@ mod tests {
         let rows = rendered_rows(&mut app, ConfigField::DaemonPort);
         let port = rows
             .iter()
-            .find(|(text, _)| text.contains(&format!("> {}", t(lang, Msg::CfgDaemonPort))))
+            .find(|(text, _)| text.contains(&format!(">   {}", t(lang, Msg::CfgDaemonPort))))
             .expect("the port row");
         assert!(port.1.contains(Modifier::DIM));
         let screen: String = rows.iter().map(|(text, _)| text.as_str()).collect();
@@ -1484,10 +1914,10 @@ mod tests {
         let rows = rendered_rows(&mut app, ConfigField::Language);
         let language = rows
             .iter()
-            .find(|(text, _)| text.contains(&format!("> {}", t(lang, Msg::CfgLanguage))))
+            .find(|(text, _)| text.contains(&format!(">   {}", t(lang, Msg::CfgLanguage))))
             .expect("the language row");
         assert!(!language.1.contains(Modifier::DIM));
-        assert_eq!(selected_config_hint(&app), None);
+        assert_eq!(selected_config_hints(&app), [(Msg::DescLanguage, false)]);
     }
 
     #[test]
@@ -1498,10 +1928,13 @@ mod tests {
         let rows = rendered_rows(&mut app, ConfigField::DaemonPort);
         let port = rows
             .iter()
-            .find(|(text, _)| text.contains(&format!("> {}", t(lang, Msg::CfgDaemonPort))))
+            .find(|(text, _)| text.contains(&format!(">   {}", t(lang, Msg::CfgDaemonPort))))
             .expect("the port row");
         assert!(!port.1.contains(Modifier::DIM));
-        assert_ne!(selected_config_hint(&app), Some(Msg::HostSettingsReadOnly));
+        assert_eq!(
+            selected_config_hints(&app),
+            [(Msg::DescPort, false), (Msg::RestartRequired, false)]
+        );
     }
 
     /// The CRF selection row shows its translated mode, carries its hint, and
@@ -1524,7 +1957,7 @@ mod tests {
             "Automatic"
         );
         app.config_selected = index;
-        assert_eq!(selected_config_hint(&app), Some(Msg::CrfModeHint));
+        assert_eq!(selected_config_hints(&app), [(Msg::CrfModeHint, false)]);
 
         app.config.quality.vmaf_enabled = false;
         assert!(
@@ -1713,7 +2146,7 @@ mod tests {
             .position(|item| item.field == ConfigField::Theme)
             .unwrap();
         app.preview_appearance(|draft| draft.theme = Theme::CatppuccinLatte);
-        assert_eq!(selected_config_hint(&app), Some(Msg::ThemeHint));
+        assert_eq!(selected_config_hints(&app), [(Msg::ThemeHint, false)]);
         for lang in crate::i18n::Language::ALL {
             app.config.language = lang;
             for (width, height) in [(80, 24), (100, 30)] {

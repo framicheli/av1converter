@@ -17,7 +17,7 @@ crf_mode = "fixed"             # fixed: the presets-table value; auto: search th
 
 [performance]
 svt_preset = 4             # SVT-AV1 preset: 0 (slowest) – 13 (fastest)
-nvenc_preset = "p4"        # NVENC preset: p1 (best quality) – p7 (fastest)
+nvenc_preset = "p4"        # NVENC preset: p1 (fastest) – p7 (slowest, best quality)
 
 [output]
 suffix = "_av1"            # Appended to output filenames
@@ -85,7 +85,7 @@ If you edit both appearance and daemon settings, `s` saves the appearance first.
 
 **Daemon startup.** The TUI starts a missing daemon only on loopback. If your old configuration set `daemon.enabled` to `false` and you have a saved queue or backup, run `av1converter --start` once when you're ready to resume. The daemon removes the obsolete key on startup. See [Starting and stopping](daemon.md#starting-and-stopping) for network listeners.
 
-**Settings screen.** The TUI hides rows that do not apply (per-tier values outside `custom`, VMAF options while VMAF is off, the presets and quality values of encoders other than the selected one, picture options that depend on one that is off). Hidden values are kept and saved. Remote clients see the `[daemon]` and `[disc]` blocks read-only (see [Host-level settings](daemon.md#host-level-settings)). Each time you open Settings, the TUI fetches the daemon's current settings without overwriting unsaved edits.
+**Settings screen.** The TUI hides rows that do not apply (per-tier values outside `custom`, VMAF options while VMAF is off, the presets and quality values of encoders other than the selected one, picture options that depend on one that is off). Hidden values are kept and saved. `*` marks a setting that differs from the saved one (changes in hidden rows are not marked), and the text below the list describes the highlighted setting. Remote clients see the `[daemon]` and `[disc]` blocks read-only (see [Host-level settings](daemon.md#host-level-settings)). Each time you open Settings, the TUI fetches the daemon's current settings without overwriting unsaved edits.
 
 **Dependencies.** The Dependencies view the Settings screen opens with `d` lists every prerequisite (FFmpeg/FFprobe, the HEVC, H.264 and VC-1 decoders, the SVT-AV1 encoder, VMAF, Opus, libplacebo, MakeMKV) with its installed status and the install command for the current platform. The command is copyable (`y`); nothing is installed for you. Prerequisite checks look on `PATH` only — a `makemkvcon_path` outside `PATH` is still found at rip time but shows as missing here.
 
