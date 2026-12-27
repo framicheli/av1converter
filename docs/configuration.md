@@ -5,7 +5,7 @@ Configuration is stored at `$XDG_CONFIG_HOME/av1converter/config.toml` (default 
 Use the TUI's Settings screen while the daemon is running. To edit `config.toml` directly, stop the daemon first so a later save cannot overwrite your changes. The first run writes a complete file. The excerpt below leaves out the `[presets.*]` tables, so edit the generated file rather than replacing it with this block.
 
 ```toml
-language = "en"                # UI language: en, it, es, fr, de, zh (English if omitted)
+language = "en"                # UI language: en, it, es, fr, de, zh, ja, ru, pt, ar (English if omitted)
 encoder = "SvtAv1"             # Selected encoder: Nvenc, Qsv, Amf, SvtAv1 (auto-detected on first run, then overridable)
 quality_preset = "medium"      # Quality preset: low, medium, high, custom (new files get medium; a file without this key loads as custom)
 
@@ -55,6 +55,14 @@ behind_proxy = false       # Treat every request as remote; set when a reverse p
 # makemkvcon_path = ""      # Unset: PATH, then the platform's MakeMKV install location
 # staging_directory = ""    # Where ripped titles wait to be encoded (unset = a private per-user folder under the system temp directory)
 ```
+
+## Interface language
+
+Open **Configuration → Language**, use `←` / `→` to preview a language and press `s` to save. This changes the interface and daemon messages, not the audio or subtitle preferences under `[tracks]`.
+
+The `language` codes are English (`en`), Italian (`it`), Spanish (`es`), French (`fr`), German (`de`), Chinese (`zh`), Japanese (`ja`), Russian (`ru`), Brazilian Portuguese (`pt`) and Modern Standard Arabic (`ar`). Before downgrading, save a language the older version recognizes, such as English. An unknown code prevents the configuration from loading.
+
+Arabic keeps the same panel order and keys. Use a terminal with Arabic letter shaping and bidirectional text support. If letters appear disconnected or filenames and numbers appear out of order, try another terminal or switch languages.
 
 ## Local appearance
 

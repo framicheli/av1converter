@@ -541,6 +541,13 @@ fn the_autostart_hint_says_it_applies_immediately() {
         ),
         (Language::German, "Wird sofort übernommen, ohne Speichern."),
         (Language::Chinese, "立即生效，无需保存。"),
+        (Language::Japanese, "保存せずにすぐ反映されます。"),
+        (Language::Russian, "Действует сразу, без сохранения."),
+        (
+            Language::Portuguese,
+            "Entra em vigor imediatamente, sem salvar.",
+        ),
+        (Language::Arabic, "يسري فورا دون حفظ."),
     ] {
         app.config.language = lang;
         let text = draw(&mut app, 80, 24);

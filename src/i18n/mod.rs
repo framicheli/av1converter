@@ -4,11 +4,15 @@
 //! active [`Language`] to a `&'static str`. Each language module matches every
 //! [`Msg`] so missing translations are compile errors.
 
+mod ar;
 mod de;
 mod en;
 mod es;
 mod fr;
 mod it;
+mod ja;
+mod pt;
+mod ru;
 mod zh;
 
 use serde::{Deserialize, Serialize};
@@ -29,17 +33,29 @@ pub enum Language {
     German,
     #[serde(rename = "zh")]
     Chinese,
+    #[serde(rename = "ja")]
+    Japanese,
+    #[serde(rename = "ru")]
+    Russian,
+    #[serde(rename = "pt")]
+    Portuguese,
+    #[serde(rename = "ar")]
+    Arabic,
 }
 
 impl Language {
     /// All languages, in display/cycle order.
-    pub const ALL: [Language; 6] = [
+    pub const ALL: [Language; 10] = [
         Language::English,
         Language::Italian,
         Language::Spanish,
         Language::French,
         Language::German,
         Language::Chinese,
+        Language::Japanese,
+        Language::Russian,
+        Language::Portuguese,
+        Language::Arabic,
     ];
 
     /// Native name shown in the language selector.
@@ -51,6 +67,10 @@ impl Language {
             Language::French => "Français",
             Language::German => "Deutsch",
             Language::Chinese => "中文",
+            Language::Japanese => "日本語",
+            Language::Russian => "Русский",
+            Language::Portuguese => "Português (Brasil)",
+            Language::Arabic => "العربية",
         }
     }
 
@@ -554,6 +574,10 @@ pub fn t(lang: Language, msg: Msg) -> &'static str {
         Language::French => fr::t(msg),
         Language::German => de::t(msg),
         Language::Chinese => zh::t(msg),
+        Language::Japanese => ja::t(msg),
+        Language::Russian => ru::t(msg),
+        Language::Portuguese => pt::t(msg),
+        Language::Arabic => ar::t(msg),
     }
 }
 
@@ -1040,6 +1064,29 @@ mod tests {
         Msg::DepNoCommand,
     ];
 
+    #[test]
+    fn language_choices_wrap_in_both_directions() {
+        assert_eq!(
+            Language::ALL.map(Language::display_name).as_slice(),
+            &[
+                "English",
+                "Italiano",
+                "Español",
+                "Français",
+                "Deutsch",
+                "中文",
+                "日本語",
+                "Русский",
+                "Português (Brasil)",
+                "العربية",
+            ]
+        );
+        for (i, lang) in Language::ALL.into_iter().enumerate() {
+            assert_eq!(lang.cycle(true), Language::ALL[(i + 1) % 10]);
+            assert_eq!(lang.cycle(false), Language::ALL[(i + 9) % 10]);
+        }
+    }
+
     /// Every message resolves to a non-empty string in every language.
     #[test]
     fn every_message_is_translated() {
@@ -1053,6 +1100,20 @@ mod tests {
         }
     }
 
+    #[test]
+    fn arabic_messages_reserve_a_cell_for_each_rendered_grapheme() {
+        use ratatui::{style::Style, text::Span};
+
+        for &msg in ALL_MESSAGES {
+            let span = Span::raw(t(Language::Arabic, msg));
+            let drawn: usize = span
+                .styled_graphemes(Style::new())
+                .map(|g| Span::raw(g.symbol).width())
+                .sum();
+            assert_eq!(span.width(), drawn, "{msg:?}");
+        }
+    }
+
     /// No message points to a browser.
     #[test]
     fn no_message_points_to_a_browser() {
@@ -1063,6 +1124,9 @@ mod tests {
             "navegador",
             "navigateur",
             "浏览器",
+            "ブラウザ",
+            "браузер",
+            "متصفح",
         ];
         for msg in ALL_MESSAGES {
             for &lang in &Language::ALL {
@@ -1081,19 +1145,12 @@ mod tests {
     #[test]
     fn placeholders_survive_every_translation() {
         for msg in ALL_MESSAGES {
-            let english = placeholders(t(Language::English, *msg));
-            if english.is_empty() {
-                continue;
-            }
+            let mut english = placeholders(t(Language::English, *msg));
+            english.sort_unstable();
             for &lang in &Language::ALL {
                 let mut theirs = placeholders(t(lang, *msg));
-                let mut ours = english.clone();
                 theirs.sort_unstable();
-                ours.sort_unstable();
-                assert_eq!(
-                    ours, theirs,
-                    "{msg:?} has placeholders {theirs:?} in {lang:?}, expected {ours:?}"
-                );
+                assert_eq!(english, theirs, "{msg:?} in {lang:?}");
             }
         }
     }

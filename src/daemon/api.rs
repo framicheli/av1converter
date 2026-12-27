@@ -3155,6 +3155,21 @@ mod tests {
             let _ = std::fs::remove_dir_all(base);
         }
 
+        #[test]
+        fn language_changes_preserve_host_settings() {
+            let current = live();
+            for local in [true, false] {
+                for code in ["ja", "ru", "pt", "ar"] {
+                    let merged =
+                        merged_settings(&json!({"language": code}), &current, local).unwrap();
+                    assert_eq!(serde_json::to_value(merged.language).unwrap(), json!(code));
+                    assert_eq!(merged.daemon, current.daemon);
+                    assert_eq!(merged.disc, current.disc);
+                }
+                assert!(merged_settings(&json!({"language": "xx"}), &current, local).is_err());
+            }
+        }
+
         /// A settings body naming only some keys keeps the live values for the
         /// rest; a present key of the wrong type is refused.
         #[test]

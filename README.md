@@ -44,7 +44,7 @@ AV1Converter chooses quality settings from each file's resolution and HDR format
 | ✂️ **Crop & deinterlace** | Optional black-bar cropping, deinterlacing and inverse telecine, verified by VMAF ([details](docs/usage.md#cropping-and-deinterlacing))         |
 | 🌐 **Headless daemon**    | A persistent queue and conversions that keep running when the terminal closes ([details](docs/daemon.md))                                   |
 | 🗂️ **Batch anything**     | A single file, a folder, or a whole directory tree recursively                                                                                  |
-| 🌍 **Six languages**      | English, Italian, Spanish, French, German and Chinese                                                                              |
+| 🌍 **Ten languages**      | English, Italian, Spanish, French, German, Chinese, Japanese, Russian, Brazilian Portuguese and [Arabic](docs/configuration.md#interface-language) |
 
 ## Quick start
 

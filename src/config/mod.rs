@@ -739,14 +739,23 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("av1c_cfg_save_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("config.toml");
-        let cfg = AppConfig {
-            language: Language::Italian,
-            ..AppConfig::default()
-        };
-
-        cfg.save_to_path(&path).unwrap();
-
-        assert_eq!(AppConfig::load_from_file(&path).unwrap(), cfg);
+        let codes = ["en", "it", "es", "fr", "de", "zh", "ja", "ru", "pt", "ar"];
+        assert_eq!(Language::ALL.len(), codes.len());
+        for (language, code) in Language::ALL.into_iter().zip(codes) {
+            let cfg = AppConfig {
+                language,
+                ..AppConfig::default()
+            };
+            cfg.save_to_path(&path).unwrap();
+            let expected = format!("language = \"{code}\"");
+            assert!(
+                std::fs::read_to_string(&path)
+                    .unwrap()
+                    .lines()
+                    .any(|line| line == expected)
+            );
+            assert_eq!(AppConfig::load_from_file(&path).unwrap(), cfg);
+        }
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         #[cfg(unix)]
         {
@@ -760,6 +769,8 @@ mod tests {
                 0
             );
         }
+        std::fs::write(&path, "language = \"xx\"").unwrap();
+        assert!(AppConfig::load_from_file(&path).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -33,7 +33,7 @@ Source paths are relative to `src/`. Run `cargo run` for the TUI or `cargo run -
 | --- | --- |
 | UI features | Use daemon requests and snapshots from input to rendering. Never start a replacement on reconnect. Remote clients have read-only access to `daemon.*`, `disc.*` and autostart. |
 | Adding a setting | Update `AppConfig`, `SERIALIZED_SETTING_PATHS` in `config/settings.rs` and `CONFIG_ITEMS` in `ui/config_screen.rs`. |
-| User-facing text | Use `Msg` and `t` in `i18n/mod.rs` with all six translations and matching placeholders, and add the variant to the coverage list in the test module. |
+| User-facing text | Use `Msg` and `t` in `i18n/mod.rs`. Add the variant to `ALL_MESSAGES` and translate it in every `i18n/<language>.rs` file with matching placeholders. |
 | Deletion or daemon safeguards | Test failure paths. Assert that the source survives or that access is denied. |
 | `queue.json` or `config.toml` | Write, reload and assert exact values. Corrupt the file and verify error reporting or backup recovery, not silent defaulting. |
 
