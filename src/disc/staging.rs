@@ -1055,7 +1055,7 @@ mod tests {
             ..OutputConfig::default()
         };
 
-        job.generate_output_path(&config);
+        job.generate_output_path(&config, crate::config::VideoCodec::Av1);
         let output = job.output_path.clone().unwrap();
         assert_eq!(output, PathBuf::from("/library/DISC_t00_av1.mkv"));
         assert!(!output.starts_with(&root));

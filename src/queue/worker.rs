@@ -1,6 +1,6 @@
 use crate::analyzer::picture::PictureFilter;
 use crate::analyzer::{DvMode, VideoMetadata};
-use crate::config::AppConfig;
+use crate::config::{AppConfig, VideoCodec};
 use crate::encoder::{self, FullEncodeResult, KeepReason, PipelineHooks};
 use crate::i18n::{Msg, t};
 use crate::queue::SourceIdentity;
@@ -64,6 +64,8 @@ pub struct WorkerJob {
     pub subtitle_codecs: Vec<Option<&'static str>>,
     /// Whether the source was ripped from a disc.
     pub disc_rip: bool,
+    /// The codec the job was confirmed for.
+    pub codec: VideoCodec,
 }
 
 /// The span every line about job `index` carries: its queue id and its file.
@@ -110,6 +112,7 @@ pub fn run_worker(
                 job.remux_only,
                 job.subtitle_codecs,
                 job.disc_rip,
+                job.codec,
                 config,
                 hooks,
                 cancel_flag.as_ref(),

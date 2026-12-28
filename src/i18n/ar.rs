@@ -401,7 +401,22 @@ pub(super) fn t(msg: Msg) -> &'static str {
         Msg::ErrReadDirectory => "تعذرت قراءة المجلد: {error}",
         Msg::ErrJobEncoding => "هذا الملف قيد الترميز بالفعل.",
         Msg::ErrJobNotEditable => "هذا الملف قيد الترميز أو انتهت معالجته.",
+        Msg::ErrTargetChanged => {
+            "تغير ترميز ال‍إخراج في ال‍إعدادات. راجع هذا الملف مرة أخرى قبل الترميز."
+        }
         Msg::ErrJobRipping => "يجري استخراج الملف من القرص.",
+        Msg::ErrExperimentalSource => {
+            "برامج الترميز التجريبية تعالج فيديو SDR غير المستخرج من قرص فقط. اختر مرمز AV1 من ال‍إعدادات لهذا الملف."
+        }
+        Msg::ErrExperimentalDisc => {
+            "يمكن ترميز عناوين القرص إلى AV1 فقط. أكملها أو احذفها قبل اختيار ترميز تجريبي، أو اختر مرمز AV1 ل‍استخراجها."
+        }
+        Msg::ErrCodecChecking => {
+            "ما زال التحقق جاريا من قدرة FFmpeg على كتابة {codec} في {container}. حاول مرة أخرى بعد قليل."
+        }
+        Msg::ErrCodecUnavailable => {
+            "ل‍ا يستطيع FFmpeg الخاص بالخدمة كتابة ملف {codec} صالح في {container}. ثبت إصدارا يدعم ذلك وأعد تشغيل الخدمة، أو اختر تنسيقا آخر."
+        }
         Msg::ErrScanRunning => "هناك فحص آخر لمجلد ومجلداته الفرعية جار بالفعل.",
         Msg::ErrScanDiscFirst => "افحص القرص قبل ال‍استخراج.",
         Msg::ErrAutostartLocalOnly => {

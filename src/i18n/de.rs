@@ -451,7 +451,22 @@ pub(super) fn t(msg: Msg) -> &'static str {
         Msg::ErrReadDirectory => "Der Ordner kann nicht gelesen werden: {error}",
         Msg::ErrJobEncoding => "Diese Datei wird bereits kodiert.",
         Msg::ErrJobNotEditable => "Diese Datei wird kodiert oder ist bereits fertig.",
+        Msg::ErrTargetChanged => {
+            "Der Ausgabe-Codec in den Einstellungen hat sich geändert. Prüfe diese Datei vor dem Kodieren erneut."
+        }
         Msg::ErrJobRipping => "Diese Datei wird gerade von der Disc gelesen.",
+        Msg::ErrExperimentalSource => {
+            "Experimentelle Codecs kodieren nur SDR-Videos, die nicht von einer Disc stammen. Wähle für diese Datei in den Einstellungen einen AV1-Encoder."
+        }
+        Msg::ErrExperimentalDisc => {
+            "Disc-Titel können nur in AV1 kodiert werden. Schließe sie ab oder entferne sie, bevor du einen experimentellen Codec wählst, oder wähle zum Rippen einen AV1-Encoder."
+        }
+        Msg::ErrCodecChecking => {
+            "Es wird noch geprüft, ob FFmpeg {codec} in {container} schreiben kann. Versuche es gleich erneut."
+        }
+        Msg::ErrCodecUnavailable => {
+            "Das FFmpeg des Daemons kann keine funktionierende {codec}-Datei in {container} schreiben. Installiere einen passenden Build und starte den Daemon neu oder wähle ein anderes Format."
+        }
         Msg::ErrScanRunning => "Es läuft bereits ein anderer rekursiver Ordner-Scan.",
         Msg::ErrScanDiscFirst => "Scannen Sie die Disc, bevor Sie davon rippen.",
         Msg::ErrAutostartLocalOnly => {

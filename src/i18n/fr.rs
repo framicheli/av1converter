@@ -443,7 +443,22 @@ pub(super) fn t(msg: Msg) -> &'static str {
         Msg::ErrReadDirectory => "Le dossier ne peut pas être lu : {error}",
         Msg::ErrJobEncoding => "Ce fichier est déjà en cours d'encodage.",
         Msg::ErrJobNotEditable => "Ce fichier est en cours d'encodage ou déjà terminé.",
+        Msg::ErrTargetChanged => {
+            "Le codec de sortie a changé dans les réglages. Vérifiez à nouveau ce fichier avant l'encodage."
+        }
         Msg::ErrJobRipping => "Ce fichier est en cours d'extraction depuis le disque.",
+        Msg::ErrExperimentalSource => {
+            "Les codecs expérimentaux n'encodent que des vidéos SDR qui ne proviennent pas d'un disque. Choisissez un encodeur AV1 dans les réglages pour ce fichier."
+        }
+        Msg::ErrExperimentalDisc => {
+            "Les titres de disque ne peuvent être encodés qu'en AV1. Terminez-les ou retirez-les avant de choisir un codec expérimental, ou choisissez un encodeur AV1 pour les extraire."
+        }
+        Msg::ErrCodecChecking => {
+            "Vérification en cours : FFmpeg peut-il écrire {codec} en {container} ? Réessayez dans un instant."
+        }
+        Msg::ErrCodecUnavailable => {
+            "Le FFmpeg du démon ne peut pas écrire de fichier {codec} utilisable en {container}. Installez une version compatible et redémarrez le démon, ou choisissez un autre format."
+        }
         Msg::ErrScanRunning => "Une autre analyse récursive de dossiers est déjà en cours.",
         Msg::ErrScanDiscFirst => "Analysez le disque avant d'en extraire les titres.",
         Msg::ErrAutostartLocalOnly => {

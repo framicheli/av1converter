@@ -378,6 +378,19 @@ pub(super) fn t(msg: Msg) -> &'static str {
         Msg::ErrReadDirectory => "无法读取该文件夹：{error}",
         Msg::ErrJobEncoding => "该文件正在编码中。",
         Msg::ErrJobNotEditable => "该文件正在编码或已完成。",
+        Msg::ErrTargetChanged => "设置中的输出编解码器已更改。编码前请重新检查此文件。",
+        Msg::ErrExperimentalSource => {
+            "实验性编解码器只能编码并非从光盘提取的 SDR 视频。请在设置中为此文件选择 AV1 编码器。"
+        }
+        Msg::ErrExperimentalDisc => {
+            "光盘标题只能编码为 AV1。请先完成或移除它们，再选择实验性编解码器；如需提取光盘，请选择 AV1 编码器。"
+        }
+        Msg::ErrCodecChecking => {
+            "仍在检查 FFmpeg 能否写入 {container} 格式的 {codec}。请稍后重试。"
+        }
+        Msg::ErrCodecUnavailable => {
+            "守护进程的 FFmpeg 无法写入可用的 {container} 格式 {codec} 文件。请安装支持的版本并重启守护进程，或选择其他格式。"
+        }
         Msg::ErrJobRipping => "该文件正在从光盘提取。",
         Msg::ErrScanRunning => "已有另一个递归文件夹扫描在运行。",
         Msg::ErrScanDiscFirst => "请先扫描光盘再进行提取。",

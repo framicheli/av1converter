@@ -9,7 +9,7 @@ pub use ffmpeg::{EncodeResult, ProgressCallback, encode_video, orphaned_partials
 
 use crate::analyzer::picture::{self, PictureFilter, PictureRequest};
 use crate::analyzer::{DvMode, HdrType, VideoMetadata};
-use crate::config::{AppConfig, VideoConfig};
+use crate::config::{AppConfig, VideoCodec, VideoConfig};
 use crate::error::AppError;
 use crate::i18n::{Msg, t};
 use crate::queue::SourceIdentity;
@@ -272,6 +272,7 @@ pub fn run_encoding_pipeline(
     remux_only: bool,
     subtitle_codecs: Vec<Option<&'static str>>,
     disc_rip: bool,
+    codec: VideoCodec,
     config: &AppConfig,
     mut hooks: PipelineHooks,
     cancel_flag: &AtomicBool,
@@ -281,12 +282,16 @@ pub fn run_encoding_pipeline(
             t(config.language, Msg::ErrSourceChangedSinceAnalysis).to_string(),
         );
     }
+    if !codec.accepts_source(metadata, disc_rip, remux_only) {
+        return FullEncodeResult::Error(t(config.language, Msg::ErrExperimentalSource).to_string());
+    }
+    let may_delete = codec.allows_deletion(config.quality.delete_source_on_success);
     if !remux_only && let Err(e) = DependencyStatus::require_decoder(&metadata.codec_name) {
         return FullEncodeResult::Error(e.message(config.language));
     }
     // The original stays open and fingerprinted for the whole pipeline; a file
     // that replaces it at the same path no longer matches.
-    let _source_guard = if config.quality.delete_source_on_success {
+    let _source_guard = if may_delete {
         match File::open(input) {
             Ok(file)
                 if SourceIdentity::from_file(&file)
@@ -354,11 +359,11 @@ pub fn run_encoding_pipeline(
     if tone_mapped && config.quality.vmaf_enabled {
         info!("Skipping VMAF: DV profile 5 tone-mapped output is not comparable");
     }
-    let verifies = config.quality.vmaf_enabled && !remux_only && !tone_mapped;
+    let verifies = config.quality.vmaf_enabled && codec.can_verify() && !remux_only && !tone_mapped;
 
     // The lower value a failed full check is re-encoded at, once.
     let mut retry_crf = None;
-    if verifies && config.quality.searches_crf() {
+    if verifies && !codec.is_experimental() && config.quality.searches_crf() {
         match search_crf(&params, metadata, config, cancel_flag, &mut hooks) {
             Ok(found) => {
                 info!(
@@ -397,9 +402,7 @@ pub fn run_encoding_pipeline(
 
         // The file the encoder placed at the output path is remembered and
         // re-checked before VMAF and source deletion.
-        let output_identity = config
-            .quality
-            .delete_source_on_success
+        let output_identity = may_delete
             .then(|| SourceIdentity::from_path(output).ok())
             .flatten();
 
@@ -447,7 +450,7 @@ pub fn run_encoding_pipeline(
         // The source is only ever deleted against a VMAF score that met the
         // threshold. A plain `Success` means no comparison ran at all (VMAF
         // disabled, a remux, or a tone-mapped DV profile 5 output).
-        if config.quality.delete_source_on_success {
+        if may_delete {
             if let FullEncodeResult::SuccessWithVmaf {
                 ref vmaf,
                 ref mut source_deleted,

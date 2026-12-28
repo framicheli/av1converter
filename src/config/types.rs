@@ -353,12 +353,26 @@ impl OutputConfig {
             .into_iter()
             .find(|container| container.eq_ignore_ascii_case(name))
     }
+
+    /// These settings as they name an output in `codec`. A custom suffix is
+    /// kept; AV2 is always written to IVF.
+    #[must_use]
+    pub fn for_codec(&self, codec: super::VideoCodec) -> Self {
+        let mut output = self.clone();
+        if output.suffix == super::VideoCodec::Av1.default_suffix() {
+            output.suffix = codec.default_suffix().to_string();
+        }
+        if codec == super::VideoCodec::Av2 {
+            output.container = "ivf".to_string();
+        }
+        output
+    }
 }
 
 impl Default for OutputConfig {
     fn default() -> Self {
         Self {
-            suffix: "_av1".to_string(),
+            suffix: super::VideoCodec::Av1.default_suffix().to_string(),
             container: "mkv".to_string(),
             same_directory: true,
             output_directory: None,

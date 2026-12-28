@@ -438,7 +438,22 @@ pub(super) fn t(msg: Msg) -> &'static str {
         Msg::ErrReadDirectory => "Impossibile leggere la cartella: {error}",
         Msg::ErrJobEncoding => "Quel file è già in codifica.",
         Msg::ErrJobNotEditable => "Quel file è in codifica o già terminato.",
+        Msg::ErrTargetChanged => {
+            "Il codec di uscita nelle impostazioni è cambiato. Ricontrolla questo file prima della codifica."
+        }
         Msg::ErrJobRipping => "Quel file è in estrazione dal disco.",
+        Msg::ErrExperimentalSource => {
+            "I codec sperimentali codificano solo video SDR non estratti da un disco. Per questo file scegli un encoder AV1 nelle impostazioni."
+        }
+        Msg::ErrExperimentalDisc => {
+            "I titoli dei dischi possono essere codificati solo in AV1. Completali o rimuovili prima di scegliere un codec sperimentale, oppure scegli un encoder AV1 per estrarli."
+        }
+        Msg::ErrCodecChecking => {
+            "È ancora in corso la verifica che FFmpeg possa scrivere {codec} in {container}. Riprova tra un momento."
+        }
+        Msg::ErrCodecUnavailable => {
+            "L'FFmpeg del daemon non può scrivere un file {codec} funzionante in {container}. Installa una versione compatibile e riavvia il daemon, oppure scegli un altro formato."
+        }
         Msg::ErrScanRunning => "È già in corso un'altra scansione ricorsiva di cartelle.",
         Msg::ErrScanDiscFirst => "Scansiona il disco prima di estrarne i titoli.",
         Msg::ErrAutostartLocalOnly => {

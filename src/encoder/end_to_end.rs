@@ -5,7 +5,7 @@
 //! Skipped, not failed, when the `FFmpeg` on `PATH` cannot do the job.
 
 use crate::analyzer::{DvMode, HdrType, VideoMetadata};
-use crate::config::{AppConfig, AudioConfig, Encoder};
+use crate::config::{AppConfig, AudioConfig, Encoder, VideoCodec};
 use crate::encoder::command_builder::EncodingParams;
 use crate::encoder::ffmpeg::{EncodeResult, encode_video};
 use crate::error::AppError;
@@ -701,6 +701,18 @@ fn run_deleting_pipeline(
     name: &str,
     threshold: f64,
     cancel: &std::sync::Arc<AtomicBool>,
+    on_before_vmaf: impl FnMut(&Path, &Path) + Send + 'static,
+) -> Option<(super::FullEncodeResult, PathBuf, PathBuf)> {
+    run_deleting_pipeline_to(VideoCodec::Av1, name, threshold, cancel, on_before_vmaf)
+}
+
+/// [`run_deleting_pipeline`] for a job confirmed for `codec`. The encoder is
+/// SVT-AV1 either way.
+fn run_deleting_pipeline_to(
+    codec: VideoCodec,
+    name: &str,
+    threshold: f64,
+    cancel: &std::sync::Arc<AtomicBool>,
     mut on_before_vmaf: impl FnMut(&Path, &Path) + Send + 'static,
 ) -> Option<(super::FullEncodeResult, PathBuf, PathBuf)> {
     if !(DependencyStatus::check()
@@ -739,6 +751,7 @@ fn run_deleting_pipeline(
         false,
         Vec::new(),
         false,
+        codec,
         &config,
         super::PipelineHooks {
             before_vmaf: Some(Box::new(move || on_before_vmaf(&hook_input, &hook_output))),
@@ -756,6 +769,35 @@ fn replace_with_copy(path: &Path) {
     let copy = path.with_extension("copy");
     std::fs::copy(path, &copy).unwrap();
     std::fs::rename(&copy, path).unwrap();
+}
+
+#[test]
+fn codec_safety_keeps_the_source_of_an_experimental_encode() {
+    use super::FullEncodeResult;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    for (codec, checks) in [(VideoCodec::Vvc, 1), (VideoCodec::Av2, 0)] {
+        let cancel = std::sync::Arc::new(AtomicBool::new(false));
+        let counted = std::sync::Arc::new(AtomicUsize::new(0));
+        let tally = counted.clone();
+        let Some((result, input, _)) =
+            run_deleting_pipeline_to(codec, &format!("{codec:?}"), 1.0, &cancel, move |_, _| {
+                tally.fetch_add(1, Ordering::SeqCst);
+            })
+        else {
+            return;
+        };
+        let kept = match (codec, &result) {
+            (VideoCodec::Vvc, FullEncodeResult::SuccessWithVmaf { source_deleted, .. }) => {
+                !source_deleted
+            }
+            (_, FullEncodeResult::Success) => codec == VideoCodec::Av2,
+            _ => false,
+        };
+        assert!(kept, "{codec:?} did not end as a kept source");
+        assert!(input.exists(), "{codec:?} deleted its source");
+        assert_eq!(counted.load(Ordering::SeqCst), checks, "{codec:?}");
+        let _ = std::fs::remove_dir_all(input.parent().unwrap());
+    }
 }
 
 #[test]
@@ -1254,6 +1296,7 @@ fn run_picture_pipeline(
         false,
         Vec::new(),
         true,
+        VideoCodec::Av1,
         &config,
         super::PipelineHooks {
             picture: Some(Box::new(move |filter| {
@@ -1557,6 +1600,7 @@ fn run_auto_pipeline(
         false,
         Vec::new(),
         false,
+        VideoCodec::Av1,
         &config,
         super::PipelineHooks {
             searching: Some(Box::new(move |percent| {
@@ -1719,6 +1763,7 @@ fn fixed_crf_encodes_at_the_presets_value_without_searching() {
         false,
         Vec::new(),
         false,
+        VideoCodec::Av1,
         &config,
         super::PipelineHooks {
             searching: Some(Box::new(move |percent| {
@@ -1778,6 +1823,7 @@ fn a_cancel_during_the_crf_search_encodes_nothing() {
         false,
         Vec::new(),
         false,
+        VideoCodec::Av1,
         &config,
         super::PipelineHooks {
             searching: Some(Box::new(move |percent| {
@@ -1830,6 +1876,7 @@ fn a_remux_reports_no_crf() {
         true,
         Vec::new(),
         false,
+        VideoCodec::Av1,
         &config,
         super::PipelineHooks {
             searching: Some(Box::new(move |percent| {
@@ -2036,6 +2083,7 @@ fn run_hdr10_plus_pipeline(
         false,
         Vec::new(),
         false,
+        VideoCodec::Av1,
         &config,
         super::PipelineHooks::default(),
         &cancel,
@@ -2173,6 +2221,7 @@ fn a_source_without_a_decoder_stops_at_analysis_and_again_before_encoding() {
         false,
         Vec::new(),
         false,
+        VideoCodec::Av1,
         &config,
         super::PipelineHooks::default(),
         &cancel,

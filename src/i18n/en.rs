@@ -422,7 +422,22 @@ pub(super) fn t(msg: Msg) -> &'static str {
         Msg::ErrReadDirectory => "The folder cannot be read: {error}",
         Msg::ErrJobEncoding => "That file is already encoding.",
         Msg::ErrJobNotEditable => "That file is encoding or already finished.",
+        Msg::ErrTargetChanged => {
+            "The output codec in Settings changed. Check this file again before encoding."
+        }
         Msg::ErrJobRipping => "That file is being ripped from the disc.",
+        Msg::ErrExperimentalSource => {
+            "Experimental codecs only encode SDR videos that were not ripped from a disc. Choose an AV1 encoder in Settings for this file."
+        }
+        Msg::ErrExperimentalDisc => {
+            "Disc titles can only be encoded to AV1. Finish or remove them before choosing an experimental codec, or choose an AV1 encoder to rip."
+        }
+        Msg::ErrCodecChecking => {
+            "Still checking whether FFmpeg can write {codec} in {container}. Try again in a moment."
+        }
+        Msg::ErrCodecUnavailable => {
+            "The daemon's FFmpeg cannot write a working {codec} file in {container}. Install a build that can and restart the daemon, or choose another format."
+        }
         Msg::ErrScanRunning => "Another recursive folder scan is already running.",
         Msg::ErrScanDiscFirst => "Scan the disc before ripping from it.",
         Msg::ErrAutostartLocalOnly => {

@@ -195,6 +195,12 @@ pub struct RemoteSnapshot {
     pub progress: Vec<JobProgress>,
     /// Encoding time of the current or last session.
     pub elapsed_secs: Option<u64>,
+    /// The codec of the encoder in the daemon's settings.
+    #[serde(default)]
+    pub live_codec: crate::config::VideoCodec,
+    /// Which experimental outputs the daemon's `FFmpeg` produces.
+    #[serde(default)]
+    pub codec_support: crate::config::CodecSupport,
     pub encoding_active: bool,
     /// Path of the queue file that could not be read and was kept, if any.
     pub unreadable_queue: Option<String>,

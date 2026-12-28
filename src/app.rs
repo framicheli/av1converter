@@ -167,6 +167,10 @@ pub struct RemoteSession {
     /// Folder previews cancelled before their reply arrived.
     pub cancelled_previews: usize,
     pub was_encoding: bool,
+    /// The codec new choices are for, as of the last snapshot.
+    pub live_codec: crate::config::VideoCodec,
+    /// Which experimental outputs the daemon's `FFmpeg` produces.
+    pub codec_support: crate::config::CodecSupport,
     /// The last snapshot had jobs pending or analyzing.
     pub was_analyzing: bool,
     /// The daemon runs a drive listing, disc scan or rip.
@@ -192,6 +196,8 @@ impl RemoteSession {
             pending_folder: None,
             cancelled_previews: 0,
             was_encoding: false,
+            live_codec: crate::config::VideoCodec::default(),
+            codec_support: crate::config::CodecSupport::default(),
             was_analyzing: false,
             disc_active: false,
             tracks_in_flight: None,
@@ -398,6 +404,8 @@ impl App {
             instance: first.instance,
             reachable: true,
             was_encoding: first.encoding_active,
+            live_codec: first.live_codec,
+            codec_support: first.codec_support,
             disc_active: first.disc.active,
             ..session
         };
@@ -820,6 +828,7 @@ impl App {
 
     /// Mirrors a daemon snapshot newer than the last one applied, keeping the
     /// job open on Track Config and the jobs pending on File Confirm.
+    #[allow(clippy::too_many_lines)]
     fn apply_snapshot(&mut self, snapshot: &crate::daemon::client::RemoteSnapshot) {
         let remote = &mut self.session;
         let restarted = remote.follow_instance(snapshot);
@@ -836,6 +845,13 @@ impl App {
             return;
         }
         remote.token_rejected = false;
+        // Choices made for another codec no longer apply.
+        let codec_changed =
+            std::mem::replace(&mut remote.live_codec, snapshot.live_codec) != snapshot.live_codec;
+        if codec_changed {
+            self.track_drafts.clear();
+            self.track_baseline = None;
+        }
         let editing = (self.current_screen == Screen::TrackConfig)
             .then(|| {
                 let index = self.queue.config_job_index;
@@ -854,6 +870,7 @@ impl App {
         remote.ids = ids;
         remote.last_taken_ms = snapshot.taken_ms;
         remote.disc_active = snapshot.disc.active;
+        remote.codec_support = snapshot.codec_support;
         let was_encoding = std::mem::replace(&mut remote.was_encoding, snapshot.encoding_active);
         let position = |id: Option<u64>| id.and_then(|id| remote.ids.iter().position(|&o| o == id));
         if let Some(index) = position(cursor_id) {
@@ -873,8 +890,14 @@ impl App {
         let edited_index = editing.map(|(id, job)| {
             let index = remote.ids.iter().position(|&other| other == id);
             if let Some(index) = index {
-                let status = self.queue.jobs[index].status.clone();
-                self.queue.jobs[index] = EncodingJob { status, ..job };
+                if !codec_changed {
+                    let EncodingJob { status, target, .. } = self.queue.jobs[index].clone();
+                    self.queue.jobs[index] = EncodingJob {
+                        status,
+                        target,
+                        ..job
+                    };
+                }
                 self.queue.config_job_index = index;
             }
             index
@@ -884,6 +907,9 @@ impl App {
         self.encoding_active = snapshot.encoding_active;
         self.restore_track_drafts();
 
+        if codec_changed && matches!(edited_index, Some(Some(_))) {
+            self.reset_track_config_cursor();
+        }
         if edited_index == Some(None) {
             let lang = self.config.language;
             self.set_timed_error(t(lang, Msg::JobRemovedByDaemon), 5);
@@ -1799,7 +1825,7 @@ impl App {
             job.remux_only = draft.edited.remux_only;
             job.dv_mode = draft.edited.dv_mode;
             if moved {
-                job.generate_output_path(&output);
+                job.generate_output_path(&output, self.session.live_codec);
             }
             true
         });
@@ -1852,6 +1878,7 @@ impl App {
             "remux_only": job.remux_only,
             "dv_mode": job.dv_mode.map(crate::daemon::api::dv_mode_name),
             "apply_to_remaining": apply_to_remaining,
+            "target": job.target.unwrap_or(remote.live_codec),
         });
         remote.tracks_in_flight = Some(SentTracks {
             id,
@@ -3620,6 +3647,52 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn codec_consent_drops_edits_made_for_another_codec() {
+        use crate::config::VideoCodec;
+        let waiting = JobStatus::AwaitingConfig;
+        let (mut app, sent, events) = editing_job_7(&waiting);
+        app.step_track_config_job(true);
+        assert!(app.has_track_drafts());
+        app.queue.jobs[1].track_selection.audio_indices = vec![5];
+
+        let mut snapshot = track_snapshot(901, &[7, 9], &waiting);
+        snapshot.live_codec = VideoCodec::Vvc;
+        for job in &mut snapshot.queue.state.jobs {
+            job.target = None;
+        }
+        feed(&mut app, &events, snapshot);
+
+        assert!(!app.has_track_drafts());
+        assert_eq!(audio_of(&app, 7), Vec::<usize>::new());
+        assert_eq!(audio_of(&app, 9), Vec::<usize>::new());
+        while sent.try_recv().is_ok() {}
+        app.send_track_selection(false);
+        let targets: Vec<_> = sent
+            .try_iter()
+            .filter_map(|request| match request {
+                ClientRequest::SetTracks(body) => Some(body["target"].clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(targets, [serde_json::json!("vvc")]);
+    }
+
+    #[test]
+    fn codec_probe_is_daemon_owned() {
+        use crate::config::ProbeStatus;
+        let (mut app, _sent, events) = attached_app();
+        let mut snapshot = snapshot_with(900, false, &[]);
+        snapshot.codec_support.vvc_mp4 = ProbeStatus::Available;
+        snapshot.codec_support.vvc_mkv = ProbeStatus::MissingEncoder;
+        feed(&mut app, &events, snapshot);
+
+        let support = app.session.codec_support;
+        assert_eq!(support.vvc_mp4, ProbeStatus::Available);
+        assert_eq!(support.vvc_mkv, ProbeStatus::MissingEncoder);
+        assert_eq!(support.av2_ivf, ProbeStatus::Checking);
+    }
+
+    #[test]
     fn track_edits_survive_a_snapshot_after_switching_files() {
         let waiting = JobStatus::AwaitingConfig;
         for to_queue in [false, true] {
@@ -4036,6 +4109,7 @@ pub(crate) mod tests {
                 "remux_only": false,
                 "dv_mode": null,
                 "apply_to_remaining": false,
+                "target": "av1",
             }))]
         );
         assert_eq!(app.queue.config_job_index, 0);

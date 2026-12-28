@@ -1,6 +1,6 @@
 use super::state::{DaemonState, SharedState, lock};
 use crate::analyzer::{DvMode, HdrType};
-use crate::config::{AppConfig, Encoder};
+use crate::config::{AppConfig, Encoder, VideoCodec};
 use crate::disc::worker::DiscEvent;
 use crate::i18n::{Msg, t};
 use crate::queue::job::{apply_to_remaining, apply_track_config};
@@ -44,6 +44,8 @@ pub fn snapshot(shared: &SharedState) -> (Value, String, u64) {
         "progress": progress,
         "elapsed_secs": queue.elapsed_time().map(|d| d.as_secs()),
         "eta_secs": queue.estimated_time_remaining().map(|d| d.as_secs()),
+        "live_codec": state.live_codec(),
+        "codec_support": state.deps.codecs,
         "encoding_active": state.encoding_active,
         "recursive_scan_active": state.recursive_scan_active,
         "unreadable_queue": state
@@ -162,7 +164,62 @@ fn optional_bool(body: &Value, key: &str) -> Result<Option<bool>, String> {
     }
 }
 
-/// Replace one job's track selection and per-job options.
+/// Refuses track choices made for another codec than the one in use, or
+/// options an experimental codec does not take. `target` is the codec the
+/// client showed; one that does not send it only knows AV1.
+fn target_refusal(
+    state: &super::state::DaemonState,
+    job: &EncodingJob,
+    target: Option<VideoCodec>,
+    apply_remaining: bool,
+    remux_only: Option<bool>,
+) -> Option<(u16, Value)> {
+    let live = state.live_codec();
+    if target.is_some_and(VideoCodec::is_experimental)
+        && (apply_remaining || remux_only == Some(true))
+    {
+        return Some((
+            400,
+            json!({"error": "an experimental codec takes one job at a time and no remux"}),
+        ));
+    }
+    let bound = job.target.is_none_or(|bound| bound == live);
+    let shown = match target {
+        Some(shown) => shown == live,
+        None => live == VideoCodec::Av1 && job.target == Some(VideoCodec::Av1),
+    };
+    let error = if !bound || !shown {
+        Msg::ErrTargetChanged
+    } else if job
+        .metadata
+        .as_ref()
+        .is_some_and(|source| !live.accepts_source(source, job.temporary, false))
+    {
+        Msg::ErrExperimentalSource
+    } else {
+        let container = state.config.output.for_codec(live).container;
+        return state
+            .output_refusal(live, &container)
+            .map(|error| (409, json!({"error": error})));
+    };
+    Some((409, json!({"error": t(state.config.language, error)})))
+}
+
+/// Why the codec in the settings cannot become `next`: experimental codecs
+/// take no disc titles, and one is being ripped or waits to be encoded.
+fn codec_conflict(state: &DaemonState, next: VideoCodec) -> Option<&'static str> {
+    let unfinished_rip = || {
+        let mut jobs = state.queue.state.jobs.iter();
+        jobs.any(|job| job.temporary && !job.status.is_terminal())
+    };
+    (next.is_experimental()
+        && next != state.live_codec()
+        && (state.disc.active || unfinished_rip()))
+    .then(|| t(state.config.language, Msg::ErrExperimentalDisc))
+}
+
+/// Replace one job's track selection and per-job options, and bind it to the
+/// codec in use.
 #[allow(clippy::too_many_lines)]
 pub fn job_tracks_set(shared: &SharedState, body: &Value) -> (u16, Value) {
     let Some(id) = body.get("id").and_then(Value::as_u64) else {
@@ -174,8 +231,20 @@ pub fn job_tracks_set(shared: &SharedState, body: &Value) -> (u16, Value) {
         Err(error) => return (400, json!({"error": error})),
     };
 
+    let target: Option<VideoCodec> = match body.get("target").cloned().map(serde_json::from_value) {
+        None => None,
+        Some(Ok(target)) => target,
+        Some(Err(_)) => {
+            return (
+                400,
+                json!({"error": "target must be 'av1', 'vvc' or 'av2'"}),
+            );
+        }
+    };
+
     let mut state = lock(shared);
     let encoder = state.config.encoder;
+    let live = state.live_codec();
     let output_config = state.config.output.clone();
 
     let (selection, remux_only, dv_mode, audio_modes, subtitle_selected) = {
@@ -187,6 +256,15 @@ pub fn job_tracks_set(shared: &SharedState, body: &Value) -> (u16, Value) {
                 409,
                 json!({"error": t(state.config.language, Msg::ErrJobNotEditable)}),
             );
+        }
+
+        let requested_remux = match optional_bool(body, "remux_only") {
+            Ok(value) => value,
+            Err(error) => return (400, json!({"error": error})),
+        };
+        if let Some(refusal) = target_refusal(&state, job, target, apply_remaining, requested_remux)
+        {
+            return refusal;
         }
 
         let audio_known: Vec<usize> = job.audio_tracks.iter().map(|t| t.index).collect();
@@ -227,10 +305,7 @@ pub fn job_tracks_set(shared: &SharedState, body: &Value) -> (u16, Value) {
 
         // Both options are absent-means-unchanged; a client that only knows
         // about tracks leaves them as they stand.
-        let remux_only = match optional_bool(body, "remux_only") {
-            Ok(value) => value.unwrap_or(job.remux_only),
-            Err(error) => return (400, json!({"error": error})),
-        };
+        let remux_only = requested_remux.unwrap_or(job.remux_only);
 
         let dv_mode = match body.get("dv_mode") {
             None | Some(Value::Null) => job.dv_mode,
@@ -292,7 +367,15 @@ pub fn job_tracks_set(shared: &SharedState, body: &Value) -> (u16, Value) {
 
     let job = state.queue.job_by_id_mut(id).expect("job checked above");
     let source_dv_profile = job.metadata.as_ref().and_then(|meta| meta.dv_profile);
-    apply_track_config(job, selection, remux_only, dv_mode, &output_config, encoder);
+    apply_track_config(
+        job,
+        selection,
+        remux_only,
+        dv_mode,
+        &output_config,
+        encoder,
+        live,
+    );
 
     let mut applied = json!({
         "audio_indices": job.track_selection.audio_indices,
@@ -312,6 +395,7 @@ pub fn job_tracks_set(shared: &SharedState, body: &Value) -> (u16, Value) {
             source_dv_profile,
             &output_config,
             encoder,
+            target.is_some(),
         );
     }
     make_output_paths_unique(&mut state.queue.state.jobs);
@@ -682,6 +766,7 @@ pub fn queue_retry(
         }
         let output = state.config.output.clone();
         let encoder = state.config.encoder;
+        let live = state.live_codec();
         let retried = accepted.len();
         let mut to_analyze = Vec::new();
         for (index, source) in accepted {
@@ -689,7 +774,7 @@ pub fn queue_retry(
             state.queue.state.uncount(index);
             let job = &mut state.queue.state.jobs[index];
             job.path = source.path;
-            if job.prepare_retry(&source.identity, &output, encoder) {
+            if job.prepare_retry(&source.identity, &output, encoder, live) {
                 to_analyze.push((id, job.path.to_string_lossy().into_owned()));
             }
         }
@@ -918,6 +1003,16 @@ fn redacted(config: &AppConfig) -> Value {
 // named by an id this server handed out, and a disc folder or image by a path
 // confined to `browse_root`.
 
+/// Refuses a rip while the settings name a codec that takes no disc titles.
+fn rip_refusal(state: &DaemonState) -> Option<(u16, Value)> {
+    state.live_codec().is_experimental().then(|| {
+        (
+            409,
+            json!({"error": t(state.config.language, Msg::ErrExperimentalDisc)}),
+        )
+    })
+}
+
 /// Why no disc operation can start now: the daemon is stopping, or the drive
 /// is in use.
 fn disc_refusal(state: &DaemonState) -> Option<(u16, Value)> {
@@ -1084,6 +1179,9 @@ pub fn discs_rip(shared: &SharedState, disc_tx: &Sender<DiscEvent>, body: &Value
     // with no lock held, against a snapshot.
     let (scanned_source, scanned_titles, config) = {
         let state = lock(shared);
+        if let Some(refusal) = rip_refusal(&state) {
+            return refusal;
+        }
         if state.disc.active {
             return (
                 409,
@@ -1138,6 +1236,9 @@ pub fn discs_rip(shared: &SharedState, disc_tx: &Sender<DiscEvent>, body: &Value
 
     let mut state = lock(shared);
     if let Some(refusal) = disc_refusal(&state) {
+        return refusal;
+    }
+    if let Some(refusal) = rip_refusal(&state) {
         return refusal;
     }
     if state.disc.scanned_source.as_ref() != Some(&source) {
@@ -1350,6 +1451,17 @@ pub fn settings_post(shared: &SharedState, body: &Value, local_request: bool) ->
     if let Some(error) = crate::config::queue_conflict(&live, &config, &job_paths, within_root) {
         return (409, json!({"error": error}));
     }
+    let codec = config.encoder.codec();
+    if let Some(error) = codec_conflict(&lock(shared), codec) {
+        return (409, json!({"error": error}));
+    }
+    // Other settings stay editable while the codec in use is unavailable.
+    if config.encoder != live.encoder || config.output.container != live.output.container {
+        let container = config.output.for_codec(codec).container;
+        if let Some(error) = lock(shared).output_refusal(codec, &container) {
+            return (409, json!({"error": error}));
+        }
+    }
     let encoder_available = (config.encoder != live.encoder)
         .then(|| crate::utils::DependencyStatus::encoder_available(config.encoder.ffmpeg_name()));
     if let Err(e) = config.save() {
@@ -1381,6 +1493,10 @@ pub fn settings_post(shared: &SharedState, body: &Value, local_request: bool) ->
         drop(state);
         return restore_live_settings(&live, error);
     }
+    if let Some(error) = codec_conflict(&state, config.encoder.codec()) {
+        drop(state);
+        return restore_live_settings(&live, error);
+    }
     let output_changed = state.config.output != config.output;
     let mut saved = redacted(&config);
     if let Some(warning) =
@@ -1388,15 +1504,21 @@ pub fn settings_post(shared: &SharedState, body: &Value, local_request: bool) ->
     {
         saved["_warning"] = json!(warning);
     }
+    let previous_codec = state.live_codec();
     state.config = config;
+    let live = state.live_codec();
     if let Some(available) = encoder_available {
         state.deps.encoder = available;
     }
-    if output_changed {
+    let retargeted = live != previous_codec;
+    if output_changed || retargeted {
         let output = state.config.output.clone();
+        let encoder = state.config.encoder;
         for job in &mut state.queue.state.jobs {
-            if matches!(job.status, JobStatus::AwaitingConfig | JobStatus::Ready) {
-                job.generate_output_path(&output);
+            if retargeted {
+                job.retarget(live, &output, encoder);
+            } else if matches!(job.status, JobStatus::AwaitingConfig | JobStatus::Ready) {
+                job.generate_output_path(&output, live);
             }
         }
         make_output_paths_unique(&mut state.queue.state.jobs);
@@ -3653,6 +3775,219 @@ mod tests {
             let av1 = state.queue.job_by_id(av1_id).unwrap();
             assert!(av1.remux_only);
             assert!(matches!(av1.status, JobStatus::Ready));
+        }
+
+        /// Jobs awaiting their tracks under `live`, bound to `target`.
+        fn awaiting(
+            live: VideoCodec,
+            target: Option<VideoCodec>,
+            count: usize,
+        ) -> (SharedState, Vec<u64>) {
+            let mut state = DaemonState::new(AppConfig::default());
+            state.use_codec(live);
+            let ids = (0..count).map(|i| {
+                let mut job = EncodingJob::new(PathBuf::from(format!("/tmp/av1c-m{i}.mkv")));
+                job.audio_tracks = audio_tracks(3);
+                job.status = JobStatus::AwaitingConfig;
+                job.target = target;
+                state.queue.push(job)
+            });
+            let ids = ids.collect();
+            (Arc::new(Mutex::new(state)), ids)
+        }
+
+        fn states(shared: &SharedState) -> Vec<(bool, Option<VideoCodec>)> {
+            let state = lock(shared);
+            let jobs = state.queue.state.jobs.iter();
+            jobs.map(|job| (matches!(job.status, JobStatus::Ready), job.target))
+                .collect()
+        }
+
+        #[test]
+        fn codec_consent_rejects_stale_requests() {
+            let (av1, vvc) = (Some(VideoCodec::Av1), Some(VideoCodec::Vvc));
+            for (live, bound, request, expected) in [
+                (VideoCodec::Vvc, None, json!({"target": "av1"}), 409),
+                (VideoCodec::Vvc, None, json!({"target": "av2"}), 409),
+                (VideoCodec::Vvc, None, json!({}), 409),
+                (VideoCodec::Vvc, av1, json!({"target": "vvc"}), 409),
+                (VideoCodec::Av1, None, json!({}), 409),
+                (VideoCodec::Av1, vvc, json!({"target": "av1"}), 409),
+                (VideoCodec::Vvc, None, json!({"target": "h264"}), 400),
+                (
+                    VideoCodec::Vvc,
+                    None,
+                    json!({"target": "vvc", "remux_only": true}),
+                    400,
+                ),
+                (
+                    VideoCodec::Vvc,
+                    None,
+                    json!({"target": "vvc", "apply_to_remaining": true}),
+                    400,
+                ),
+            ] {
+                let (shared, ids) = awaiting(live, bound, 1);
+                let mut body = request.clone();
+                body["id"] = json!(ids[0]);
+                body["audio_indices"] = json!([2]);
+                let (code, _) = job_tracks_set(&shared, &body);
+                assert_eq!(code, expected, "{live:?} {bound:?} {request}");
+                assert_eq!(states(&shared), [(false, bound)], "{request}");
+                let state = lock(&shared);
+                let job = state.queue.job_by_id(ids[0]).unwrap();
+                assert!(job.track_selection.audio_indices.is_empty(), "{request}");
+            }
+        }
+
+        fn sdr_source() -> VideoMetadata {
+            VideoMetadata {
+                width: 1920,
+                height: 1080,
+                hdr_type: HdrType::Sdr,
+                dv_profile: None,
+                dv_bl_compat: None,
+                hdr10_static: None,
+                hdr10_plus: false,
+                codec_name: "hevc".to_string(),
+                frame_rate_num: 24,
+                frame_rate_den: 1,
+                duration_secs: 60.0,
+            }
+        }
+
+        #[test]
+        fn codec_probe_decides_what_can_be_confirmed() {
+            use crate::config::ProbeStatus;
+            for (status, error) in [
+                (ProbeStatus::Checking, Some(Msg::ErrCodecChecking)),
+                (ProbeStatus::MissingEncoder, Some(Msg::ErrCodecUnavailable)),
+                (ProbeStatus::DecodeFailed, Some(Msg::ErrCodecUnavailable)),
+                (ProbeStatus::Available, None),
+            ] {
+                let (shared, ids) = awaiting(VideoCodec::Vvc, None, 1);
+                let mut state = lock(&shared);
+                state.config.output.container = "mp4".to_string();
+                state.deps.codecs.vvc_mp4 = status;
+                state.queue.job_by_id_mut(ids[0]).unwrap().metadata = Some(sdr_source());
+                drop(state);
+
+                let request = json!({"id": ids[0], "target": "vvc"});
+                let (code, body) = job_tracks_set(&shared, &request);
+
+                let expected = error.map(|msg| {
+                    json!(
+                        t(crate::i18n::Language::English, msg)
+                            .replace("{codec}", "H.266 / VVC")
+                            .replace("{container}", "MP4")
+                    )
+                });
+                assert_eq!(body.get("error"), expected.as_ref(), "{status:?}");
+                assert_eq!(code, if error.is_some() { 409 } else { 200 });
+                assert_eq!(states(&shared)[0].0, error.is_none(), "{status:?}");
+            }
+        }
+
+        #[test]
+        fn codec_safety_keeps_staged_files() {
+            let root = std::env::temp_dir().join(format!("av1c_codec_rip_{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(&root).unwrap();
+            let rip = crate::disc::staging::staged_rip(&root, std::process::id());
+            let before = std::fs::read(&rip).unwrap();
+            let (shared, ids) = awaiting(VideoCodec::Vvc, None, 1);
+            {
+                let mut state = lock(&shared);
+                state.config.disc.staging_directory = Some(root.to_string_lossy().into_owned());
+                let job = state.queue.job_by_id_mut(ids[0]).unwrap();
+                job.path = rip.clone();
+                job.temporary = true;
+                job.metadata = Some(sdr_source());
+            }
+
+            let request = json!({"id": ids[0], "target": "vvc"});
+            let (code, body) = job_tracks_set(&shared, &request);
+            assert_eq!(code, 409);
+            assert_eq!(
+                body["error"],
+                json!(t(
+                    crate::i18n::Language::English,
+                    Msg::ErrExperimentalSource
+                ))
+            );
+            assert_eq!(states(&shared), [(false, None)]);
+
+            let mut state = lock(&shared);
+            let config = state.config.clone();
+            let jobs = &mut state.queue.state.jobs;
+            assert_eq!(
+                crate::disc::staging::release_finished(jobs),
+                Vec::<PathBuf>::new()
+            );
+            crate::disc::staging::sweep_orphans(&config, jobs, Duration::ZERO);
+            assert_eq!(std::fs::read(&rip).unwrap(), before);
+            drop(state);
+            let _ = std::fs::remove_dir_all(&root);
+        }
+
+        #[test]
+        fn codec_safety_blocks_rips_and_switches_with_unfinished_titles() {
+            let (shared, ids) = awaiting(VideoCodec::Av1, Some(VideoCodec::Av1), 1);
+            let conflict = |next| codec_conflict(&lock(&shared), next).is_some();
+            assert!(!conflict(VideoCodec::Vvc));
+            lock(&shared).queue.job_by_id_mut(ids[0]).unwrap().temporary = true;
+            assert!(conflict(VideoCodec::Vvc) && conflict(VideoCodec::Av2));
+            assert!(!conflict(VideoCodec::Av1));
+            lock(&shared).queue.job_by_id_mut(ids[0]).unwrap().status = JobStatus::Done;
+            assert!(!conflict(VideoCodec::Vvc));
+            lock(&shared).disc.active = true;
+            assert!(conflict(VideoCodec::Vvc));
+
+            // The refusal comes before anything about the disc is checked.
+            lock(&shared).disc.active = false;
+            lock(&shared).use_codec(VideoCodec::Vvc);
+            let (disc_tx, _disc_rx) = std::sync::mpsc::channel();
+            let (code, body) = discs_rip(&shared, &disc_tx, &json!({"titles": [1]}));
+            assert_eq!(code, 409);
+            assert_eq!(
+                body["error"],
+                json!(t(crate::i18n::Language::English, Msg::ErrExperimentalDisc))
+            );
+        }
+
+        #[test]
+        fn codec_consent_binds_only_the_confirmed_job() {
+            let (shared, ids) = awaiting(VideoCodec::Vvc, None, 2);
+            let (code, body) = job_tracks_set(&shared, &json!({"id": ids[0], "target": "vvc"}));
+            assert_eq!(code, 200, "{body}");
+            assert_eq!(
+                states(&shared),
+                [(true, Some(VideoCodec::Vvc)), (false, None)]
+            );
+            let state = lock(&shared);
+            let job = state.queue.job_by_id(ids[0]).unwrap();
+            assert_eq!(job.output_path, Some(PathBuf::from("/tmp/av1c-m0_vvc.mkv")));
+        }
+
+        #[test]
+        fn codec_consent_bulk_confirms_a_return_to_av1() {
+            let bound = (true, Some(VideoCodec::Av1));
+            let (shared, ids) = awaiting(VideoCodec::Av1, None, 3);
+            let mut body = json!({"id": ids[0], "apply_to_remaining": true});
+            assert_eq!(job_tracks_set(&shared, &body).0, 409);
+            assert_eq!(states(&shared), [(false, None); 3]);
+
+            body["target"] = json!("av1");
+            let (code, reply) = job_tracks_set(&shared, &body);
+            assert_eq!((code, &reply["applied"]), (200, &json!(3)));
+            assert_eq!(states(&shared), [bound; 3]);
+
+            // A client that does not name the codec confirms only AV1 jobs.
+            let (shared, ids) = awaiting(VideoCodec::Av1, Some(VideoCodec::Av1), 3);
+            lock(&shared).queue.job_by_id_mut(ids[2]).unwrap().target = None;
+            let body = json!({"id": ids[0], "apply_to_remaining": true});
+            assert_eq!(job_tracks_set(&shared, &body).0, 200);
+            assert_eq!(states(&shared), [bound, bound, (false, None)]);
         }
 
         /// A job that is already encoding refuses track edits.

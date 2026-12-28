@@ -193,6 +193,9 @@ pub struct DaemonState {
     /// Number of `snapshot_wait` calls currently sleeping between re-checks.
     #[cfg(test)]
     pub waiting_snapshots: usize,
+    /// Stands in for the codec of the configured encoder.
+    #[cfg(test)]
+    pub codec_override: Option<crate::config::VideoCodec>,
 }
 
 /// `FFmpeg` capabilities the daemon depends on.
@@ -205,6 +208,8 @@ pub struct Capabilities {
     pub opus: bool,
     /// The configured encoder is in this build.
     pub encoder: bool,
+    /// Which experimental outputs a sample encode produced.
+    pub codecs: crate::config::CodecSupport,
 }
 
 impl Default for Capabilities {
@@ -214,6 +219,7 @@ impl Default for Capabilities {
             vmaf: true,
             opus: true,
             encoder: true,
+            codecs: crate::config::CodecSupport::default(),
         }
     }
 }
@@ -234,11 +240,54 @@ impl DaemonState {
             started_at: Instant::now(),
             #[cfg(test)]
             waiting_snapshots: 0,
+            #[cfg(test)]
+            codec_override: None,
             encode_worker: None,
             disc_worker: None,
             shutting_down: Arc::new(AtomicBool::new(false)),
             analysis_cancel: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// Act as if the settings named an encoder for `codec` and every
+    /// experimental output worked.
+    #[cfg(test)]
+    pub fn use_codec(&mut self, codec: crate::config::VideoCodec) {
+        self.codec_override = Some(codec);
+        for (codec, container) in crate::config::CodecSupport::OUTPUTS {
+            let status = crate::config::ProbeStatus::Available;
+            self.deps.codecs.set(codec, container, status);
+        }
+    }
+
+    /// The codec of the encoder in the settings.
+    pub fn live_codec(&self) -> crate::config::VideoCodec {
+        #[cfg(test)]
+        if let Some(codec) = self.codec_override {
+            return codec;
+        }
+        self.config.encoder.codec()
+    }
+
+    /// What stops an output in `codec` and `container`: the probe has not
+    /// finished or did not produce one.
+    pub fn output_refusal(
+        &self,
+        codec: crate::config::VideoCodec,
+        container: &str,
+    ) -> Option<String> {
+        use crate::config::ProbeStatus;
+        use crate::i18n::{Msg, t};
+        let refusal = match self.deps.codecs.status(codec, container) {
+            ProbeStatus::Available => return None,
+            ProbeStatus::Checking => Msg::ErrCodecChecking,
+            _ => Msg::ErrCodecUnavailable,
+        };
+        Some(
+            t(self.config.language, refusal)
+                .replace("{codec}", codec.display_name())
+                .replace("{container}", &container.to_uppercase()),
+        )
     }
 
     /// Whether the job with this id belongs to the currently running session.

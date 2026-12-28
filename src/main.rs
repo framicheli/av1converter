@@ -1243,9 +1243,10 @@ fn handle_track_config_key(app: &mut App, key: KeyCode) {
         }
         KeyCode::Char('r' | 'R') => {
             let output_config = app.saved_config.output.clone();
+            let live = app.session.live_codec;
             if let Some(job) = app.current_config_job_mut() {
                 job.remux_only = !job.remux_only;
-                job.generate_output_path(&output_config);
+                job.generate_output_path(&output_config, live);
             }
             crate::queue::make_output_paths_unique(&mut app.queue.jobs);
             // Switching a DV job from remux to encode needs a DV decision

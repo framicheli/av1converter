@@ -407,7 +407,22 @@ pub(super) fn t(msg: Msg) -> &'static str {
         Msg::ErrReadDirectory => "フォルダーを読めません: {error}",
         Msg::ErrJobEncoding => "このファイルは既にエンコード中です。",
         Msg::ErrJobNotEditable => "このファイルはエンコード中か処理済みです。",
+        Msg::ErrTargetChanged => {
+            "設定の出力コーデックが変更されました。エンコード前にこのファイルをもう一度確認してください。"
+        }
         Msg::ErrJobRipping => "ディスクから取り込み中のファイルです。",
+        Msg::ErrExperimentalSource => {
+            "実験的なコーデックでエンコードできるのは、ディスクから取り込んだものではない SDR 動画だけです。このファイルには設定で AV1 エンコーダーを選択してください。"
+        }
+        Msg::ErrExperimentalDisc => {
+            "ディスクのタイトルは AV1 にのみエンコードできます。実験的なコーデックを選ぶ前に完了または削除するか、取り込みには AV1 エンコーダーを選択してください。"
+        }
+        Msg::ErrCodecChecking => {
+            "FFmpeg が {codec} を {container} に書き込めるか確認中です。しばらくしてからもう一度お試しください。"
+        }
+        Msg::ErrCodecUnavailable => {
+            "デーモンの FFmpeg は {container} で有効な {codec} ファイルを書き込めません。対応するビルドをインストールしてデーモンを再起動するか、別の形式を選択してください。"
+        }
         Msg::ErrScanRunning => "別のフォルダーを再帰的にスキャン中です。",
         Msg::ErrScanDiscFirst => "取り込む前にディスクをスキャンしてください。",
         Msg::ErrAutostartLocalOnly => "自動起動はデーモンが動作するマシンでのみ変更できます。",

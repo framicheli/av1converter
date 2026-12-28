@@ -3,7 +3,7 @@ pub mod encoder_detect;
 pub mod settings;
 pub mod types;
 
-pub use encoder_detect::Encoder;
+pub use encoder_detect::{CodecSupport, Encoder, ProbeStatus, VideoCodec};
 pub use types::*;
 
 use crate::error::AppError;
