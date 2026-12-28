@@ -336,9 +336,30 @@ pub fn spawn_background(implicit: bool) -> io::Result<(u32, std::net::SocketAddr
         });
     }
     #[cfg(windows)]
-    cmd.creation_flags(windows_sys::Win32::System::Threading::DETACHED_PROCESS);
+    {
+        cmd.creation_flags(windows_sys::Win32::System::Threading::DETACHED_PROCESS);
+        keep_stdio_from_children();
+    }
     let mut child = cmd.spawn()?;
     wait_for_listen(Some(&mut child), &pid_file(), deadline)
+}
+
+/// Stop children from inheriting this process's own standard handles. The
+/// daemon would otherwise hold a caller's output pipe open until it exits.
+/// Children given `Stdio::inherit()` still receive duplicates.
+#[cfg(windows)]
+fn keep_stdio_from_children() {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
+
+    for handle in [
+        io::stdin().as_raw_handle(),
+        io::stdout().as_raw_handle(),
+        io::stderr().as_raw_handle(),
+    ] {
+        // SAFETY: only changes a flag; a missing or invalid handle is refused.
+        unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) };
+    }
 }
 
 /// Background mode is unavailable on platforms with neither detachment path.
