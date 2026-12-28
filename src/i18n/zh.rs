@@ -391,6 +391,11 @@ pub(super) fn t(msg: Msg) -> &'static str {
         Msg::ErrCodecUnavailable => {
             "守护进程的 FFmpeg 无法写入可用的 {container} 格式 {codec} 文件。请安装支持的版本并重启守护进程，或选择其他格式。"
         }
+        Msg::EncoderSvtAv2 => "AV2（实验性）",
+        Msg::DescSvtAv2 => "MP4 · CRF 120 · 仅限 SDR。播放支持有限。保留源文件。VMAF 已禁用。",
+        Msg::Av2Notice => "AV2（实验性） · MP4 · 仅限 SDR。播放支持有限。保留源文件。VMAF 已禁用。",
+        Msg::ErrAv2Source => "AV2 需要 SDR 文件，不支持重新封装或光盘提取。",
+        Msg::ErrAv2Movie => "AV2 MP4 验证失败。已保留源文件。",
         Msg::EncoderVvenc => "H.266 / VVC（实验性）",
         Msg::CfgVvcPreset => "VVC 预设",
         Msg::CfgVvcQp => "VVC QP",

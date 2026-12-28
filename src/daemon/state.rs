@@ -285,7 +285,7 @@ impl DaemonState {
         };
         Some(
             t(self.config.language, refusal)
-                .replace("{codec}", codec.display_name())
+                .replace("{codec}", codec.label(self.config.language))
                 .replace("{container}", &container.to_uppercase()),
         )
     }

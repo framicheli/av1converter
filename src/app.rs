@@ -3704,7 +3704,7 @@ pub(crate) mod tests {
         let support = app.session.codec_support;
         assert_eq!(support.vvc_mp4, ProbeStatus::Available);
         assert_eq!(support.vvc_mkv, ProbeStatus::MissingEncoder);
-        assert_eq!(support.av2_ivf, ProbeStatus::Checking);
+        assert_eq!(support.av2_mp4, ProbeStatus::Checking);
     }
 
     #[test]

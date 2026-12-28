@@ -23,7 +23,7 @@ DVD decryption is free permanently. Blu-ray needs a purchased MakeMKV licence or
 - An existing output directory must be configured before a rip can start. A disc job cannot write next to its source (the staging directory), so disc jobs write there even when `same_directory` is on.
 - Set `staging_directory` to a drive with room for all the titles you select. Several rips can accumulate if encoding is slower than extraction or titles are waiting for track confirmation. A single Blu-ray title can take 100 GB or more. If you use the same drive for output, allow space for the converted files too.
 - The staging file is deleted once its encode succeeds. It is kept when the encode fails, scores under the VMAF threshold, or its VMAF check cannot run. With `vmaf_enabled = false` nothing judges the output, so a finished encode deletes the rip: leave verification on for a disc you cannot rip again.
-- Disc titles are encoded to AV1 only. With [experimental H.266](usage.md#experimental-h266--vvc) selected, rips are refused, and H.266 cannot be selected while a title is being ripped or waits to be encoded.
+- Disc titles are encoded to AV1 only. With [experimental H.266](usage.md#experimental-h266--vvc) or [AV2 (Experimental)](usage.md#av2-experimental) selected, rips are refused. Neither can be selected while a title is being ripped or waits to be encoded.
 - Closing the TUI leaves active rips and queued titles with the daemon. The daemon checks for abandoned staging directories on startup and after each disc run. Only the folders AV1Converter created for a rip are removed; anything else in the staging directory is left alone.
 
 ## Cropping and deinterlacing

@@ -2645,3 +2645,130 @@ fn vvc_writes_full_range_sources_in_limited_range() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn av2_real_movie_keeps_source() {
+    use crate::config::{ProbeStatus, encoder_detect::probe_output};
+    let cancel = AtomicBool::new(false);
+    if probe_output(VideoCodec::Av2, "mp4", &cancel) != ProbeStatus::Available {
+        eprintln!("skipping: AV2 MP4 encode/decode unavailable");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("av1c_av2_movie_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let input = av2_fixture(&dir);
+    let output = dir.join("film_av2.mp4");
+    let bytes = std::fs::read(&input).unwrap();
+    let analysis = crate::analyzer::ffprobe::analyze(input.to_str().unwrap(), &cancel).unwrap();
+    let mut config = AppConfig {
+        encoder: Encoder::SvtAv2,
+        ..AppConfig::default()
+    };
+    config.quality.vmaf_enabled = true;
+    config.quality.delete_source_on_success = true;
+    config.quality.crf_mode = crate::config::CrfMode::Auto;
+    let mut selection = TrackSelection {
+        audio_indices: vec![0, 1],
+        subtitle_indices: vec![0],
+        ..Default::default()
+    };
+    let opus = DependencyStatus::encoder_available("libopus");
+    selection.set_audio_opus(1, opus);
+    let mut tracks = selection.resolve_for(&analysis.audio_tracks, &config.audio, &output);
+    tracks.external_subtitles = analysis.subtitle_tracks.clone();
+    let codes = crate::tracks::subtitle_codecs_for(&output, &analysis.subtitle_tracks);
+    let reports = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let recorded = reports.clone();
+    let result = super::run_encoding_pipeline(
+        input.to_str().unwrap(),
+        output.to_str().unwrap(),
+        &analysis.source_identity,
+        &analysis.metadata,
+        tracks,
+        DvMode::ToHdr10,
+        false,
+        codes,
+        false,
+        VideoCodec::Av2,
+        &config,
+        super::PipelineHooks {
+            crf: Some(Box::new(move |value| recorded.lock().unwrap().push(value))),
+            searching: Some(Box::new(|_| panic!("unexpected quality search"))),
+            before_vmaf: Some(Box::new(|| panic!("unexpected VMAF"))),
+            ..Default::default()
+        },
+        &cancel,
+    );
+    assert_eq!(std::fs::read(&input).unwrap(), bytes);
+    if let super::FullEncodeResult::Error(msg) = &result {
+        panic!("{msg}");
+    }
+    assert!(matches!(result, super::FullEncodeResult::Success));
+    assert_eq!(*reports.lock().unwrap(), [120]);
+    assert_eq!(
+        probe(&output, "stream=codec_name"),
+        ["av2", "aac", if opus { "opus" } else { "aac" }, "mov_text"]
+    );
+    assert!(
+        !std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().contains(".part."))
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn av2_fixture(dir: &Path) -> PathBuf {
+    let input = dir.join("film.mp4");
+
+    assert!(
+        Command::new("ffmpeg")
+            .args([
+                "-y",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=320x240:rate=24:duration=0.5",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=duration=1",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=red:s=64x64:d=0.04",
+                "-map",
+                "0:v",
+                "-map",
+                "1:a",
+                "-map",
+                "1:a",
+                "-map",
+                "2:v",
+                "-c:v:0",
+                "mpeg4",
+                "-c:v:1",
+                "mjpeg",
+                "-disposition:v:1",
+                "attached_pic",
+                "-movflags",
+                "+faststart",
+                "-c:a",
+                "aac"
+            ])
+            .arg(&input)
+            .status()
+            .unwrap()
+            .success()
+    );
+    std::fs::write(
+        dir.join("film.en.srt"),
+        "1\n00:00:00,000 --> 00:00:00,400\nHello\n\n",
+    )
+    .unwrap();
+    move_cover_first(&input);
+    assert_eq!(probe(&input, "stream=codec_name")[0], "mjpeg");
+    input
+}

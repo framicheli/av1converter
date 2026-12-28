@@ -5,7 +5,7 @@ use crate::app::App;
 use crate::config::appearance::Appearance;
 use crate::config::{
     AppConfig, AudioConfig, AudioMode, CrfMode, Encoder, EncodingPreset, ProbeStatus,
-    QualityPreset, VideoCodec, VvcConfig,
+    QualityPreset, VvcConfig,
 };
 use crate::i18n::{Msg, t};
 use crate::utils::DependencyReport;
@@ -604,6 +604,15 @@ pub fn visible_config_items(config: &AppConfig) -> Vec<&'static ConfigItem> {
                     ConfigField::VmafThreshold | ConfigField::DeleteSource | ConfigField::CrfMode
                 )
         })
+        .filter(|item| {
+            config.encoder != Encoder::SvtAv2
+                || !matches!(
+                    item.field,
+                    ConfigField::OutputContainer
+                        | ConfigField::VmafEnabled
+                        | ConfigField::VmafThreshold
+                )
+        })
         .filter(|item| picture_item_visible(config, item.field))
         .filter(|item| !config.encoder.codec().is_experimental() || !av1_only(item.field))
         .filter(|item| {
@@ -863,7 +872,7 @@ fn dep_label(key: &str) -> Msg {
 
 /// Dependencies rows of experimental outputs. The daemon's sample encodes give
 /// their state, not a check on this machine.
-pub const CODEC_ROWS: [DependencyReport; 2] = [
+pub const CODEC_ROWS: [DependencyReport; 3] = [
     DependencyReport {
         key: "vvc_mkv",
         installed: false,
@@ -874,17 +883,23 @@ pub const CODEC_ROWS: [DependencyReport; 2] = [
         installed: false,
         command: None,
     },
+    DependencyReport {
+        key: "av2_mp4",
+        installed: false,
+        command: None,
+    },
 ];
 
 /// Label and daemon result of a row of [`CODEC_ROWS`].
 fn codec_row(app: &App, key: &str) -> Option<(String, ProbeStatus)> {
-    let container = match key {
-        "vvc_mkv" => "mkv",
-        "vvc_mp4" => "mp4",
+    let (encoder, container) = match key {
+        "vvc_mkv" => (Encoder::Vvenc, "mkv"),
+        "vvc_mp4" => (Encoder::Vvenc, "mp4"),
+        "av2_mp4" => (Encoder::SvtAv2, "mp4"),
         _ => return None,
     };
-    let name = Encoder::Vvenc.display_name_in(app.config.language);
-    let status = app.session.codec_support.status(VideoCodec::Vvc, container);
+    let name = encoder.display_name_in(app.config.language);
+    let status = app.session.codec_support.status(encoder.codec(), container);
     Some((format!("{name} · {}", container.to_uppercase()), status))
 }
 
@@ -1207,8 +1222,15 @@ fn config_hints(app: &App, field: ConfigField) -> Vec<(Msg, bool)> {
         ConfigField::Icons => Msg::IconsHint,
         ConfigField::Borders => Msg::DescBorders,
         ConfigField::Motion => Msg::MotionHint,
-        ConfigField::Encoder if app.config.encoder == Encoder::Vvenc => {
-            let mut hints = vec![(Msg::DescVvenc, true)];
+        ConfigField::Encoder if app.config.encoder.codec().is_experimental() => {
+            let mut hints = vec![(
+                if app.config.encoder == Encoder::SvtAv2 {
+                    Msg::DescSvtAv2
+                } else {
+                    Msg::DescVvenc
+                },
+                true,
+            )];
             hints.extend(codec_problem(app).map(|problem| (problem, true)));
             return hints;
         }
@@ -2204,7 +2226,12 @@ mod tests {
                 expected.retain(|section| *section != Msg::GroupPerformance);
             }
             // H.266 has one quality value for every resolution.
-            if encoder == Encoder::Vvenc {
+            if encoder == Encoder::SvtAv2 {
+                expected.retain(|section| {
+                    !matches!(section, Msg::GroupPerformance | Msg::GroupQuality)
+                });
+            }
+            if encoder.codec().is_experimental() {
                 expected.retain(|section| *section != Msg::GroupRateFactors);
             }
             assert_eq!(sections, expected, "{encoder:?}");
@@ -2237,6 +2264,7 @@ mod tests {
             (Encoder::Qsv, &[PresetMetric::QsvQuality], None),
             (Encoder::Amf, &[PresetMetric::AmfQuality], None),
             (Encoder::Vvenc, &[], Some(ConfigField::VvcPreset)),
+            (Encoder::SvtAv2, &[], None),
         ] {
             config.encoder = encoder;
             let fields: Vec<_> = visible_config_items(&config)
@@ -2323,6 +2351,7 @@ mod tests {
                 .find(|line| line.contains(text))
         };
         let installed = t(app.config.language, Msg::DepInstalled);
+        assert!(row("AV2 (Experimental) · MP4").is_some());
         assert!(row("· MKV").unwrap().contains(installed));
         assert!(!row("· MP4").unwrap().contains(installed));
         let reason = t(app.config.language, Msg::ProbeMissingEncoder);

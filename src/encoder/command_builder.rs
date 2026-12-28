@@ -54,6 +54,7 @@ impl EncodingParams {
             Encoder::Qsv => preset.qsv_quality,
             Encoder::Amf => preset.amf_quality,
             Encoder::Vvenc => config.vvc.qp,
+            Encoder::SvtAv2 => crate::config::encoder_detect::AV2_CRF,
         };
 
         // Only SVT-AV1 writes the DV RPU; every other encoder converts to
@@ -338,6 +339,7 @@ fn get_quality_params(params: &EncodingParams) -> Vec<String> {
         Encoder::Qsv => get_qsv_params(params),
         Encoder::Amf => get_amf_params(params),
         Encoder::Vvenc => get_vvenc_params(params),
+        Encoder::SvtAv2 => crate::config::encoder_detect::av2_options(),
     }
 }
 
@@ -498,7 +500,14 @@ fn build_video_filter(params: &EncodingParams) -> String {
     if params.encoder == Encoder::Vvenc {
         filters.push("scale=out_range=tv".to_string());
     }
-    filters.push("format=yuv420p10le".to_string());
+    filters.push(
+        if params.encoder == Encoder::SvtAv2 {
+            "format=yuv420p"
+        } else {
+            "format=yuv420p10le"
+        }
+        .to_string(),
+    );
 
     // Cross-compatible profiles (7/8) have a PQ or HLG (8.4) BT.2020 base
     // layer, or a BT.709 SDR one (8.2), often left untagged in the source.

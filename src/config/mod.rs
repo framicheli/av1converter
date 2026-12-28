@@ -631,6 +631,25 @@ mod tests {
     }
 
     #[test]
+    fn av2_preserves_saved_container_preferences() {
+        let mut config = AppConfig {
+            encoder: Encoder::SvtAv2,
+            ..Default::default()
+        };
+        config.output.container = "webm".into();
+        config.save().unwrap();
+        let loaded = AppConfig::load_existing();
+        assert_eq!(loaded.encoder, Encoder::SvtAv2);
+        assert_eq!(
+            loaded.output.for_codec(loaded.encoder.codec()).container,
+            "mp4"
+        );
+        assert_eq!(loaded.output.container, "webm");
+        std::fs::write(AppConfig::config_path(), "encoder = [").unwrap();
+        assert!(AppConfig::read_existing().unwrap().1.is_some());
+    }
+
+    #[test]
     fn vvc_config_preserves_fixed_quality() {
         let mut config = AppConfig {
             encoder: Encoder::Vvenc,

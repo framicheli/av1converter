@@ -63,6 +63,12 @@ For SSH, connect to the daemon host as the user who started it and run `av1conve
 - After `--stop`, an open TUI waits for a new launch or explicit `--start`. It never starts a replacement itself.
 - When the daemon sees the TUI as a remote client (it listens on a specific non-loopback address, or `behind_proxy` is on), the TUI shows the `[daemon]` and `[disc]` settings and autostart dimmed and read-only. To turn `behind_proxy` off again, stop the daemon, edit `config.toml` and start it.
 
+## AV2 (Experimental)
+
+At startup the daemon encodes four AV2 frames with AAC in MP4, checks the streams with FFprobe and decodes both tracks. Attached clients use the daemon result. Restart the daemon to repeat the check after changing FFmpeg.
+
+The snapshot field `codec_support.av2_mp4` replaces `av2_ivf`. An older snapshot cannot authorize MP4. Use matching daemon and client versions. Track confirmation uses `target = "av2"` with the usual track selections. A restored job with an unsupported container cannot start.
+
 ## Logs and queue file
 
 The daemon stores its queue and file logs in `$XDG_DATA_HOME/av1converter/`, or `~/.local/share/av1converter/` if `XDG_DATA_HOME` is unset. On Windows, it uses `%LOCALAPPDATA%\av1converter\` when neither `XDG_DATA_HOME` nor `HOME` is set.

@@ -62,6 +62,12 @@ cargo build --release
 
 The compiled binary is `target/release/av1converter` (`target\release\av1converter.exe` on Windows).
 
+## AV2 (Experimental)
+
+Use the [isolated build instructions and patches](../packaging/av2/README.md) for FFmpeg n9.0, SVT-AV2 v0.1 and AVM v1.0.0. The original SVT encoder patches alone only qualified for IVF. Both `ffmpeg` and `ffprobe` on the daemon host need the AV2 MP4 extensions. The startup check also needs AAC encoding and decoding.
+
+Start or restart the daemon with the matched tools first on its PATH. Press `d` in Settings and check **AV2 (Experimental) · MP4**. A failed check blocks AV2 conversion. See [usage and limitations](usage.md#av2-experimental).
+
 ## FFmpeg with H.266
 
 The FFmpeg packages above may lack `libvvenc`, which [experimental H.266 encoding](usage.md#experimental-h266--vvc) needs. Check with `ffmpeg -encoders | grep libvvenc`. If nothing is printed, use a build configured with `--enable-libvvenc`, put it first on the daemon's `PATH` and run `av1converter --restart`. AV1 encoding does not need it. Converting Dolby Vision profile 5 to H.266 also needs `libplacebo` and a working Vulkan driver in the same build.

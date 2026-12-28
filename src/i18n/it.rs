@@ -454,6 +454,15 @@ pub(super) fn t(msg: Msg) -> &'static str {
         Msg::ErrCodecUnavailable => {
             "L'FFmpeg del daemon non può scrivere un file {codec} funzionante in {container}. Installa una versione compatibile e riavvia il daemon, oppure scegli un altro formato."
         }
+        Msg::EncoderSvtAv2 => "AV2 (sperimentale)",
+        Msg::DescSvtAv2 => {
+            "MP4 · CRF 120 · Solo SDR. Riproduzione limitata. Originale conservato. VMAF disattivato."
+        }
+        Msg::Av2Notice => {
+            "AV2 (sperimentale) · MP4 · Solo SDR. Riproduzione limitata. Originale conservato. VMAF disattivato."
+        }
+        Msg::ErrAv2Source => "AV2 richiede un file SDR senza remux o estrazione da disco.",
+        Msg::ErrAv2Movie => "Verifica MP4 AV2 non riuscita. Originale conservato.",
         Msg::EncoderVvenc => "H.266 / VVC (sperimentale)",
         Msg::CfgVvcPreset => "Preset VVC",
         Msg::CfgVvcQp => "QP VVC",

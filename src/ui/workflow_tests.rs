@@ -1278,6 +1278,77 @@ fn only_work_without_a_percentage_moves() {
     }
 }
 
+#[test]
+fn av2_experimental_movie_workflow() {
+    use crate::config::{Encoder, VideoCodec};
+    use crate::daemon::client::ClientRequest;
+    let (mut app, sent, events) = crate::app::tests::attached_app();
+    app.config.language = Language::English;
+    app.saved_config.encoder = Encoder::SvtAv2;
+    let mut snapshot = crate::app::tests::snapshot_with(930, false, &["/n/film.mkv"]);
+    snapshot.live_codec = VideoCodec::Av2;
+    let job = &mut snapshot.queue.state.jobs[0];
+    job.status = JobStatus::AwaitingConfig;
+    job.target = None;
+    job.metadata = Some(VideoMetadata {
+        width: 1920,
+        height: 1080,
+        hdr_type: HdrType::Sdr,
+        dv_profile: None,
+        dv_bl_compat: None,
+        hdr10_static: None,
+        hdr10_plus: false,
+        codec_name: "h264".into(),
+        frame_rate_num: 24,
+        frame_rate_den: 1,
+        duration_secs: 60.0,
+    });
+    job.generate_output_path(&crate::config::OutputConfig::default(), VideoCodec::Av2);
+    events
+        .send(ClientEvent::Snapshot(Box::new(snapshot)))
+        .unwrap();
+    app.process_client_events();
+    app.navigate_to_track_config(0);
+    for lang in [Language::English, Language::Italian] {
+        app.config.language = lang;
+        let screen = draw(&mut app, 80, 24);
+        assert_shows(&app, &screen, &[Msg::Av2Notice]);
+        assert!(screen.contains("film_av2.mp4"), "{screen}");
+    }
+    app.config.language = Language::English;
+    while sent.try_recv().is_ok() {}
+    crate::handle_key(&mut app, KeyCode::Enter);
+    if app.confirm_dialog.is_some() {
+        crate::handle_key(&mut app, KeyCode::Char('y'));
+    }
+    let body = sent
+        .try_iter()
+        .find_map(|r| {
+            if let ClientRequest::SetTracks(body) = r {
+                Some(body)
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    assert_eq!(body["target"], "av2");
+    assert_eq!(body["remux_only"], false);
+    let mut snapshot = crate::app::tests::snapshot_with(931, false, &["/n/film.mkv"]);
+    let job = &mut snapshot.queue.state.jobs[0];
+    job.target = Some(VideoCodec::Av2);
+    job.status = JobStatus::Done;
+    job.crf = Some(120);
+    events
+        .send(ClientEvent::Snapshot(Box::new(snapshot)))
+        .unwrap();
+    app.process_client_events();
+    app.navigate_to_queue();
+    assert!(draw(&mut app, 120, 40).contains("AV2 (Experimental)"));
+    app.navigate_to_finish();
+    let screen = draw(&mut app, 120, 40);
+    assert!(screen.contains("AV2 (Experimental)"), "{screen}");
+}
+
 /// Confirming, encoding and finishing an H.266 job in an attached session,
 /// with the settings switched back to AV1 while it runs.
 #[test]

@@ -4,6 +4,7 @@
 
 ### Added
 
+- **AV2 (Experimental)** writes SDR movies with selected audio and subtitles to MP4 using a [compatible FFmpeg build](docs/installation.md#av2-experimental). Playback support is limited. The original is always kept.
 - Choose Japanese, Russian, Brazilian Portuguese or Arabic for the interface and daemon messages. Arabic needs a terminal that supports Arabic letter shaping and bidirectional text.
 - The daemon starts in the background on Windows too: `--start` detaches a console-free child that outlives the launching terminal, and `--stop` and `--restart` shut it down gracefully through a per-run stop event recorded in the PID file. A daemon started by an older release has no stop event and is reported as unstoppable instead of being force-killed.
 - The terminal UI reports, once per daemon run, where the saved queue was kept when the daemon could not read it.

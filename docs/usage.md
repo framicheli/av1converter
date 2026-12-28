@@ -100,6 +100,17 @@ Each file in the queue is processed in one of two modes, chosen per file on the 
 
 The video stream is re-encoded to AV1 using the detected hardware or software encoder, with parameters chosen from the resolution and HDR format (see [Encoding presets](#encoding-presets)). Selected subtitle tracks are copied when the output container supports their format, otherwise compatible text subtitles are converted; audio tracks are copied unless you convert them to Opus. Output is written to the configured container (`mkv`, `mp4` or `webm`) with the configured suffix (default `_av1`), and the result is verified with VMAF before the source can be deleted. MKV output keeps attachments such as embedded fonts; cover art is not carried into any container, so a source with cover art is kept. Subtitles the container cannot hold (bitmap subtitles in WebM, bitmap subtitles other than DVD in MP4) are left out, and WebM output converts any audio that is not already Opus or Vorbis to Opus.
 
+### AV2 (Experimental)
+
+Choose **AV2 (Experimental)** in Settings after checking the [FFmpeg requirements](installation.md#av2-experimental). The daemon never chooses AV2 automatically. Confirm each file in track configuration. Changing encoders requires confirming waiting files again.
+
+- A file such as `Movie.mkv` becomes `Movie_av2.mp4` by default. Your custom suffix still applies. AV2 always uses MP4 and leaves your saved container preference intact.
+- Select audio tracks to copy or convert to Opus as usual. Compatible subtitles and text sidecars follow the existing MP4 rules. Some audio formats cannot be copied to MP4. Fonts, cover art and unsupported subtitles are omitted.
+- Only SDR file encodes are supported. Output is 8-bit 4:2:0 at fixed CRF 120 and preset 5. HDR, Dolby Vision, remuxes and disc titles are refused. Encoding can be very slow.
+- After encoding, the daemon inspects the streams and decodes the video and selected audio before publishing the file. This can take time after progress reaches 100%. There is no CRF search or VMAF comparison. **The original is always kept.**
+
+Playback may require the same experimental build. Test a short clip first. The tested 1080p and 4K samples were two-second synthetic clips at 24 fps. Other resolutions, rates and feature-length films remain unqualified.
+
 ### Experimental H.266 / VVC
 
 Choose **H.266 / VVC (experimental)** as the encoder in Settings to write H.266 instead of AV1. It is never selected automatically. AV1 remains the better choice for most libraries: H.266 is far slower, few players support it, and the files are only sometimes smaller.

@@ -376,7 +376,7 @@ impl OutputConfig {
     }
 
     /// These settings as they name an output in `codec`. A custom suffix is
-    /// kept; AV2 is always written to IVF.
+    /// kept; AV2 is always written to MP4.
     #[must_use]
     pub fn for_codec(&self, codec: super::VideoCodec) -> Self {
         let mut output = self.clone();
@@ -384,7 +384,7 @@ impl OutputConfig {
             output.suffix = codec.default_suffix().to_string();
         }
         if codec == super::VideoCodec::Av2 {
-            output.container = "ivf".to_string();
+            output.container = "mp4".to_string();
         }
         output
     }

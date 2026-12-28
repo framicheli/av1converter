@@ -292,7 +292,7 @@ fn result_lines(app: &App, job: &EncodingJob, width: usize) -> Vec<Line<'static>
         lines.push(field(t(lang, label), value, color));
     }
     if let Some(codec) = job.experimental() {
-        let codec = codec.display_name().to_owned();
+        let codec = codec.label(lang).to_owned();
         lines.push(field(t(lang, Msg::GroupVideo), codec, p.text));
     }
     if let Some(crf) = job.crf {

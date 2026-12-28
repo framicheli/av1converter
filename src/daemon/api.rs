@@ -195,7 +195,7 @@ fn target_refusal(
         .as_ref()
         .is_some_and(|source| !live.accepts_source(source, job.temporary, false))
     {
-        Msg::ErrExperimentalSource
+        live.source_error()
     } else {
         let container = state.config.output.for_codec(live).container;
         return state
@@ -3865,6 +3865,34 @@ mod tests {
                 assert_eq!(job_tracks_set(&shared, &body).0, expected);
                 assert_eq!(states(&shared)[0].0, !temporary);
             }
+        }
+
+        #[test]
+        fn av2_confirmation_requires_the_daemons_mp4_probe() {
+            use crate::config::ProbeStatus;
+            let (shared, ids) = awaiting(VideoCodec::Av2, None, 1);
+            let request =
+                |target: &str| job_tracks_set(&shared, &json!({"id":ids[0],"target":target})).0;
+            {
+                let mut state = lock(&shared);
+                state.config.output.container = "webm".into();
+                state.deps.codecs.av2_mp4 = ProbeStatus::DecodeFailed;
+                let job = state.queue.job_by_id_mut(ids[0]).unwrap();
+                job.metadata = Some(sdr_source());
+                job.generate_output_path(&crate::config::OutputConfig::default(), VideoCodec::Av2);
+            }
+            assert_eq!(request("av2"), 409);
+            assert_eq!(states(&shared), [(false, None)]);
+            lock(&shared).deps.codecs.av2_mp4 = ProbeStatus::Available;
+            assert_eq!(request("vvc"), 409);
+            assert_eq!(request("av2"), 200);
+            let state = lock(&shared);
+            let job = state.queue.job_by_id(ids[0]).unwrap();
+            assert_eq!(job.target, Some(VideoCodec::Av2));
+            assert_eq!(
+                job.output_path.as_deref().and_then(Path::file_name),
+                Some(std::ffi::OsStr::new("av1c-m0_av2.mp4"))
+            );
         }
 
         #[test]

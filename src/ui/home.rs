@@ -131,12 +131,20 @@ fn render_summary(f: &mut Frame, app: &App, area: Rect) {
         if inner.height >= 6 {
             let quality =
                 super::config_screen::quality_preset_name(lang, app.config.quality_preset);
-            let container = app.config.output.container.to_uppercase();
+            let container = app
+                .config
+                .output
+                .for_codec(app.config.encoder.codec())
+                .container
+                .to_uppercase();
             idle.push(Line::default());
             for (key, value) in [
                 (Msg::CfgQualityPreset, quality),
                 (Msg::CfgOutputContainer, &container),
             ] {
+                if key == Msg::CfgQualityPreset && app.config.encoder.codec().is_experimental() {
+                    continue;
+                }
                 idle.push(Line::from(vec![
                     Span::raw(format!("{}  ", t(lang, key))),
                     Span::styled(value.to_owned(), p.heading()),
@@ -208,32 +216,33 @@ fn render_system(f: &mut Frame, app: &App, area: Rect) {
             format!("{} ", p.icon(Icon::Warning))
         },
         t(lang, Msg::EncoderLabel),
-        app.config.encoder
+        app.config.encoder.display_name_in(lang)
     );
-    let (validation, color) = if !app.config.quality.vmaf_enabled {
-        (t(lang, Msg::VmafDisabled).to_owned(), p.muted)
-    } else if app.deps && app.vmaf_deps {
-        let threshold = app.config.quality.vmaf_threshold;
-        let ok = p.icon(Icon::Success);
-        let full = format!("{ok} {}{threshold})", t(lang, Msg::VmafEnabledOpen));
-        let label = if Span::raw(&full).width() + Span::raw(&encoder).width() + 5
-            <= usize::from(area.width)
-        {
-            full
+    let (validation, color) =
+        if !app.config.quality.vmaf_enabled || !app.config.encoder.codec().can_verify() {
+            (t(lang, Msg::VmafDisabled).to_owned(), p.muted)
+        } else if app.deps && app.vmaf_deps {
+            let threshold = app.config.quality.vmaf_threshold;
+            let ok = p.icon(Icon::Success);
+            let full = format!("{ok} {}{threshold})", t(lang, Msg::VmafEnabledOpen));
+            let label = if Span::raw(&full).width() + Span::raw(&encoder).width() + 5
+                <= usize::from(area.width)
+            {
+                full
+            } else {
+                format!("{ok} VMAF · {}: {threshold}", t(lang, Msg::ThresholdLabel))
+            };
+            (label, p.success)
         } else {
-            format!("{ok} VMAF · {}: {threshold}", t(lang, Msg::ThresholdLabel))
+            (
+                format!(
+                    "{} {}",
+                    p.icon(Icon::Warning),
+                    t(lang, Msg::DepsNotAvailable)
+                ),
+                p.warning,
+            )
         };
-        (label, p.success)
-    } else {
-        (
-            format!(
-                "{} {}",
-                p.icon(Icon::Warning),
-                t(lang, Msg::DepsNotAvailable)
-            ),
-            p.warning,
-        )
-    };
     let encoder = Span::styled(
         encoder,
         Style::new().fg(if app.encoder_deps { p.info } else { p.warning }),

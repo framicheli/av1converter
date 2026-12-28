@@ -1566,8 +1566,8 @@ mod tests {
         for (codec, suffix, container, expected) in [
             (VideoCodec::Av1, "_av1", "mkv", "/tmp/Movie_av1.mkv"),
             (VideoCodec::Vvc, "_av1", "mp4", "/tmp/Movie_vvc.mp4"),
-            (VideoCodec::Av2, "_av1", "mkv", "/tmp/Movie_av2.ivf"),
-            (VideoCodec::Av2, "_custom", "mp4", "/tmp/Movie_custom.ivf"),
+            (VideoCodec::Av2, "_av1", "mkv", "/tmp/Movie_av2.mp4"),
+            (VideoCodec::Av2, "_custom", "mp4", "/tmp/Movie_custom.mp4"),
         ] {
             assert_eq!(named(codec, suffix, container), PathBuf::from(expected));
         }
@@ -1597,7 +1597,7 @@ mod tests {
         make_output_paths_unique(&mut jobs);
         assert_eq!(
             jobs[1].output_path,
-            Some(PathBuf::from("/tmp/av1c-none/Movie_av2_2.ivf"))
+            Some(PathBuf::from("/tmp/av1c-none/Movie_av2_2.mp4"))
         );
     }
 
@@ -1610,7 +1610,7 @@ mod tests {
 
         for (live, remux, name) in [
             (VideoCodec::Vvc, false, "/tmp/Movie_vvc.mkv"),
-            (VideoCodec::Av2, false, "/tmp/Movie_av2.ivf"),
+            (VideoCodec::Av2, false, "/tmp/Movie_av2.mp4"),
             (VideoCodec::Av1, true, "/tmp/Movie_remux.mkv"),
         ] {
             job.retarget(live, &output, Encoder::SvtAv1);

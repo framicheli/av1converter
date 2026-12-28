@@ -2378,23 +2378,29 @@ pub(crate) mod tests {
             serde_json::json!({
                 "vvc_mkv": "decode_failed",
                 "vvc_mp4": "available",
-                "av2_ivf": "missing_encoder",
+                "av2_mp4": "missing_encoder",
             })
         );
     }
 
     #[test]
     fn codec_probe_holds_or_fails_confirmed_jobs_without_starting_them() {
-        for status in [ProbeStatus::Checking, ProbeStatus::EncodeFailed] {
+        for (codec, extension, status) in [
+            (VideoCodec::Vvc, "mkv", ProbeStatus::Checking),
+            (VideoCodec::Vvc, "mkv", ProbeStatus::EncodeFailed),
+            (VideoCodec::Av2, "mp4", ProbeStatus::Checking),
+            (VideoCodec::Av2, "mp4", ProbeStatus::DecodeFailed),
+            (VideoCodec::Av2, "ivf", ProbeStatus::InvalidOutput),
+        ] {
             let mut state = DaemonState::new(AppConfig::default());
-            state.use_codec(VideoCodec::Vvc);
-            state.deps.codecs.vvc_mkv = status;
+            state.use_codec(codec);
+            state.deps.codecs.set(codec, extension, status);
             let mut job = EncodingJob::new("/tmp/av1c-gone/Movie.mkv".into());
             job.metadata = Some(video("h264"));
             job.source_identity = Some(any_identity());
-            job.output_path = Some("/tmp/av1c-gone/Movie_vvc.mkv".into());
+            job.output_path = Some(format!("/tmp/av1c-gone/Movie_out.{extension}").into());
             job.status = JobStatus::Ready;
-            job.target = Some(VideoCodec::Vvc);
+            job.target = Some(codec);
             state.queue.push(job);
             let shared = Arc::new(Mutex::new(state));
             let (worker_tx, _worker_rx) = mpsc::channel();
@@ -2408,7 +2414,7 @@ pub(crate) mod tests {
                 assert!(matches!(job.status, JobStatus::Ready));
             } else {
                 assert!(matches!(&job.status, JobStatus::Error { message }
-                    if *message == state.output_refusal(VideoCodec::Vvc, "mkv").unwrap()));
+                    if *message == state.output_refusal(codec, extension).unwrap()));
             }
         }
     }

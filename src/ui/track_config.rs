@@ -350,7 +350,8 @@ fn info_lines(app: &App, job: &EncodingJob, locked: bool, width: usize) -> Vec<L
     let tone_maps = dolby.is_some_and(|source| source.dv_profile == Some(5));
     for (_, warning) in [
         (codec == VideoCodec::Vvc, Msg::VvcNotice),
-        (!locked && refused, Msg::ErrExperimentalSource),
+        (codec == VideoCodec::Av2, Msg::Av2Notice),
+        (!locked && refused, codec.source_error()),
         (tone_maps, Msg::VvcDolbyVisionToneMapped),
         (dolby.is_some() && !tone_maps, Msg::VvcDolbyVisionDropped),
         (locked, Msg::TracksLocked),

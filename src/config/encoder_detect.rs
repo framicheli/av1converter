@@ -20,6 +20,7 @@ pub enum Encoder {
     SvtAv1,
     /// `VVenC` software encoder, which writes H.266
     Vvenc,
+    SvtAv2,
 }
 
 /// The video codec a job is encoded to.
@@ -76,6 +77,22 @@ impl VideoCodec {
         }
     }
 
+    pub fn label(self, lang: crate::i18n::Language) -> &'static str {
+        if self == Self::Av2 {
+            crate::i18n::t(lang, crate::i18n::Msg::EncoderSvtAv2)
+        } else {
+            self.display_name()
+        }
+    }
+
+    pub const fn source_error(self) -> crate::i18n::Msg {
+        if matches!(self, Self::Av2) {
+            crate::i18n::Msg::ErrAv2Source
+        } else {
+            crate::i18n::Msg::ErrExperimentalSource
+        }
+    }
+
     /// The output suffix used in place of the default one.
     pub const fn default_suffix(self) -> &'static str {
         match self {
@@ -88,13 +105,21 @@ impl VideoCodec {
 
 impl Encoder {
     /// Every encoder, in the order the settings list them.
-    pub const ALL: [Self; 5] = [Self::SvtAv1, Self::Nvenc, Self::Qsv, Self::Amf, Self::Vvenc];
+    pub const ALL: [Self; 6] = [
+        Self::SvtAv1,
+        Self::Nvenc,
+        Self::Qsv,
+        Self::Amf,
+        Self::Vvenc,
+        Self::SvtAv2,
+    ];
 
     /// The codec this encoder writes.
     pub const fn codec(self) -> VideoCodec {
         match self {
             Self::Nvenc | Self::Qsv | Self::Amf | Self::SvtAv1 => VideoCodec::Av1,
             Self::Vvenc => VideoCodec::Vvc,
+            Self::SvtAv2 => VideoCodec::Av2,
         }
     }
 
@@ -105,6 +130,7 @@ impl Encoder {
             Encoder::Amf => "av1_amf",
             Encoder::SvtAv1 => "libsvtav1",
             Encoder::Vvenc => "libvvenc",
+            Encoder::SvtAv2 => "libsvtav2",
         }
     }
 
@@ -114,6 +140,7 @@ impl Encoder {
             Encoder::Qsv => "Quick Sync (Intel)",
             Encoder::Amf => "AMF (AMD)",
             Encoder::SvtAv1 => "SVT-AV1 (Software)",
+            Encoder::SvtAv2 => "AV2 (Experimental)",
             Encoder::Vvenc => "H.266 / VVC (Experimental)",
         }
     }
@@ -124,6 +151,7 @@ impl Encoder {
         match self {
             Encoder::SvtAv1 => crate::i18n::t(lang, crate::i18n::Msg::EncoderSvtAv1).to_string(),
             Encoder::Vvenc => crate::i18n::t(lang, crate::i18n::Msg::EncoderVvenc).to_string(),
+            Encoder::SvtAv2 => crate::i18n::t(lang, crate::i18n::Msg::EncoderSvtAv2).to_string(),
             other => other.display_name().to_string(),
         }
     }
@@ -132,6 +160,7 @@ impl Encoder {
     pub const fn max_quality(self) -> u8 {
         match self {
             Self::SvtAv1 | Self::Vvenc => 63,
+            Self::SvtAv2 => 255,
             Self::Nvenc | Self::Qsv | Self::Amf => 51,
         }
     }
@@ -263,7 +292,8 @@ impl ProbeStatus {
 pub struct CodecSupport {
     pub vvc_mkv: ProbeStatus,
     pub vvc_mp4: ProbeStatus,
-    pub av2_ivf: ProbeStatus,
+    #[serde(default)]
+    pub av2_mp4: ProbeStatus,
 }
 
 impl CodecSupport {
@@ -271,14 +301,14 @@ impl CodecSupport {
     pub const OUTPUTS: [(VideoCodec, &'static str); 3] = [
         (VideoCodec::Vvc, "mkv"),
         (VideoCodec::Vvc, "mp4"),
-        (VideoCodec::Av2, "ivf"),
+        (VideoCodec::Av2, "mp4"),
     ];
 
     fn slot(&mut self, codec: VideoCodec, container: &str) -> Option<&mut ProbeStatus> {
         match (codec, container) {
             (VideoCodec::Vvc, "mkv") => Some(&mut self.vvc_mkv),
             (VideoCodec::Vvc, "mp4") => Some(&mut self.vvc_mp4),
-            (VideoCodec::Av2, "ivf") => Some(&mut self.av2_ivf),
+            (VideoCodec::Av2, "mp4") => Some(&mut self.av2_mp4),
             _ => None,
         }
     }
@@ -342,12 +372,10 @@ fn probe_sample(
             "libsvtav2",
             "-pix_fmt",
             "yuv420p",
-            "-crf",
-            "120",
-            "-preset",
-            "5",
+            "-c:a",
+            "aac",
             "-f",
-            "ivf",
+            "mp4",
         ],
     };
     let deadline = Instant::now() + timeout;
@@ -359,18 +387,48 @@ fn probe_sample(
         })
     };
     let check = || {
-        run(
-            Command::new(ffmpeg)
-                .args(["-nostdin", "-y", "-v", "error", "-f", "lavfi", "-i"])
-                .args(["testsrc2=size=320x240:rate=24", "-frames:v", "4"])
-                .args(encoder)
-                .arg(sample),
-            ProbeStatus::EncodeFailed,
-        )?;
+        let mut encode = Command::new(ffmpeg);
+        encode.args(["-nostdin", "-y", "-v", "error", "-f", "lavfi", "-i"]);
         if codec == VideoCodec::Av2 {
-            return is_av2_ivf(sample)
-                .then_some(())
-                .ok_or(ProbeStatus::InvalidOutput);
+            encode
+                .args([
+                    "testsrc2=size=320x240:rate=24:duration=0.1666",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=duration=0.1666",
+                ])
+                .args(av2_options());
+        } else {
+            encode.args(["testsrc2=size=320x240:rate=24", "-frames:v", "4"]);
+        }
+        run(encode.args(encoder).arg(sample), ProbeStatus::EncodeFailed)?;
+        if codec == VideoCodec::Av2 {
+            let written = run(
+                Command::new(ffprobe)
+                    .args([
+                        "-v",
+                        "error",
+                        "-count_frames",
+                        "-show_entries",
+                        "stream=codec_name,nb_read_frames:format=format_name",
+                        "-of",
+                        "csv=p=0",
+                    ])
+                    .arg(sample),
+                ProbeStatus::InvalidOutput,
+            )?;
+            if !av2_probe_matches(&written) {
+                return Err(ProbeStatus::InvalidOutput);
+            }
+            return run(
+                Command::new(ffmpeg)
+                    .args(["-nostdin", "-v", "error", "-xerror", "-i"])
+                    .arg(sample)
+                    .args(["-map", "0:V:0", "-map", "0:a:0", "-f", "null", "-"]),
+                ProbeStatus::DecodeFailed,
+            )
+            .map(|_| ());
         }
         let written = run(
             Command::new(ffprobe)
@@ -394,13 +452,35 @@ fn probe_sample(
     check().err().unwrap_or(ProbeStatus::Available)
 }
 
-/// Whether `path` is an IVF file of AV2 video with packet data.
-fn is_av2_ivf(path: &Path) -> bool {
-    /// The file header and the header of the first packet.
-    const HEADERS: usize = 32 + 12;
-    std::fs::read(path).is_ok_and(|bytes| {
-        bytes.len() > HEADERS && bytes.starts_with(b"DKIF") && &bytes[8..12] == b"AV02"
-    })
+fn av2_probe_matches(written: &[u8]) -> bool {
+    let Ok(report) = std::str::from_utf8(written) else {
+        return false;
+    };
+    let mut rows = report.lines();
+    rows.next() == Some("av2,4")
+        && rows
+            .next()
+            .and_then(|row| row.strip_prefix("aac,")?.parse::<u32>().ok())
+            .is_some_and(|count| count > 0)
+        && rows
+            .next()
+            .is_some_and(|row| row.trim_matches('"').split(',').any(|name| name == "mp4"))
+}
+
+pub const AV2_CRF: u8 = 120;
+
+/// Low delay preserves a timestamp for each displayed picture.
+pub fn av2_options() -> Vec<String> {
+    vec![
+        "-crf".into(),
+        AV2_CRF.to_string(),
+        "-preset".into(),
+        "5".into(),
+        "-svtav2-params".into(),
+        "pred-struct=1:keyint=32".into(),
+        "-enc_time_base:v".into(),
+        "demux".into(),
+    ]
 }
 
 #[cfg(test)]
@@ -458,12 +538,25 @@ mod tests {
     }
 
     #[test]
+    fn av2_old_snapshot_cannot_enable_movies() {
+        let old =
+            serde_json::json!({"vvc_mkv":"available","vvc_mp4":"available","av2_ivf":"available"});
+        let support: super::CodecSupport = serde_json::from_value(old).unwrap();
+        assert_eq!(
+            support.status(VideoCodec::Av2, "mp4"),
+            ProbeStatus::Checking
+        );
+        assert_eq!(
+            support.status(VideoCodec::Av2, "ivf"),
+            ProbeStatus::InvalidOutput
+        );
+    }
+
+    #[test]
     #[cfg(unix)]
     fn codec_probe_names_the_step_that_failed() {
         let long = std::time::Duration::from_secs(60);
-        let ivf = "printf 'DKIF\\0\\0\\040\\0AV02%040d' 0 > \"$out\"";
-        let cut = "printf 'DKIF\\0\\0\\040\\0AV02' > \"$out\"";
-        let av1 = "printf 'DKIF\\0\\0\\040\\0AV01%040d' 0 > \"$out\"";
+        let movie = "printf 'av2,4\naac,8\nmov,mp4,m4a,3gp,3g2,mj2\n'";
         let (vvc, av2) = (VideoCodec::Vvc, VideoCodec::Av2);
         for (name, codec, steps, expected) in [
             ("ok", vvc, [":", "echo vvc", ":"], ProbeStatus::Available),
@@ -491,9 +584,25 @@ mod tests {
                 [":", "echo vvc", "exit 1"],
                 ProbeStatus::DecodeFailed,
             ),
-            ("ivf", av2, [ivf, ":", ":"], ProbeStatus::Available),
-            ("cut", av2, [cut, ":", ":"], ProbeStatus::InvalidOutput),
-            ("av1", av2, [av1, ":", ":"], ProbeStatus::InvalidOutput),
+            ("movie", av2, [":", movie, ":"], ProbeStatus::Available),
+            (
+                "missing_audio",
+                av2,
+                [":", "echo av2,4", ":"],
+                ProbeStatus::InvalidOutput,
+            ),
+            (
+                "av1",
+                av2,
+                [":", "echo av1,4", ":"],
+                ProbeStatus::InvalidOutput,
+            ),
+            (
+                "bad_audio",
+                av2,
+                [":", movie, "exit 1"],
+                ProbeStatus::DecodeFailed,
+            ),
         ] {
             assert_eq!(
                 fake_probe(name, codec, steps, long, false),
@@ -532,7 +641,17 @@ mod tests {
                 VideoCodec::Av2 => "libsvtav2",
             };
             let status = probe_output(codec, container, &never);
-            if crate::utils::DependencyStatus::encoder_available(encoder) {
+            if codec == VideoCodec::Av2
+                && crate::utils::DependencyStatus::encoder_available(encoder)
+                && crate::utils::DependencyStatus::require_decoder("av2").is_err()
+            {
+                assert!(matches!(
+                    status,
+                    ProbeStatus::EncodeFailed
+                        | ProbeStatus::InvalidOutput
+                        | ProbeStatus::DecodeFailed
+                ));
+            } else if crate::utils::DependencyStatus::encoder_available(encoder) {
                 assert_eq!(status, ProbeStatus::Available, "{codec:?} in {container}");
             } else {
                 assert_eq!(

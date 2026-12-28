@@ -283,7 +283,7 @@ pub fn run_encoding_pipeline(
         );
     }
     if !codec.accepts_source(metadata, disc_rip, remux_only) {
-        return FullEncodeResult::Error(t(config.language, Msg::ErrExperimentalSource).to_string());
+        return FullEncodeResult::Error(t(config.language, codec.source_error()).to_string());
     }
     let may_delete = codec.allows_deletion(config.quality.delete_source_on_success);
     if !remux_only && let Err(e) = DependencyStatus::require_decoder(&metadata.codec_name) {

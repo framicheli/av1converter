@@ -459,6 +459,15 @@ pub(super) fn t(msg: Msg) -> &'static str {
         Msg::ErrCodecUnavailable => {
             "Le FFmpeg du démon ne peut pas écrire de fichier {codec} utilisable en {container}. Installez une version compatible et redémarrez le démon, ou choisissez un autre format."
         }
+        Msg::EncoderSvtAv2 => "AV2 (expérimental)",
+        Msg::DescSvtAv2 => {
+            "MP4 · CRF 120 · SDR uniquement. Lecture limitée. Original conservé. VMAF désactivé."
+        }
+        Msg::Av2Notice => {
+            "AV2 (expérimental) · MP4 · SDR uniquement. Lecture limitée. Original conservé. VMAF désactivé."
+        }
+        Msg::ErrAv2Source => "AV2 nécessite un fichier SDR sans remux ni extraction de disque.",
+        Msg::ErrAv2Movie => "Échec de la validation MP4 AV2. Original conservé.",
         Msg::EncoderVvenc => "H.266 / VVC (expérimental)",
         Msg::CfgVvcPreset => "Préréglage VVC",
         Msg::CfgVvcQp => "QP VVC",

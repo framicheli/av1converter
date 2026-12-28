@@ -417,6 +417,11 @@ pub(super) fn t(msg: Msg) -> &'static str {
         Msg::ErrCodecUnavailable => {
             "ل‍ا يستطيع FFmpeg الخاص بالخدمة كتابة ملف {codec} صالح في {container}. ثبت إصدارا يدعم ذلك وأعد تشغيل الخدمة، أو اختر تنسيقا آخر."
         }
+        Msg::EncoderSvtAv2 => "AV2 (تجريبي)",
+        Msg::DescSvtAv2 => "MP4 · CRF 120 · SDR فقط. دعم التشغيل محدود. يُحفظ ال‍أصل. VMAF معطّل.",
+        Msg::Av2Notice => "AV2 (تجريبي) · MP4 · SDR فقط. دعم التشغيل محدود. يُحفظ ال‍أصل. VMAF معطّل.",
+        Msg::ErrAv2Source => "يتطلب AV2 ملف SDR دون إعادة تغليف أو استخراج من قرص.",
+        Msg::ErrAv2Movie => "فشل التحقق من ملف MP4 بترميز AV2. حُفظ ال‍أصل.",
         Msg::EncoderVvenc => "H.266 / VVC (تجريبي)",
         Msg::CfgVvcPreset => "إعداد VVC",
         Msg::CfgVvcQp => "QP لترميز VVC",

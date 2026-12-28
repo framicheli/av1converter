@@ -439,6 +439,15 @@ pub(super) fn t(msg: Msg) -> &'static str {
         Msg::ErrCodecUnavailable => {
             "FFmpeg демона не может записать рабочий файл {codec} в {container}. Установите подходящую сборку и перезапустите демон либо выберите другой формат."
         }
+        Msg::EncoderSvtAv2 => "AV2 (экспериментально)",
+        Msg::DescSvtAv2 => {
+            "MP4 · CRF 120 · Только SDR. Поддержка ограничена. Оригинал сохраняется. VMAF отключён."
+        }
+        Msg::Av2Notice => {
+            "AV2 (экспериментально) · MP4 · Только SDR. Поддержка ограничена. Оригинал сохраняется. VMAF отключён."
+        }
+        Msg::ErrAv2Source => "Для AV2 нужен SDR-файл без ремукса и извлечения с диска.",
+        Msg::ErrAv2Movie => "Проверка MP4 AV2 не удалась. Оригинал сохранён.",
         Msg::EncoderVvenc => "H.266 / VVC (экспериментально)",
         Msg::CfgVvcPreset => "Пресет VVC",
         Msg::CfgVvcQp => "QP для VVC",

@@ -439,6 +439,15 @@ pub(super) fn t(msg: Msg) -> &'static str {
         Msg::ErrCodecUnavailable => {
             "O FFmpeg do daemon não consegue gravar um arquivo {codec} válido em {container}. Instale uma versão compatível e reinicie o daemon, ou escolha outro formato."
         }
+        Msg::EncoderSvtAv2 => "AV2 (experimental)",
+        Msg::DescSvtAv2 => {
+            "MP4 · CRF 120 · Apenas SDR. Reprodução limitada. Original mantido. VMAF desativado."
+        }
+        Msg::Av2Notice => {
+            "AV2 (experimental) · MP4 · Apenas SDR. Reprodução limitada. Original mantido. VMAF desativado."
+        }
+        Msg::ErrAv2Source => "AV2 exige um arquivo SDR sem remux nem extração de disco.",
+        Msg::ErrAv2Movie => "Falha na validação do MP4 AV2. Original mantido.",
         Msg::EncoderVvenc => "H.266 / VVC (experimental)",
         Msg::CfgVvcPreset => "Predefinição VVC",
         Msg::CfgVvcQp => "QP do VVC",

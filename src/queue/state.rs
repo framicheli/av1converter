@@ -1122,6 +1122,11 @@ mod tests {
         let path = dir.join("queue.json");
         let jobs = [None, Some(VideoCodec::Av2), Some(VideoCodec::Vvc)].map(|target| {
             let mut job = EncodingJob::new(PathBuf::from("/tmp/a.mkv"));
+            if target == Some(VideoCodec::Av2) {
+                job.output_path = Some("/tmp/a_av2.mp4".into());
+                job.track_selection.audio_indices = vec![0, 2];
+                job.track_selection.subtitle_indices = vec![1];
+            }
             job.target = target;
             job
         });
@@ -1135,6 +1140,11 @@ mod tests {
             next_id: 4,
         };
         save(&path, &queue).unwrap();
+        let loaded = load(&path).0;
+        let movie = &loaded.state.jobs[1];
+        assert_eq!(movie.output_path, jobs[1].output_path);
+        assert_eq!(movie.track_selection.audio_indices, [0, 2]);
+        assert_eq!(movie.track_selection.subtitle_indices, [1]);
         let targets = |queue: &PersistedQueue| {
             let jobs = queue.state.jobs.iter();
             jobs.map(|job| job.target).collect::<Vec<_>>()

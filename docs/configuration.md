@@ -8,6 +8,7 @@ Use the TUI's Settings screen while the daemon is running. To edit `config.toml`
 language = "en"                # UI language: en, it, es, fr, de, zh, ja, ru, pt, ar (English if omitted)
 encoder = "SvtAv1"             # Selected encoder: Nvenc, Qsv, Amf, SvtAv1 (auto-detected on first run, then overridable)
                                # Vvenc writes experimental H.266 and is never picked automatically
+                               # SvtAv2 selects AV2 (Experimental) and always writes MP4
 quality_preset = "medium"      # Quality preset: low, medium, high, custom (new files get medium; a file without this key loads as custom)
 
 [quality]
@@ -99,6 +100,8 @@ If you edit both appearance and daemon settings, `s` saves the appearance first.
 **Daemon startup.** The TUI starts a missing daemon only on loopback. If your old configuration set `daemon.enabled` to `false` and you have a saved queue or backup, run `av1converter --start` once when you're ready to resume. The daemon removes the obsolete key on startup. See [Starting and stopping](daemon.md#starting-and-stopping) for network listeners.
 
 **Settings screen.** The TUI hides rows that do not apply (per-tier values outside `custom`, VMAF options while VMAF is off, the presets and quality values of encoders other than the selected one, picture options that depend on one that is off). Hidden values are kept and saved. `*` marks a setting that differs from the saved one (changes in hidden rows are not marked), and the text below the list describes the highlighted setting. Remote clients see the `[daemon]` and `[disc]` blocks read-only (see [Host-level settings](daemon.md#host-level-settings)). Each time you open Settings, the TUI fetches the daemon's current settings without overwriting unsaved edits.
+
+**AV2 (Experimental).** Set `encoder = "SvtAv2"` at the top level. The default suffix becomes `_av2`. The app preserves `output.container`, AV1 quality preferences, verification and deletion settings for other encoders. AV2 uses fixed CRF 120 and preset 5, skips VMAF and keeps the original. See [requirements](installation.md#av2-experimental).
 
 **Dependencies.** The Dependencies view the Settings screen opens with `d` lists every prerequisite (FFmpeg/FFprobe, the HEVC, H.264 and VC-1 decoders, the SVT-AV1 encoder, VMAF, Opus, libplacebo, MakeMKV, and experimental H.266 in MKV and MP4 as checked by the daemon) with its installed status and the install command for the current platform. The command is copyable (`y`); nothing is installed for you. Prerequisite checks look on `PATH` only — a `makemkvcon_path` outside `PATH` is still found at rip time but shows as missing here.
 

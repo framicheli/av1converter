@@ -423,6 +423,15 @@ pub(super) fn t(msg: Msg) -> &'static str {
         Msg::ErrCodecUnavailable => {
             "デーモンの FFmpeg は {container} で有効な {codec} ファイルを書き込めません。対応するビルドをインストールしてデーモンを再起動するか、別の形式を選択してください。"
         }
+        Msg::EncoderSvtAv2 => "AV2（実験的）",
+        Msg::DescSvtAv2 => {
+            "MP4 · CRF 120 · SDR のみ。再生環境に制限あり。元ファイルを保持。VMAF は無効。"
+        }
+        Msg::Av2Notice => {
+            "AV2（実験的） · MP4 · SDR のみ。再生環境に制限あり。元ファイルを保持。VMAF は無効。"
+        }
+        Msg::ErrAv2Source => "AV2 にはリマックスやディスク抽出を伴わない SDR ファイルが必要です。",
+        Msg::ErrAv2Movie => "AV2 MP4 の検証に失敗しました。元ファイルを保持しました。",
         Msg::EncoderVvenc => "H.266 / VVC（実験的）",
         Msg::CfgVvcPreset => "VVC プリセット",
         Msg::CfgVvcQp => "VVC QP",

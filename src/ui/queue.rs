@@ -257,7 +257,7 @@ fn render_detail(f: &mut Frame, app: &App, area: Rect, job: &EncodingJob) -> u16
     };
     let mut state = format!("{icon} {label}");
     if let Some(codec) = job.experimental() {
-        let _ = write!(state, "  ·  {}", codec.display_name());
+        let _ = write!(state, "  ·  {}", codec.label(lang));
     }
     if let Some(crf) = job.crf
         && !job.remux_only
