@@ -11,6 +11,7 @@
 - Choose Unicode, ASCII or Nerd Font icons and rounded or plain borders, and turn the activity spinner on or off, under **Configuration → Appearance**. These are saved with the theme for your user only.
 - A file that your FFmpeg cannot decode now stops at analysis with the reason and, where available, the install command, instead of failing when the encode starts. **Dependencies** lists the HEVC, H.264 and VC-1 decoders, and on Fedora its command replaces `ffmpeg-free` with the full build. AV1 files copied without re-encoding are unaffected.
 - Track configuration warns when a file has audio tracks but none is selected.
+- Encode SDR files to H.266 / VVC with the experimental VVenC encoder, if the daemon's FFmpeg includes it. It is much slower than AV1 and only sometimes smaller, is never selected automatically and never deletes the source. Set its quality and speed under `[vvc]` or in Settings. See [Experimental H.266 / VVC](docs/usage.md#experimental-h266--vvc).
 - Press `?` on any screen to list every key it accepts. Track configuration now shows its less common keys only there, so its footer stays short.
 - Press `/` in the file browser to search the open folder by name. `↑` and `↓` move between matches.
 - Press `x` or `Delete` in file review to take a file off the list before adding the rest.

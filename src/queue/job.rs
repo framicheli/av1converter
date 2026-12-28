@@ -378,6 +378,25 @@ impl EncodingJob {
         self.target = self.target.filter(|codec| !codec.is_experimental());
     }
 
+    /// The codec this job is for, `live` while it has no target.
+    pub fn codec(&self, live: VideoCodec) -> VideoCodec {
+        self.target.unwrap_or(live)
+    }
+
+    /// The experimental codec this job is bound to.
+    pub fn experimental(&self) -> Option<VideoCodec> {
+        self.target.filter(|codec| codec.is_experimental())
+    }
+
+    /// What `crf` is called for this job's codec.
+    pub fn quality_label(&self) -> &'static str {
+        if self.target == Some(VideoCodec::Vvc) {
+            "QP"
+        } else {
+            "CRF"
+        }
+    }
+
     /// Ask for a new choice of target after the codec in the settings became
     /// `live`. A waiting job returns to track configuration with defaults for
     /// that codec; one still being analysed only loses its target. Running
@@ -432,7 +451,7 @@ impl EncodingJob {
     /// The name follows the job's target, or `live`, the codec in the
     /// settings, as a preview while the job has none.
     pub fn generate_output_path(&mut self, output_config: &OutputConfig, live: VideoCodec) {
-        let codec = self.target.unwrap_or(live);
+        let codec = self.codec(live);
         let output_config = &output_config.for_codec(codec);
         let stem = self.path.file_stem().unwrap_or_default().to_string_lossy();
         let default_parent = || self.path.parent().unwrap_or(Path::new(".")).to_path_buf();

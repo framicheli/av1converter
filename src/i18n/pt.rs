@@ -439,6 +439,25 @@ pub(super) fn t(msg: Msg) -> &'static str {
         Msg::ErrCodecUnavailable => {
             "O FFmpeg do daemon não consegue gravar um arquivo {codec} válido em {container}. Instale uma versão compatível e reinicie o daemon, ou escolha outro formato."
         }
+        Msg::EncoderVvenc => "H.266 / VVC (experimental)",
+        Msg::CfgVvcPreset => "Predefinição VVC",
+        Msg::CfgVvcQp => "QP do VVC",
+        Msg::DescVvenc => {
+            "Muito mais lento que AV1 e só às vezes menor. Codifica apenas arquivos SDR e nunca exclui o original."
+        }
+        Msg::DescVvcPreset => "0 é o mais rápido; 4 é o mais lento e comprime melhor. Padrão: 2.",
+        Msg::DescVvcQp => {
+            "Qualidade fixa de 0 a 63. Um valor menor dá mais qualidade e um arquivo maior. Padrão: 24."
+        }
+        Msg::ProbeChecking => "O daemon está verificando o que o FFmpeg dele consegue gravar.",
+        Msg::ProbeMissingEncoder => "O FFmpeg do daemon não inclui este codificador.",
+        Msg::ProbeDecodeFailed => {
+            "O FFmpeg do daemon não consegue decodificar este formato, então o resultado não poderia ser verificado."
+        }
+        Msg::ProbeFailed => "Uma codificação de teste neste contêiner falhou no daemon.",
+        Msg::VvcNotice => {
+            "Codificação experimental H.266 / VVC: lenta e compatível com poucos players. O original é sempre mantido."
+        }
         Msg::ErrScanRunning => "Já há outra busca recursiva em curso.",
         Msg::ErrScanDiscFirst => "Examine o disco antes de extrair.",
         Msg::ErrAutostartLocalOnly => {

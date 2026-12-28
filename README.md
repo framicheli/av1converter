@@ -43,6 +43,7 @@ AV1Converter chooses quality settings from each file's resolution and HDR format
 | 💿 **Disc ripping**       | Imports DVD and Blu-ray titles through MakeMKV, ripping the next title while the previous one encodes ([details](docs/disc-ripping.md))         |
 | ✂️ **Crop & deinterlace** | Optional black-bar cropping, deinterlacing and inverse telecine, verified by VMAF ([details](docs/usage.md#cropping-and-deinterlacing))         |
 | 🌐 **Headless daemon**    | A persistent queue and conversions that keep running when the terminal closes ([details](docs/daemon.md))                                   |
+| 🧪 **Experimental H.266** | Optional SDR encoding to H.266 / VVC: much slower than AV1, and never deletes the source ([details](docs/usage.md#experimental-h266--vvc)) |
 | 🗂️ **Batch anything**     | A single file, a folder, or a whole directory tree recursively                                                                                  |
 | 🌍 **Ten languages**      | English, Italian, Spanish, French, German, Chinese, Japanese, Russian, Brazilian Portuguese and [Arabic](docs/configuration.md#interface-language) |
 
@@ -81,6 +82,7 @@ Not every FFmpeg build includes every feature. What you need depends on what you
 | `libopus`                              | Converting audio tracks to Opus                                                                                 | Optional — only if you transcode audio      |
 | `libplacebo` + a working Vulkan driver | Dolby Vision **profile 5** → HDR10 tone-mapping                                                                 | Optional — only for DV profile 5 conversion |
 | `av1_nvenc` / `av1_qsv` / `av1_amf`    | Hardware encoding (needs a matching GPU driver: NVIDIA driver, Intel media driver + libvpl, or AMD AMF runtime) | Optional                                    |
+| `libvvenc` and the `vvc` decoder | [Experimental H.266 encoding](docs/usage.md#experimental-h266--vvc) | Optional; many builds leave `libvvenc` out |
 
 Check what your build supports:
 
@@ -90,6 +92,7 @@ ffmpeg -codecs | grep -E " (hevc|h264|vc1) "     # Each line must start with D (
 ffmpeg -h encoder=libsvtav1 | grep dolbyvision   # DV passthrough
 ffmpeg -filters | grep libvmaf                   # VMAF verification
 ffmpeg -encoders | grep libopus                  # Opus audio transcoding
+ffmpeg -encoders | grep libvvenc                 # Experimental H.266 encoding
 ffmpeg -filters | grep libplacebo                # DV profile 5 tone-mapping
 vulkaninfo --summary                             # Vulkan driver (DV profile 5 only)
 ```
@@ -142,7 +145,7 @@ Press `?` on any screen to list its keys. From Home, `Esc` returns to the queue 
 
 Never by default. With `delete_source_on_success` on, a source is deleted only when:
 
-- the file was encoded (not remuxed) and the job was not cancelled,
+- the file was encoded to AV1 (not remuxed, and not to experimental H.266) and the job was not cancelled,
 - both the mean and the minimum sampled-frame VMAF score meet `vmaf_threshold`, and
 - nothing besides the video changed: no audio transcoded, no subtitle, attachment, Dolby Vision layer or other stream lost or converted, no chroma or bit depth reduced, the picture not cropped or deinterlaced (unless `delete_processed_source` is on), and no HDR10+ dynamic metadata dropped (unless `delete_hdr10plus_source` is on).
 

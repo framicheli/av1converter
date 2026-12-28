@@ -4,6 +4,7 @@ use super::icons::Icon;
 use super::theme::Palette;
 use crate::analyzer::{DvMode, HdrType};
 use crate::app::{App, TrackFocus};
+use crate::config::VideoCodec;
 use crate::i18n::{Language, Msg, t};
 use crate::queue::EncodingJob;
 use ratatui::{
@@ -216,7 +217,9 @@ pub(super) fn track_keys(app: &App) -> Vec<(&'static str, Msg)> {
         if app.track_focus != TrackFocus::Confirm {
             keys.extend([("↑↓", Msg::Navigate), ("Space", Msg::Toggle)]);
         }
-        keys.push(("r", Msg::SwitchMode));
+        if !app.configures_experimental() {
+            keys.push(("r", Msg::SwitchMode));
+        }
         if audio > 0 {
             keys.push(("a", Msg::AllAudio));
         }
@@ -234,6 +237,7 @@ pub(super) fn track_keys(app: &App) -> Vec<(&'static str, Msg)> {
             .as_ref()
             .is_some_and(|m| m.hdr_type == HdrType::DolbyVision)
             && !job.remux_only
+            && !app.configures_experimental()
         {
             keys.push(("d", Msg::DvModeHelp));
         }
@@ -331,7 +335,14 @@ fn info_lines(app: &App, job: &EncodingJob, locked: bool, width: usize) -> Vec<L
     ];
     let no_audio = !job.audio_tracks.is_empty() && job.track_selection.audio_indices.is_empty();
     let drops_hdr10_plus = !job.remux_only && job.metadata.as_ref().is_some_and(|m| m.hdr10_plus);
+    let codec = job.codec(app.session.live_codec);
+    let refused = job
+        .metadata
+        .as_ref()
+        .is_some_and(|source| !codec.accepts_source(source, job.temporary, job.remux_only));
     for (_, warning) in [
+        (codec == VideoCodec::Vvc, Msg::VvcNotice),
+        (!locked && refused, Msg::ErrExperimentalSource),
         (locked, Msg::TracksLocked),
         (!locked && no_audio, Msg::NoAudioSelected),
         (!locked && drops_hdr10_plus, Msg::Hdr10PlusDroppedHint),

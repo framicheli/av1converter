@@ -391,6 +391,17 @@ pub(super) fn t(msg: Msg) -> &'static str {
         Msg::ErrCodecUnavailable => {
             "守护进程的 FFmpeg 无法写入可用的 {container} 格式 {codec} 文件。请安装支持的版本并重启守护进程，或选择其他格式。"
         }
+        Msg::EncoderVvenc => "H.266 / VVC（实验性）",
+        Msg::CfgVvcPreset => "VVC 预设",
+        Msg::CfgVvcQp => "VVC QP",
+        Msg::DescVvenc => "比 AV1 慢得多，且只是有时更小。仅编码 SDR 文件，绝不删除源文件。",
+        Msg::DescVvcPreset => "0 最快；4 最慢且压缩率最高。默认值：2。",
+        Msg::DescVvcQp => "0 到 63 的固定质量。值越低，质量越高，文件越大。默认值：24。",
+        Msg::ProbeChecking => "守护进程正在检查其 FFmpeg 能写入哪些格式。",
+        Msg::ProbeMissingEncoder => "守护进程的 FFmpeg 不包含此编码器。",
+        Msg::ProbeDecodeFailed => "守护进程的 FFmpeg 无法解码此格式，因此无法检查输出。",
+        Msg::ProbeFailed => "守护进程上使用此容器的测试编码失败。",
+        Msg::VvcNotice => "实验性 H.266 / VVC 编码：速度慢，支持的播放器很少。源文件始终保留。",
         Msg::ErrJobRipping => "该文件正在从光盘提取。",
         Msg::ErrScanRunning => "已有另一个递归文件夹扫描在运行。",
         Msg::ErrScanDiscFirst => "请先扫描光盘再进行提取。",

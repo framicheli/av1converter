@@ -62,6 +62,10 @@ cargo build --release
 
 The compiled binary is `target/release/av1converter` (`target\release\av1converter.exe` on Windows).
 
+## FFmpeg with H.266
+
+The FFmpeg packages above may lack `libvvenc`, which [experimental H.266 encoding](usage.md#experimental-h266--vvc) needs. Check with `ffmpeg -encoders | grep libvvenc`. If nothing is printed, use a build configured with `--enable-libvvenc`, put it first on the daemon's `PATH` and run `av1converter --restart`. AV1 encoding does not need it.
+
 ## Uninstallation
 
 Run `av1converter --stop` before removing the binary. If you enabled login autostart on Linux or macOS, also run `av1converter --uninstall-service`.

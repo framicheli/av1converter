@@ -4,9 +4,11 @@ use super::icons::{Borders, Icon};
 use crate::app::App;
 use crate::config::appearance::Appearance;
 use crate::config::{
-    AppConfig, AudioConfig, AudioMode, CrfMode, Encoder, EncodingPreset, QualityPreset,
+    AppConfig, AudioConfig, AudioMode, CrfMode, Encoder, EncodingPreset, ProbeStatus,
+    QualityPreset, VideoCodec, VvcConfig,
 };
 use crate::i18n::{Msg, t};
+use crate::utils::DependencyReport;
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
@@ -43,7 +45,9 @@ pub enum ConfigField {
     CrfMode,
     SvtPreset,
     NvencPreset,
+    VvcPreset,
     QualityPreset,
+    VvcQp,
     Preset(PresetTier, PresetMetric),
     OutputSuffix,
     OutputContainer,
@@ -143,6 +147,16 @@ pub const CONFIG_ITEMS: &[ConfigItem] = &[
         label: Msg::CfgNvencPreset,
         kind: ConfigItemKind::Cycle,
         field: ConfigField::NvencPreset,
+    },
+    ConfigItem {
+        label: Msg::CfgVvcPreset,
+        kind: ConfigItemKind::Numeric,
+        field: ConfigField::VvcPreset,
+    },
+    ConfigItem {
+        label: Msg::CfgVvcQp,
+        kind: ConfigItemKind::Numeric,
+        field: ConfigField::VvcQp,
     },
     ConfigItem {
         label: Msg::CfgQualityPreset,
@@ -507,6 +521,8 @@ fn config_field_path(field: ConfigField) -> Option<String> {
         ConfigField::CrfMode => "quality.crf_mode",
         ConfigField::SvtPreset => "performance.svt_preset",
         ConfigField::NvencPreset => "performance.nvenc_preset",
+        ConfigField::VvcQp => "vvc.qp",
+        ConfigField::VvcPreset => "vvc.preset",
         ConfigField::QualityPreset => "quality_preset",
         ConfigField::OutputSuffix => "output.suffix",
         ConfigField::OutputContainer => "output.container",
@@ -572,7 +588,9 @@ pub fn is_host_field(field: ConfigField) -> bool {
 ///
 /// The per-tier rate-factor rows are only visible when the quality preset is
 /// [`QualityPreset::Custom`]; otherwise their values are driven by the preset.
-/// Rows of an encoder that is not selected are hidden and keep their values.
+/// Rows of an encoder that is not selected are hidden and keep their values, as
+/// are those an experimental codec ignores: quality presets, the CRF search and
+/// source deletion.
 pub fn visible_config_items(config: &AppConfig) -> Vec<&'static ConfigItem> {
     let show_rf = config.quality_preset == QualityPreset::Custom;
     CONFIG_ITEMS
@@ -587,10 +605,23 @@ pub fn visible_config_items(config: &AppConfig) -> Vec<&'static ConfigItem> {
                 )
         })
         .filter(|item| picture_item_visible(config, item.field))
+        .filter(|item| !config.encoder.codec().is_experimental() || !av1_only(item.field))
         .filter(|item| {
             item.field != ConfigField::DaemonAutostart || crate::daemon::service::supported()
         })
         .collect()
+}
+
+/// Whether experimental codecs ignore `field`.
+fn av1_only(field: ConfigField) -> bool {
+    matches!(
+        field,
+        ConfigField::QualityPreset
+            | ConfigField::CrfMode
+            | ConfigField::DeleteSource
+            | ConfigField::VideoDeleteProcessedSource
+            | ConfigField::VideoDeleteHdr10PlusSource
+    )
 }
 
 /// The only encoder that uses `field`, if it is specific to one.
@@ -605,6 +636,7 @@ fn field_encoder(field: ConfigField) -> Option<Encoder> {
         }
         ConfigField::Preset(_, PresetMetric::QsvQuality) => Some(Encoder::Qsv),
         ConfigField::Preset(_, PresetMetric::AmfQuality) => Some(Encoder::Amf),
+        ConfigField::VvcQp | ConfigField::VvcPreset => Some(Encoder::Vvenc),
         _ => None,
     }
 }
@@ -614,11 +646,14 @@ pub fn number_range(field: ConfigField) -> Option<(u16, u16)> {
     let max = match field {
         ConfigField::VmafThreshold => 100,
         ConfigField::SvtPreset => 13,
+        ConfigField::VvcPreset => VvcConfig::MAX_PRESET.into(),
         ConfigField::OpusBitratePerChannel => {
             return Some((AudioConfig::MIN_PER_CHANNEL, AudioConfig::MAX_PER_CHANNEL));
         }
         ConfigField::Preset(_, PresetMetric::FilmGrain) => 50,
-        ConfigField::Preset(..) => u16::from(field_encoder(field)?.max_quality()),
+        ConfigField::VvcQp | ConfigField::Preset(..) => {
+            u16::from(field_encoder(field)?.max_quality())
+        }
         _ => return None,
     };
     Some((0, max))
@@ -716,6 +751,8 @@ pub fn get_config_value(config: &AppConfig, field: ConfigField, look: &Appearanc
         ConfigField::CrfMode => crf_mode_name(config.language, config.quality.crf_mode).to_string(),
         ConfigField::SvtPreset => config.performance.svt_preset.to_string(),
         ConfigField::NvencPreset => config.performance.nvenc_preset.clone(),
+        ConfigField::VvcQp => config.vvc.qp.to_string(),
+        ConfigField::VvcPreset => config.vvc.preset.to_string(),
         ConfigField::Preset(tier, metric) => {
             preset_value(preset_for_tier(&config.presets, tier), metric).to_string()
         }
@@ -824,6 +861,33 @@ fn dep_label(key: &str) -> Msg {
     }
 }
 
+/// Dependencies rows of experimental outputs. The daemon's sample encodes give
+/// their state, not a check on this machine.
+pub const CODEC_ROWS: [DependencyReport; 2] = [
+    DependencyReport {
+        key: "vvc_mkv",
+        installed: false,
+        command: None,
+    },
+    DependencyReport {
+        key: "vvc_mp4",
+        installed: false,
+        command: None,
+    },
+];
+
+/// Label and daemon result of a row of [`CODEC_ROWS`].
+fn codec_row(app: &App, key: &str) -> Option<(String, ProbeStatus)> {
+    let container = match key {
+        "vvc_mkv" => "mkv",
+        "vvc_mp4" => "mp4",
+        _ => return None,
+    };
+    let name = Encoder::Vvenc.display_name_in(app.config.language);
+    let status = app.session.codec_support.status(VideoCodec::Vvc, container);
+    Some((format!("{name} · {}", container.to_uppercase()), status))
+}
+
 /// Render the read-only Dependencies screen: one row per prerequisite with
 /// its status and the install command for this machine.
 pub(super) fn deps_keys(app: &App) -> Vec<(&'static str, Msg)> {
@@ -843,7 +907,12 @@ pub fn render_deps_screen(f: &mut Frame, app: &mut App) {
     let palette = app.palette;
     let lang = app.config.language;
     let area = dashboard::page(f, app, Msg::DepsTitle, &deps_keys(app), 8);
-    let missing = app.deps_report.iter().filter(|dep| !dep.installed).count();
+    // Experimental outputs are optional and do not count as missing.
+    let missing = app
+        .deps_report
+        .iter()
+        .filter(|dep| !dep.installed && codec_row(app, dep.key).is_none())
+        .count();
     let mut panel = palette.block(true);
     if missing > 0 {
         panel = panel.title(Line::styled(
@@ -858,7 +927,11 @@ pub fn render_deps_screen(f: &mut Frame, app: &mut App) {
     let inner = panel.inner(area);
     let width = inner.width;
     let items = app.deps_report.iter().enumerate().map(|(i, dep)| {
-        let (mark, status, color) = if dep.installed {
+        let codec = codec_row(app, dep.key);
+        let problem = codec.as_ref().and_then(|(_, status)| status.problem());
+        let (mark, status, color) = if problem.is_some() {
+            (Icon::Waiting, Msg::DepsNotAvailable, palette.muted)
+        } else if dep.installed || codec.is_some() {
             (Icon::Success, Msg::DepInstalled, palette.success)
         } else {
             (Icon::Error, Msg::DepMissing, palette.danger)
@@ -866,7 +939,9 @@ pub fn render_deps_screen(f: &mut Frame, app: &mut App) {
         let cursor = if i == app.deps_selected { ">" } else { " " };
         let row = dashboard::file_row(
             &format!("{cursor} {} ", palette.icon(mark)),
-            t(lang, dep_label(dep.key)),
+            codec
+                .as_ref()
+                .map_or_else(|| t(lang, dep_label(dep.key)), |(label, _)| label),
             &format!(" {}", t(lang, status)),
             width,
         );
@@ -876,11 +951,12 @@ pub fn render_deps_screen(f: &mut Frame, app: &mut App) {
             Style::new().fg(color)
         };
         let mut lines = vec![Line::styled(row, style)];
-        if !dep.installed {
-            let (hint, color) = dep.command.map_or_else(
-                || (t(lang, Msg::DepNoCommand), palette.warning),
-                |command| (command, palette.text),
-            );
+        if problem.is_some() || (codec.is_none() && !dep.installed) {
+            let (hint, color) = match (problem, dep.command) {
+                (Some(problem), _) => (t(lang, problem), palette.muted),
+                (None, Some(command)) => (command, palette.text),
+                (None, None) => (t(lang, Msg::DepNoCommand), palette.warning),
+            };
             lines.extend(
                 wrap_words(hint, usize::from(width).saturating_sub(6))
                     .into_iter()
@@ -1131,18 +1207,30 @@ fn config_hints(app: &App, field: ConfigField) -> Vec<(Msg, bool)> {
         ConfigField::Icons => Msg::IconsHint,
         ConfigField::Borders => Msg::DescBorders,
         ConfigField::Motion => Msg::MotionHint,
+        ConfigField::Encoder if app.config.encoder == Encoder::Vvenc => {
+            let mut hints = vec![(Msg::DescVvenc, true)];
+            hints.extend(codec_problem(app).map(|problem| (problem, true)));
+            return hints;
+        }
         ConfigField::Encoder => Msg::DescEncoder,
         ConfigField::VmafThreshold => Msg::DescVmafThreshold,
         ConfigField::VmafEnabled => Msg::DescVmafEnabled,
         ConfigField::CrfMode => Msg::CrfModeHint,
         ConfigField::SvtPreset => Msg::DescSvtPreset,
         ConfigField::NvencPreset => Msg::DescNvencPreset,
+        ConfigField::VvcQp => Msg::DescVvcQp,
+        ConfigField::VvcPreset => Msg::DescVvcPreset,
         ConfigField::QualityPreset => Msg::DescQualityPreset,
         ConfigField::Preset(_, PresetMetric::FilmGrain) => Msg::DescFilmGrain,
         ConfigField::Preset(..) if app.config.quality.searches_crf() => Msg::DescRateFactorAuto,
         ConfigField::Preset(..) => Msg::DescRateFactor,
         ConfigField::OutputSuffix => Msg::DescOutputSuffix,
-        ConfigField::OutputContainer => Msg::DescOutputContainer,
+        ConfigField::OutputContainer => {
+            if let Some(problem) = codec_problem(app) {
+                return vec![(problem, true)];
+            }
+            Msg::DescOutputContainer
+        }
         ConfigField::SameDirectory => Msg::DescSameDirectory,
         ConfigField::OutputDirectory => Msg::DescOutputDirectory,
         ConfigField::AudioLanguages | ConfigField::SubtitleLanguages => Msg::DescTrackLanguages,
@@ -1161,6 +1249,14 @@ fn config_hints(app: &App, field: ConfigField) -> Vec<(Msg, bool)> {
         ConfigField::DiscStagingDirectory => Msg::DescStagingDirectory,
     };
     vec![(hint, false)]
+}
+
+/// Why the daemon cannot write the drafted codec in the drafted container.
+fn codec_problem(app: &App) -> Option<Msg> {
+    let codec = app.config.encoder.codec();
+    let container = app.config.output.for_codec(codec).container;
+    let support = app.session.codec_support;
+    support.status(codec, &container).problem()
 }
 
 /// The rows of the tallest description at `width`, so the list keeps its
@@ -1357,8 +1453,11 @@ fn config_section(field: ConfigField) -> Msg {
         ConfigField::Theme | ConfigField::Icons | ConfigField::Borders | ConfigField::Motion => {
             Msg::GroupAppearance
         }
-        ConfigField::SvtPreset | ConfigField::NvencPreset => Msg::GroupPerformance,
+        ConfigField::SvtPreset | ConfigField::NvencPreset | ConfigField::VvcPreset => {
+            Msg::GroupPerformance
+        }
         ConfigField::QualityPreset
+        | ConfigField::VvcQp
         | ConfigField::VmafEnabled
         | ConfigField::VmafThreshold
         | ConfigField::DeleteSource
@@ -1768,7 +1867,7 @@ mod tests {
     #[test]
     fn every_setting_has_a_description() {
         let mut described = Vec::new();
-        for encoder in [Encoder::SvtAv1, Encoder::Nvenc, Encoder::Qsv, Encoder::Amf] {
+        for encoder in Encoder::ALL {
             let mut app = full_settings(encoder);
             for (index, item) in visible_config_items(&app.config).iter().enumerate() {
                 app.config_selected = index;
@@ -2081,7 +2180,7 @@ mod tests {
         use crate::config::Encoder;
         let mut app = crate::app::tests::empty_app();
         app.config.quality_preset = QualityPreset::Custom;
-        for encoder in [Encoder::SvtAv1, Encoder::Nvenc, Encoder::Qsv, Encoder::Amf] {
+        for encoder in Encoder::ALL {
             app.config.encoder = encoder;
             let mut sections: Vec<Msg> = visible_config_items(&app.config)
                 .iter()
@@ -2101,9 +2200,12 @@ mod tests {
                 Msg::GroupDaemon,
                 Msg::CfgGroupDisc,
             ];
-            // Only these two have a speed preset.
-            if !matches!(encoder, Encoder::SvtAv1 | Encoder::Nvenc) {
+            if matches!(encoder, Encoder::Qsv | Encoder::Amf) {
                 expected.retain(|section| *section != Msg::GroupPerformance);
+            }
+            // H.266 has one quality value for every resolution.
+            if encoder == Encoder::Vvenc {
+                expected.retain(|section| *section != Msg::GroupRateFactors);
             }
             assert_eq!(sections, expected, "{encoder:?}");
             let headings = build_config_items(&app, 100)
@@ -2134,6 +2236,7 @@ mod tests {
             ),
             (Encoder::Qsv, &[PresetMetric::QsvQuality], None),
             (Encoder::Amf, &[PresetMetric::AmfQuality], None),
+            (Encoder::Vvenc, &[], Some(ConfigField::VvcPreset)),
         ] {
             config.encoder = encoder;
             let fields: Vec<_> = visible_config_items(&config)
@@ -2149,11 +2252,83 @@ mod tests {
                 .collect();
             assert_eq!(shown.len(), 8 * metrics.len(), "{encoder:?}");
             assert!(shown.iter().all(|metric| metrics.contains(metric)));
-            for field in [ConfigField::SvtPreset, ConfigField::NvencPreset] {
+            for field in [
+                ConfigField::SvtPreset,
+                ConfigField::NvencPreset,
+                ConfigField::VvcPreset,
+            ] {
                 let expected = speed == Some(field);
                 assert_eq!(fields.contains(&field), expected, "{encoder:?} {field:?}");
             }
         }
+    }
+
+    #[test]
+    fn vvc_hides_the_settings_it_ignores_and_says_what_the_daemon_lacks() {
+        let mut app = full_settings(Encoder::Vvenc);
+        let fields: Vec<_> = visible_config_items(&app.config)
+            .iter()
+            .map(|item| item.field)
+            .collect();
+        for hidden in [
+            ConfigField::QualityPreset,
+            ConfigField::CrfMode,
+            ConfigField::DeleteSource,
+            ConfigField::VideoDeleteProcessedSource,
+            ConfigField::VideoDeleteHdr10PlusSource,
+        ] {
+            assert!(!fields.contains(&hidden), "{hidden:?}");
+        }
+        for shown in [ConfigField::VvcQp, ConfigField::VideoDiscRipsOnly] {
+            assert!(fields.contains(&shown), "{shown:?}");
+        }
+        assert!(app.config.quality.delete_source_on_success);
+
+        app.session.codec_support.vvc_mkv = ProbeStatus::Available;
+        app.session.codec_support.vvc_mp4 = ProbeStatus::DecodeFailed;
+        app.config.output.container = "mkv".to_string();
+        assert_eq!(
+            config_hints(&app, ConfigField::Encoder),
+            [(Msg::DescVvenc, true)]
+        );
+        app.config.output.container = "mp4".to_string();
+        assert_eq!(
+            config_hints(&app, ConfigField::Encoder),
+            [(Msg::DescVvenc, true), (Msg::ProbeDecodeFailed, true)]
+        );
+        assert_eq!(
+            config_hints(&app, ConfigField::OutputContainer),
+            [(Msg::ProbeDecodeFailed, true)]
+        );
+    }
+
+    #[test]
+    fn dependencies_show_what_the_daemon_found_about_h266() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let mut app = crate::app::tests::empty_app();
+        app.clear_message();
+        app.config.language = crate::i18n::Language::English;
+        app.current_screen = crate::app::Screen::Dependencies;
+        app.deps_report = CODEC_ROWS.to_vec();
+        app.session.codec_support.vvc_mkv = ProbeStatus::Available;
+        app.session.codec_support.vvc_mp4 = ProbeStatus::MissingEncoder;
+        let mut terminal = Terminal::new(TestBackend::new(90, 24)).unwrap();
+        terminal
+            .draw(|f| super::super::render(f, &mut app))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let row = |text: &str| {
+            (0..24)
+                .map(|y| (0..90).map(|x| buffer[(x, y)].symbol()).collect::<String>())
+                .find(|line| line.contains(text))
+        };
+        let installed = t(app.config.language, Msg::DepInstalled);
+        assert!(row("· MKV").unwrap().contains(installed));
+        assert!(!row("· MP4").unwrap().contains(installed));
+        let reason = t(app.config.language, Msg::ProbeMissingEncoder);
+        assert!(row(reason).is_some());
+        // Optional outputs do not add to the count of missing prerequisites.
+        assert_eq!(row(t(app.config.language, Msg::DepMissing)), None);
     }
 
     #[test]

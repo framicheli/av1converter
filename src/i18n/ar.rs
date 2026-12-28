@@ -417,6 +417,25 @@ pub(super) fn t(msg: Msg) -> &'static str {
         Msg::ErrCodecUnavailable => {
             "ل‍ا يستطيع FFmpeg الخاص بالخدمة كتابة ملف {codec} صالح في {container}. ثبت إصدارا يدعم ذلك وأعد تشغيل الخدمة، أو اختر تنسيقا آخر."
         }
+        Msg::EncoderVvenc => "H.266 / VVC (تجريبي)",
+        Msg::CfgVvcPreset => "إعداد VVC",
+        Msg::CfgVvcQp => "QP لترميز VVC",
+        Msg::DescVvenc => {
+            "أبطأ بكثير من AV1 وأصغر أحيانا فقط. يرمز ملفات SDR فقط ول‍ا يحذف المصدر أبدا."
+        }
+        Msg::DescVvcPreset => "0 هو ال‍أسرع؛ و4 هو ال‍أبطأ وال‍أفضل ضغطا. ال‍افتراضي: 2.",
+        Msg::DescVvcQp => {
+            "جودة ثابتة من 0 إلى 63. القيمة ال‍أقل تعني جودة أعلى وملفا أكبر. ال‍افتراضي: 24."
+        }
+        Msg::ProbeChecking => "تتحقق الخدمة مما يستطيع FFmpeg الخاص بها كتابته.",
+        Msg::ProbeMissingEncoder => "ل‍ا يتضمن FFmpeg الخاص بالخدمة هذا المرمز.",
+        Msg::ProbeDecodeFailed => {
+            "ل‍ا يستطيع FFmpeg الخاص بالخدمة فك ترميز هذا التنسيق، لذا يتعذر فحص الناتج."
+        }
+        Msg::ProbeFailed => "فشل ترميز تجريبي بهذه الحاوية على الخدمة.",
+        Msg::VvcNotice => {
+            "ترميز H.266 / VVC تجريبي: بطيء وتدعمه مشغل‍ات قليلة. يحتفظ بالمصدر دائما."
+        }
         Msg::ErrScanRunning => "هناك فحص آخر لمجلد ومجلداته الفرعية جار بالفعل.",
         Msg::ErrScanDiscFirst => "افحص القرص قبل ال‍استخراج.",
         Msg::ErrAutostartLocalOnly => {

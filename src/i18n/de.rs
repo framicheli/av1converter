@@ -467,6 +467,29 @@ pub(super) fn t(msg: Msg) -> &'static str {
         Msg::ErrCodecUnavailable => {
             "Das FFmpeg des Daemons kann keine funktionierende {codec}-Datei in {container} schreiben. Installiere einen passenden Build und starte den Daemon neu oder wähle ein anderes Format."
         }
+        Msg::EncoderVvenc => "H.266 / VVC (experimentell)",
+        Msg::CfgVvcPreset => "VVC-Voreinstellung",
+        Msg::CfgVvcQp => "VVC-QP",
+        Msg::DescVvenc => {
+            "Viel langsamer als AV1 und nur manchmal kleiner. Kodiert nur SDR-Dateien und löscht die Quelle nie."
+        }
+        Msg::DescVvcPreset => {
+            "0 ist am schnellsten; 4 ist am langsamsten und komprimiert am besten. Standard: 2."
+        }
+        Msg::DescVvcQp => {
+            "Feste Qualität von 0 bis 63. Niedriger bedeutet bessere Qualität und eine größere Datei. Standard: 24."
+        }
+        Msg::ProbeChecking => "Der Daemon prüft, was sein FFmpeg schreiben kann.",
+        Msg::ProbeMissingEncoder => "Das FFmpeg des Daemons enthält diesen Encoder nicht.",
+        Msg::ProbeDecodeFailed => {
+            "Das FFmpeg des Daemons kann dieses Format nicht dekodieren, daher ließe sich die Ausgabe nicht prüfen."
+        }
+        Msg::ProbeFailed => {
+            "Eine Testkodierung in diesem Container ist auf dem Daemon fehlgeschlagen."
+        }
+        Msg::VvcNotice => {
+            "Experimentelle H.266-/VVC-Kodierung: langsam und von wenigen Playern unterstützt. Die Quelle bleibt immer erhalten."
+        }
         Msg::ErrScanRunning => "Es läuft bereits ein anderer rekursiver Ordner-Scan.",
         Msg::ErrScanDiscFirst => "Scannen Sie die Disc, bevor Sie davon rippen.",
         Msg::ErrAutostartLocalOnly => {

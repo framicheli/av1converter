@@ -1004,7 +1004,9 @@ impl App {
         let vmaf_deps = DependencyStatus::vmaf_available();
         let opus_deps = DependencyStatus::libopus_available();
         let encoder_name = config.encoder.ffmpeg_name();
-        let encoder_deps = DependencyStatus::encoder_available(encoder_name);
+        // Whether an experimental encoder works is for the daemon to say.
+        let encoder_deps = config.encoder.codec().is_experimental()
+            || DependencyStatus::encoder_available(encoder_name);
 
         info!("Using encoder: {}", config.encoder);
 
@@ -1368,6 +1370,8 @@ impl App {
     /// Refresh the prerequisite report and open the Dependencies screen.
     pub fn navigate_to_dependencies(&mut self) {
         self.deps_report = crate::utils::dependency_report();
+        self.deps_report
+            .extend(crate::ui::config_screen::CODEC_ROWS);
         self.deps_selected = 0;
         self.deps_list_state = ListState::default();
         self.current_screen = Screen::Dependencies;
@@ -1878,7 +1882,7 @@ impl App {
             "remux_only": job.remux_only,
             "dv_mode": job.dv_mode.map(crate::daemon::api::dv_mode_name),
             "apply_to_remaining": apply_to_remaining,
-            "target": job.target.unwrap_or(remote.live_codec),
+            "target": job.codec(remote.live_codec),
         });
         remote.tracks_in_flight = Some(SentTracks {
             id,
@@ -1898,11 +1902,22 @@ impl App {
         self.daemon_id(self.queue.config_job_index)
     }
 
+    /// Whether the job on the track screen is to be encoded with an
+    /// experimental codec: it takes no remux and each file is confirmed alone.
+    pub fn configures_experimental(&self) -> bool {
+        self.current_config_job()
+            .is_some_and(|job| job.codec(self.session.live_codec).is_experimental())
+    }
+
     /// The jobs still awaiting their tracks, besides the one being configured.
-    /// None once that one can no longer be configured.
+    /// None once that one can no longer be configured, or when its codec takes
+    /// one job at a time.
     pub fn other_waiting_jobs(&self) -> Vec<&EncodingJob> {
         let open = self.queue.config_job_index;
-        if self.current_screen != Screen::TrackConfig || !self.is_track_configurable(open) {
+        if self.current_screen != Screen::TrackConfig
+            || !self.is_track_configurable(open)
+            || self.configures_experimental()
+        {
             return Vec::new();
         }
         let jobs = self.queue.jobs.iter().enumerate();

@@ -1241,7 +1241,7 @@ fn handle_track_config_key(app: &mut App, key: KeyCode) {
                 }
             }
         }
-        KeyCode::Char('r' | 'R') => {
+        KeyCode::Char('r' | 'R') if !app.configures_experimental() => {
             let output_config = app.saved_config.output.clone();
             let live = app.session.live_codec;
             if let Some(job) = app.current_config_job_mut() {
@@ -1252,7 +1252,7 @@ fn handle_track_config_key(app: &mut App, key: KeyCode) {
             // Switching a DV job from remux to encode needs a DV decision
             app.maybe_open_dv_dialog();
         }
-        KeyCode::Char('d' | 'D') => app.reopen_dv_dialog(),
+        KeyCode::Char('d' | 'D') if !app.configures_experimental() => app.reopen_dv_dialog(),
         KeyCode::Enter => app.confirm_track_config(),
         _ => {}
     }
@@ -1657,8 +1657,7 @@ fn adjust_config_value(app: &mut App, index: usize, increase: bool) {
             app.config.language = app.config.language.cycle(increase);
         }
         ConfigField::Encoder => {
-            use crate::config::Encoder;
-            let encoders = [Encoder::SvtAv1, Encoder::Nvenc, Encoder::Qsv, Encoder::Amf];
+            let encoders = config::Encoder::ALL;
             let current = encoders
                 .iter()
                 .position(|e| *e == app.config.encoder)
@@ -1681,7 +1680,10 @@ fn adjust_config_value(app: &mut App, index: usize, increase: bool) {
         ConfigField::CrfMode => {
             app.config.quality.crf_mode = app.config.quality.crf_mode.cycle(increase);
         }
-        ConfigField::SvtPreset | ConfigField::Preset(..) => {
+        ConfigField::SvtPreset
+        | ConfigField::VvcQp
+        | ConfigField::VvcPreset
+        | ConfigField::Preset(..) => {
             if let Some(value) = small_number_mut(&mut app.config, field) {
                 if !increase {
                     *value = value.saturating_sub(1);
@@ -1805,7 +1807,8 @@ fn preset_for_tier_mut(
     }
 }
 
-/// The one-byte number behind `field`: the SVT-AV1 preset or a per-tier value.
+/// The one-byte number behind `field`: an encoder's own setting or a per-tier
+/// value.
 fn small_number_mut(
     config: &mut config::AppConfig,
     field: ui::config_screen::ConfigField,
@@ -1813,6 +1816,8 @@ fn small_number_mut(
     use crate::ui::config_screen::{ConfigField, PresetMetric};
     let (tier, metric) = match field {
         ConfigField::SvtPreset => return Some(&mut config.performance.svt_preset),
+        ConfigField::VvcQp => return Some(&mut config.vvc.qp),
+        ConfigField::VvcPreset => return Some(&mut config.vvc.preset),
         ConfigField::Preset(tier, metric) => (tier, metric),
         _ => return None,
     };
@@ -2581,6 +2586,7 @@ mod tests {
             ConfigField::Preset(_, PresetMetric::NvencCq) => config::Encoder::Nvenc,
             ConfigField::Preset(_, PresetMetric::QsvQuality) => config::Encoder::Qsv,
             ConfigField::Preset(_, PresetMetric::AmfQuality) => config::Encoder::Amf,
+            ConfigField::VvcQp | ConfigField::VvcPreset => config::Encoder::Vvenc,
             _ => config::Encoder::SvtAv1,
         };
         select_config_row(&mut app, field);
@@ -2623,6 +2629,8 @@ mod tests {
                 "100",
             ),
             (ConfigField::SvtPreset, &["", "14", "4.5", "-1"], "13"),
+            (ConfigField::VvcQp, &["64", "-1"], "63"),
+            (ConfigField::VvcPreset, &["5"], "4"),
             (ConfigField::OpusBitratePerChannel, &["15", "257"], "256"),
             (crf, &["64", "300", "99999"], "63"),
         ] {
@@ -2747,7 +2755,7 @@ mod tests {
         uhd.qsv_quality = 17;
         uhd.amf_quality = 19;
         let before = app.config.clone();
-        for _ in 0..4 {
+        for _ in config::Encoder::ALL {
             handle_key(&mut app, KeyCode::Right);
             assert_eq!(app.config.presets, before.presets);
             assert_eq!(app.config.performance, before.performance);

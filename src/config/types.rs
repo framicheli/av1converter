@@ -121,6 +121,27 @@ impl Default for PerformanceConfig {
     }
 }
 
+/// Fixed quality and speed of the experimental H.266 encoder. Quality presets
+/// do not change them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VvcConfig {
+    /// Quantizer (0-63, lower = better quality)
+    pub qp: u8,
+    /// `VVenC` preset (0-4, lower = faster)
+    pub preset: u8,
+}
+
+impl VvcConfig {
+    pub const MAX_PRESET: u8 = 4;
+}
+
+impl Default for VvcConfig {
+    fn default() -> Self {
+        Self { qp: 24, preset: 2 }
+    }
+}
+
 /// Encoding preset for a specific resolution tier
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EncodingPreset {

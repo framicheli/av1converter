@@ -459,6 +459,27 @@ pub(super) fn t(msg: Msg) -> &'static str {
         Msg::ErrCodecUnavailable => {
             "Le FFmpeg du démon ne peut pas écrire de fichier {codec} utilisable en {container}. Installez une version compatible et redémarrez le démon, ou choisissez un autre format."
         }
+        Msg::EncoderVvenc => "H.266 / VVC (expérimental)",
+        Msg::CfgVvcPreset => "Préréglage VVC",
+        Msg::CfgVvcQp => "QP VVC",
+        Msg::DescVvenc => {
+            "Bien plus lent qu'AV1 et seulement parfois plus petit. Encode uniquement les fichiers SDR et ne supprime jamais la source."
+        }
+        Msg::DescVvcPreset => {
+            "0 est le plus rapide ; 4 est le plus lent et compresse le mieux. Par défaut : 2."
+        }
+        Msg::DescVvcQp => {
+            "Qualité fixe de 0 à 63. Une valeur plus basse donne une meilleure qualité et un fichier plus gros. Par défaut : 24."
+        }
+        Msg::ProbeChecking => "Le démon vérifie ce que son FFmpeg peut écrire.",
+        Msg::ProbeMissingEncoder => "Le FFmpeg du démon n'inclut pas cet encodeur.",
+        Msg::ProbeDecodeFailed => {
+            "Le FFmpeg du démon ne peut pas décoder ce format ; le résultat ne pourrait donc pas être vérifié."
+        }
+        Msg::ProbeFailed => "Un encodage d'essai dans ce conteneur a échoué sur le démon.",
+        Msg::VvcNotice => {
+            "Encodage expérimental H.266 / VVC : lent et pris en charge par peu de lecteurs. La source est toujours conservée."
+        }
         Msg::ErrScanRunning => "Une autre analyse récursive de dossiers est déjà en cours.",
         Msg::ErrScanDiscFirst => "Analysez le disque avant d'en extraire les titres.",
         Msg::ErrAutostartLocalOnly => {

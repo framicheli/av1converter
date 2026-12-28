@@ -21,6 +21,7 @@ pub struct EncodingParams {
     pub tracks: OutputTracks,
     pub svt_preset: u8,
     pub nvenc_preset: String,
+    pub vvenc_preset: u8,
     pub remux_only: bool,
     /// Subtitle codec per selected track, in index order; `None` leaves the
     /// track out of the output.
@@ -52,6 +53,7 @@ impl EncodingParams {
             Encoder::Nvenc => preset.nvenc_cq,
             Encoder::Qsv => preset.qsv_quality,
             Encoder::Amf => preset.amf_quality,
+            Encoder::Vvenc => config.vvc.qp,
         };
 
         // Only SVT-AV1 writes the DV RPU; every other encoder converts to
@@ -78,6 +80,7 @@ impl EncodingParams {
             tracks,
             svt_preset: config.performance.svt_preset,
             nvenc_preset: config.performance.nvenc_preset.clone(),
+            vvenc_preset: config.vvc.preset,
             remux_only,
             subtitle_codecs,
             picture: PictureFilter::default(),
@@ -321,6 +324,7 @@ fn get_quality_params(params: &EncodingParams) -> Vec<String> {
         Encoder::Nvenc => get_nvenc_params(params),
         Encoder::Qsv => get_qsv_params(params),
         Encoder::Amf => get_amf_params(params),
+        Encoder::Vvenc => get_vvenc_params(params),
     }
 }
 
@@ -394,6 +398,16 @@ fn get_nvenc_params(params: &EncodingParams) -> Vec<String> {
         "1".to_string(),
         "-temporal-aq".to_string(),
         "1".to_string(),
+    ]
+}
+
+/// Constant QP; `VVenC` has no CRF.
+fn get_vvenc_params(params: &EncodingParams) -> Vec<String> {
+    vec![
+        "-qp".to_string(),
+        params.crf.to_string(),
+        "-preset".to_string(),
+        params.vvenc_preset.to_string(),
     ]
 }
 
@@ -517,6 +531,7 @@ mod tests {
             tracks: OutputTracks::default(),
             svt_preset: 6,
             nvenc_preset: "p4".to_string(),
+            vvenc_preset: 4,
             remux_only: false,
             subtitle_codecs: Vec::new(),
             picture: PictureFilter::default(),
@@ -527,6 +542,57 @@ mod tests {
         args.iter()
             .position(|a| a == flag)
             .and_then(|i| args.get(i + 1).cloned())
+    }
+
+    #[test]
+    fn vvc_uses_qp_not_crf() {
+        let mut config = AppConfig {
+            encoder: Encoder::Vvenc,
+            ..AppConfig::default()
+        };
+        config.vvc = crate::config::VvcConfig { qp: 31, preset: 4 };
+        let source = VideoMetadata {
+            width: 1920,
+            height: 1080,
+            hdr_type: HdrType::Sdr,
+            dv_profile: None,
+            dv_bl_compat: None,
+            hdr10_static: None,
+            hdr10_plus: false,
+            codec_name: "av1".to_string(),
+            frame_rate_num: 24,
+            frame_rate_den: 1,
+            duration_secs: 1.0,
+        };
+        let mut params = EncodingParams::from_metadata(
+            "in.mkv",
+            "out.mkv",
+            &source,
+            &config,
+            OutputTracks::default(),
+            DvMode::ToHdr10,
+            false,
+            Vec::new(),
+        );
+        params.picture.crop = Some(crate::analyzer::picture::Crop {
+            width: 1920,
+            height: 800,
+            x: 0,
+            y: 140,
+        });
+        let args = build_ffmpeg_args(&params);
+
+        assert_eq!(arg_after(&args, "-c:v").as_deref(), Some("libvvenc"));
+        assert_eq!(arg_after(&args, "-qp").as_deref(), Some("31"));
+        assert_eq!(arg_after(&args, "-preset").as_deref(), Some("4"));
+        assert_eq!(
+            arg_after(&args, "-vf").as_deref(),
+            Some("crop=1920:800:0:140,format=yuv420p10le")
+        );
+        assert_eq!(args.iter().filter(|arg| *arg == "0:V:0").count(), 1);
+        for flag in ["-crf", "-svtav1-params", "-cq", "-init_hw_device", "copy"] {
+            assert!(!args.iter().any(|arg| arg == flag), "{flag}: {args:?}");
+        }
     }
 
     #[test]

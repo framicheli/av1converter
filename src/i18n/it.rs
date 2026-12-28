@@ -454,6 +454,29 @@ pub(super) fn t(msg: Msg) -> &'static str {
         Msg::ErrCodecUnavailable => {
             "L'FFmpeg del daemon non può scrivere un file {codec} funzionante in {container}. Installa una versione compatibile e riavvia il daemon, oppure scegli un altro formato."
         }
+        Msg::EncoderVvenc => "H.266 / VVC (sperimentale)",
+        Msg::CfgVvcPreset => "Preset VVC",
+        Msg::CfgVvcQp => "QP VVC",
+        Msg::DescVvenc => {
+            "Molto più lento di AV1 e solo a volte più piccolo. Codifica solo file SDR e non elimina mai l'originale."
+        }
+        Msg::DescVvcPreset => {
+            "0 è il più veloce; 4 è il più lento e comprime meglio. Predefinito: 2."
+        }
+        Msg::DescVvcQp => {
+            "Qualità fissa da 0 a 63. Un valore più basso dà più qualità e un file più grande. Predefinito: 24."
+        }
+        Msg::ProbeChecking => "Il daemon sta verificando che cosa può scrivere il suo FFmpeg.",
+        Msg::ProbeMissingEncoder => "L'FFmpeg del daemon non include questo encoder.",
+        Msg::ProbeDecodeFailed => {
+            "L'FFmpeg del daemon non può decodificare questo formato, quindi il risultato non sarebbe verificabile."
+        }
+        Msg::ProbeFailed => {
+            "Una codifica di prova in questo contenitore non è riuscita sul daemon."
+        }
+        Msg::VvcNotice => {
+            "Codifica sperimentale H.266 / VVC: lenta e supportata da pochi lettori. L'originale viene sempre conservato."
+        }
         Msg::ErrScanRunning => "È già in corso un'altra scansione ricorsiva di cartelle.",
         Msg::ErrScanDiscFirst => "Scansiona il disco prima di estrarne i titoli.",
         Msg::ErrAutostartLocalOnly => {

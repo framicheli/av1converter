@@ -15,6 +15,8 @@ pub const SERIALIZED_SETTING_PATHS: &[&str] = &[
     "quality.crf_mode",
     "performance.svt_preset",
     "performance.nvenc_preset",
+    "vvc.qp",
+    "vvc.preset",
     "presets.sd.crf",
     "presets.sd.film_grain",
     "presets.sd.nvenc_cq",

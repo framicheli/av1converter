@@ -154,9 +154,11 @@ fn create_queue_item(
     let (extra, extra_color) = match job.status {
         JobStatus::DoneWithVmaf { score } => (format!("  VMAF {score:.1}"), p.vmaf(score)),
         JobStatus::QualityWarning { vmaf, .. } => (format!("  VMAF {vmaf:.1}"), p.warning),
-        JobStatus::Encoding { .. } if !job.remux_only => {
-            (job.crf.map_or_default(|v| format!("  CRF {v}")), p.muted)
-        }
+        JobStatus::Encoding { .. } if !job.remux_only => (
+            job.crf
+                .map_or_default(|v| format!("  {} {v}", job.quality_label())),
+            p.muted,
+        ),
         JobStatus::Error { ref message }
         | JobStatus::DoneVmafFailed {
             reason: ref message,
@@ -254,10 +256,13 @@ fn render_detail(f: &mut Frame, app: &App, area: Rect, job: &EncodingJob) -> u16
         label
     };
     let mut state = format!("{icon} {label}");
+    if let Some(codec) = job.experimental() {
+        let _ = write!(state, "  ·  {}", codec.display_name());
+    }
     if let Some(crf) = job.crf
         && !job.remux_only
     {
-        let _ = write!(state, "  ·  CRF {crf}");
+        let _ = write!(state, "  ·  {} {crf}", job.quality_label());
     }
     if let Some(row) = rows.next() {
         f.render_widget(Line::styled(state, Style::new().fg(color)), row);

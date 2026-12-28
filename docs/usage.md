@@ -100,6 +100,18 @@ Each file in the queue is processed in one of two modes, chosen per file on the 
 
 The video stream is re-encoded to AV1 using the detected hardware or software encoder, with parameters chosen from the resolution and HDR format (see [Encoding presets](#encoding-presets)). Selected subtitle tracks are copied when the output container supports their format, otherwise compatible text subtitles are converted; audio tracks are copied unless you convert them to Opus. Output is written to the configured container (`mkv`, `mp4` or `webm`) with the configured suffix (default `_av1`), and the result is verified with VMAF before the source can be deleted. MKV output keeps attachments such as embedded fonts; cover art is not carried into any container, so a source with cover art is kept. Subtitles the container cannot hold (bitmap subtitles in WebM, bitmap subtitles other than DVD in MP4) are left out, and WebM output converts any audio that is not already Opus or Vorbis to Opus.
 
+### Experimental H.266 / VVC
+
+Choose **H.266 / VVC (experimental)** as the encoder in Settings to write H.266 instead of AV1. It is never selected automatically. AV1 remains the better choice for most libraries: H.266 is far slower, few players support it, and the files are only sometimes smaller.
+
+In a small test (three 1080p SDR clips, VVenC preset 2 against SVT-AV1 preset 4 on an Apple M1 Max), H.266 took 10 to 20 times as long. At a similar average VMAF it was about 20% smaller on two clips, though on one of them its worst frame scored lower. At near-perfect quality one clip came out larger than AV1, and the third clip was inconclusive. Your results will differ.
+
+- **FFmpeg.** The daemon's FFmpeg needs `libvvenc` and the `vvc` decoder. At startup the daemon encodes and decodes a four-frame sample in MKV and in MP4. **Dependencies** (press `d` in Settings) shows the results. A container that failed cannot be selected. After installing another FFmpeg, run `av1converter --restart` to check again.
+- **Quality.** `vvc.qp` is one fixed value for every resolution, 24 by default. Low, Medium and High, automatic CRF and film grain apply to AV1 only.
+- **Files.** SDR only, in MKV or MP4. HDR, Dolby Vision, disc titles and remuxes are refused, and discs cannot be ripped while H.266 is selected.
+- **Confirmation.** Each file is confirmed on its own. If you change between AV1 and H.266, files that have not started ask for their tracks again. A running encode is not affected.
+- **Source.** It is always kept, whatever `delete_source_on_success` says. VMAF still checks the output when it is on and FFmpeg has `libvmaf`.
+
 ### Demux/remux (copy video)
 
 A fast, lossless repackaging mode that copies the video, audio, and subtitle streams without recompression. Use it to drop unwanted audio/subtitle tracks or clean up files that are already AV1. The output keeps the source file's container extension and uses the `_remux` suffix. VMAF verification is skipped.
@@ -157,7 +169,7 @@ Press `o` on a track in the track configuration screen (`O` applies it to every 
 
 ## Source deletion
 
-With `delete_source_on_success` on, the source is deleted only when the job ran in encode mode, was not cancelled, and both the mean and the minimum sampled-frame VMAF score meet `vmaf_threshold`.
+With `delete_source_on_success` on, the source is deleted only when the job encoded to AV1, was not cancelled, and both the mean and the minimum sampled-frame VMAF score meet `vmaf_threshold`.
 
 VMAF compares video only, so the source is also kept whenever something besides the video changes. That covers jobs that:
 
@@ -253,7 +265,7 @@ The queue shows **Finding CRF...** with its progress during the search, and the 
 
 ## Encoder detection
 
-On first run (when no `config.toml` exists yet) the tool encodes one test frame with each hardware AV1 encoder, in this order, and picks the first that succeeds. A test encode that takes longer than 10 seconds counts as a failure. Change the encoder in Settings afterwards:
+On first run (when no `config.toml` exists yet) the tool encodes one test frame with each hardware AV1 encoder, in this order, and picks the first that succeeds. A test encode that takes longer than 10 seconds counts as a failure. Change the encoder in Settings afterwards. [H.266](#experimental-h266--vvc) is never picked automatically:
 
 1. **NVIDIA NVENC** (`av1_nvenc`), e.g. RTX 40/50 series
 2. **Intel Quick Sync** (`av1_qsv`), e.g. Arc GPUs

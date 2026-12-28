@@ -3857,6 +3857,51 @@ mod tests {
         }
 
         #[test]
+        fn vvc_settings_need_a_container_the_daemon_can_write() {
+            use crate::config::{Encoder, ProbeStatus};
+            let (shared, ids) = awaiting(VideoCodec::Av1, Some(VideoCodec::Av1), 1);
+            {
+                let mut state = lock(&shared);
+                state.codec_override = None;
+                state.deps.codecs.vvc_mp4 = ProbeStatus::DecodeFailed;
+                let job = state.queue.job_by_id_mut(ids[0]).unwrap();
+                job.metadata = Some(sdr_source());
+                job.status = JobStatus::Ready;
+            }
+            let save = |encoder: &str, container: &str| {
+                let body = json!({"encoder": encoder, "output": {"container": container}});
+                settings_post(&shared, &body, true).0
+            };
+
+            for container in ["mp4", "webm"] {
+                assert_eq!(save("Vvenc", container), 409, "{container}");
+                assert_eq!(lock(&shared).config.encoder, Encoder::SvtAv1);
+                assert_eq!(states(&shared), [(true, Some(VideoCodec::Av1))]);
+            }
+            assert_eq!(save("Vvenc", "mkv"), 200);
+            assert_eq!(states(&shared), [(false, None)]);
+            assert_eq!(save("Vvenc", "mp4"), 409);
+
+            let confirm =
+                |target: &str| job_tracks_set(&shared, &json!({"id": ids[0], "target": target})).0;
+            assert_eq!(confirm("av1"), 409);
+            assert_eq!(confirm("vvc"), 200);
+            {
+                let state = lock(&shared);
+                let job = state.queue.job_by_id(ids[0]).unwrap();
+                let name = job.output_path.as_deref().and_then(Path::file_name);
+                assert_eq!(name, Some(std::ffi::OsStr::new("av1c-m0_vvc.mkv")));
+            }
+
+            // A build that lost the encoder does not lock the settings.
+            lock(&shared).deps.codecs.vvc_mkv = ProbeStatus::MissingEncoder;
+            let body = json!({"vvc": {"qp": 30}});
+            assert_eq!(settings_post(&shared, &body, true).0, 200);
+            assert_eq!(save("SvtAv1", "mkv"), 200);
+            assert_eq!(states(&shared), [(false, None)]);
+        }
+
+        #[test]
         fn codec_probe_decides_what_can_be_confirmed() {
             use crate::config::ProbeStatus;
             for (status, error) in [

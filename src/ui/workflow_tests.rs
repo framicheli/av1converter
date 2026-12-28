@@ -1277,3 +1277,113 @@ fn only_work_without_a_percentage_moves() {
         assert_eq!(at(&mut app, 0), at(&mut app, 250), "{status:?}");
     }
 }
+
+/// Confirming, encoding and finishing an H.266 job in an attached session,
+/// with the settings switched back to AV1 while it runs.
+#[test]
+#[allow(clippy::too_many_lines)]
+fn vvc_attached_workflow_keeps_the_job_target() {
+    use crate::config::{Encoder, VideoCodec};
+    use crate::daemon::client::ClientRequest;
+    let (mut app, sent, events) = crate::app::tests::attached_app();
+    app.config.language = Language::English;
+    let feed = |app: &mut App, taken_ms, status: JobStatus, target, live| {
+        let mut snapshot =
+            crate::app::tests::snapshot_with(taken_ms, false, &["/n/film.mkv", "/n/other.mkv"]);
+        snapshot.live_codec = live;
+        for job in &mut snapshot.queue.state.jobs {
+            job.status = JobStatus::AwaitingConfig;
+            job.target = None;
+            job.metadata = Some(VideoMetadata {
+                width: 1920,
+                height: 1080,
+                hdr_type: HdrType::Sdr,
+                dv_profile: None,
+                dv_bl_compat: None,
+                hdr10_static: None,
+                hdr10_plus: false,
+                codec_name: "h264".into(),
+                frame_rate_num: 24,
+                frame_rate_den: 1,
+                duration_secs: 60.0,
+            });
+            job.generate_output_path(&crate::config::OutputConfig::default(), live);
+        }
+        if status.is_terminal() {
+            snapshot.queue.state.jobs[1].status = JobStatus::Done;
+        }
+        let job = &mut snapshot.queue.state.jobs[0];
+        job.status = status;
+        job.target = target;
+        if target.is_some() {
+            job.crf = Some(31);
+            job.output_path = Some("/n/film_vvc.mkv".into());
+        }
+        events
+            .send(ClientEvent::Snapshot(Box::new(snapshot)))
+            .unwrap();
+        app.process_client_events();
+    };
+    let vvc = VideoCodec::Vvc;
+    app.saved_config.encoder = Encoder::Vvenc;
+    feed(&mut app, 900, JobStatus::AwaitingConfig, None, vvc);
+    app.navigate_to_track_config(0);
+    let screen = draw(&mut app, 100, 30);
+    assert_shows(&app, &screen, &[Msg::VvcNotice]);
+    assert!(screen.contains("film_vvc.mkv"), "{screen}");
+    for lang in Language::ALL {
+        app.config.language = lang;
+        for hdr_type in [HdrType::Sdr, HdrType::Pq] {
+            let job = app.queue.jobs[0].metadata.as_mut().unwrap();
+            job.hdr_type = hdr_type;
+            job.hdr10_plus = hdr_type == HdrType::Pq;
+            let screen = draw(&mut app, 80, 24);
+            assert_shows(&app, &screen, &[Msg::VvcNotice, Msg::Continue]);
+            let refused = shows(&screen, t(lang, Msg::ErrExperimentalSource));
+            assert_eq!(refused, hdr_type == HdrType::Pq, "{lang:?}\n{screen}");
+        }
+    }
+    let source = app.queue.jobs[0].metadata.as_mut().unwrap();
+    (source.hdr_type, source.hdr10_plus) = (HdrType::Sdr, false);
+    app.config.language = Language::English;
+    let keys = super::track_config::track_keys(&app);
+    for (key, _) in &keys {
+        assert!(!["r", "A", "d"].contains(key), "{keys:?}");
+    }
+    for key in ['r', 'A', 'd'] {
+        crate::handle_key(&mut app, KeyCode::Char(key));
+        assert!(!app.queue.jobs[0].remux_only);
+        assert!(app.confirm_dialog.is_none() && app.dv_dialog.is_none());
+    }
+    while sent.try_recv().is_ok() {}
+    crate::handle_key(&mut app, KeyCode::Enter);
+    if app.confirm_dialog.is_some() {
+        crate::handle_key(&mut app, KeyCode::Char('y'));
+    }
+    let body = sent
+        .try_iter()
+        .find_map(|request| match request {
+            ClientRequest::SetTracks(body) => Some(body),
+            _ => None,
+        })
+        .expect("the confirmation is sent");
+    assert_eq!(body["target"], "vvc");
+    assert_eq!(body["remux_only"], false);
+    assert_eq!(body["apply_to_remaining"], false);
+
+    app.saved_config.encoder = Encoder::SvtAv1;
+    let encoding = JobStatus::Encoding { progress: 10.0 };
+    feed(&mut app, 901, encoding, Some(vvc), VideoCodec::Av1);
+    app.navigate_to_queue();
+    app.queue_cursor = 0;
+    let screen = draw(&mut app, 120, 40);
+    assert!(screen.contains("H.266 / VVC  ·  QP 31"), "{screen}");
+
+    let done = JobStatus::DoneWithVmaf { score: 97.0 };
+    feed(&mut app, 902, done, Some(vvc), VideoCodec::Av1);
+    app.navigate_to_finish();
+    let screen = draw(&mut app, 120, 40);
+    assert!(screen.contains("QP: 31"), "{screen}");
+    assert!(!screen.contains("CRF: 31"), "{screen}");
+    assert_shows(&app, &screen, &[Msg::SourceKept]);
+}

@@ -26,6 +26,8 @@ pub struct AppConfig {
     pub quality_preset: QualityPreset,
     pub quality: QualityConfig,
     pub performance: PerformanceConfig,
+    /// Experimental H.266 encoding
+    pub vvc: VvcConfig,
     /// Encoding presets per resolution tier
     pub presets: EncodingPresetsConfig,
     pub output: OutputConfig,
@@ -397,6 +399,8 @@ impl AppConfig {
         }
         self.quality.vmaf_threshold = self.quality.vmaf_threshold.clamp(0.0, 100.0);
         self.performance.svt_preset = self.performance.svt_preset.min(13);
+        self.vvc.qp = self.vvc.qp.min(Encoder::Vvenc.max_quality());
+        self.vvc.preset = self.vvc.preset.min(VvcConfig::MAX_PRESET);
         if !PerformanceConfig::valid_nvenc_preset(&self.performance.nvenc_preset) {
             self.performance.nvenc_preset = PerformanceConfig::default().nvenc_preset;
         }
@@ -472,6 +476,12 @@ impl AppConfig {
         }
         if self.performance.svt_preset > 13 {
             return Err("SVT preset must be between 0 and 13".to_string());
+        }
+        if self.vvc.qp > Encoder::Vvenc.max_quality() {
+            return Err("VVC QP must be between 0 and 63".to_string());
+        }
+        if self.vvc.preset > VvcConfig::MAX_PRESET {
+            return Err("VVC preset must be between 0 and 4".to_string());
         }
         if !PerformanceConfig::valid_nvenc_preset(&self.performance.nvenc_preset) {
             return Err("NVENC preset must be between p1 and p7".to_string());
@@ -618,6 +628,42 @@ mod tests {
 
         assert_ne!(here, there);
         assert!(!there.exists());
+    }
+
+    #[test]
+    fn vvc_config_preserves_fixed_quality() {
+        let mut config = AppConfig {
+            encoder: Encoder::Vvenc,
+            vvc: VvcConfig { qp: 31, preset: 4 },
+            ..AppConfig::default()
+        };
+        config.presets.uhd.crf = 41;
+        config.quality_preset = QualityPreset::Custom;
+        config.save().unwrap();
+        let mut loaded = AppConfig::load_existing();
+        assert_eq!(loaded.presets.uhd.crf, 41);
+        loaded.quality_preset = QualityPreset::High;
+        loaded.sanitize();
+        loaded.save().unwrap();
+        let loaded = AppConfig::load_existing();
+        assert_eq!(loaded.encoder, Encoder::Vvenc);
+        assert_eq!((loaded.vvc.qp, loaded.vvc.preset), (31, 4));
+
+        for (qp, preset, valid) in [(0, 0, true), (63, 4, true), (64, 4, false), (63, 5, false)] {
+            let config = AppConfig {
+                vvc: VvcConfig { qp, preset },
+                ..AppConfig::default()
+            };
+            assert_eq!(config.validate_settings().is_ok(), valid, "{qp} {preset}");
+        }
+
+        std::fs::write(AppConfig::config_path(), "encoder = \"SvtAv1\"\n").unwrap();
+        let (old, error) = AppConfig::read_existing().unwrap();
+        assert_eq!(error, None);
+        assert_eq!(old.vvc, VvcConfig { qp: 24, preset: 2 });
+        std::fs::write(AppConfig::config_path(), "[vvc]\nqp = \"best\"\n").unwrap();
+        let (_, error) = AppConfig::read_existing().unwrap();
+        assert!(error.is_some());
     }
 
     /// A `[presets.<tier>]` table with only some values keeps that tier's

@@ -423,6 +423,25 @@ pub(super) fn t(msg: Msg) -> &'static str {
         Msg::ErrCodecUnavailable => {
             "デーモンの FFmpeg は {container} で有効な {codec} ファイルを書き込めません。対応するビルドをインストールしてデーモンを再起動するか、別の形式を選択してください。"
         }
+        Msg::EncoderVvenc => "H.266 / VVC（実験的）",
+        Msg::CfgVvcPreset => "VVC プリセット",
+        Msg::CfgVvcQp => "VVC QP",
+        Msg::DescVvenc => {
+            "AV1 よりはるかに遅く、小さくなるとは限りません。SDR ファイルのみをエンコードし、元のファイルは削除しません。"
+        }
+        Msg::DescVvcPreset => "0 が最速、4 が最も遅く圧縮率が最高です。既定値: 2。",
+        Msg::DescVvcQp => {
+            "0 から 63 の固定品質です。小さいほど高品質でファイルが大きくなります。既定値: 24。"
+        }
+        Msg::ProbeChecking => "デーモンが FFmpeg で書き込める形式を確認しています。",
+        Msg::ProbeMissingEncoder => "デーモンの FFmpeg にはこのエンコーダーが含まれていません。",
+        Msg::ProbeDecodeFailed => {
+            "デーモンの FFmpeg はこの形式をデコードできないため、出力を検証できません。"
+        }
+        Msg::ProbeFailed => "このコンテナーでのテストエンコードがデーモンで失敗しました。",
+        Msg::VvcNotice => {
+            "実験的な H.266 / VVC エンコード: 時間がかかり、対応プレーヤーも限られます。元のファイルは常に保持されます。"
+        }
         Msg::ErrScanRunning => "別のフォルダーを再帰的にスキャン中です。",
         Msg::ErrScanDiscFirst => "取り込む前にディスクをスキャンしてください。",
         Msg::ErrAutostartLocalOnly => "自動起動はデーモンが動作するマシンでのみ変更できます。",

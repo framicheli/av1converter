@@ -18,6 +18,8 @@ pub enum Encoder {
     /// SVT-AV1 software encoder
     #[default]
     SvtAv1,
+    /// `VVenC` software encoder, which writes H.266
+    Vvenc,
 }
 
 /// The video codec a job is encoded to.
@@ -74,10 +76,14 @@ impl VideoCodec {
 }
 
 impl Encoder {
+    /// Every encoder, in the order the settings list them.
+    pub const ALL: [Self; 5] = [Self::SvtAv1, Self::Nvenc, Self::Qsv, Self::Amf, Self::Vvenc];
+
     /// The codec this encoder writes.
     pub const fn codec(self) -> VideoCodec {
         match self {
             Self::Nvenc | Self::Qsv | Self::Amf | Self::SvtAv1 => VideoCodec::Av1,
+            Self::Vvenc => VideoCodec::Vvc,
         }
     }
 
@@ -87,6 +93,7 @@ impl Encoder {
             Encoder::Qsv => "av1_qsv",
             Encoder::Amf => "av1_amf",
             Encoder::SvtAv1 => "libsvtav1",
+            Encoder::Vvenc => "libvvenc",
         }
     }
 
@@ -96,14 +103,16 @@ impl Encoder {
             Encoder::Qsv => "Quick Sync (Intel)",
             Encoder::Amf => "AMF (AMD)",
             Encoder::SvtAv1 => "SVT-AV1 (Software)",
+            Encoder::Vvenc => "H.266 / VVC (Experimental)",
         }
     }
 
-    /// Display name in the active language. Only the SVT-AV1 label carries a
-    /// translated word; the others are brand names.
+    /// Display name in the active language. The labels of the
+    /// software encoders carry a translated word; the others are brand names.
     pub fn display_name_in(self, lang: crate::i18n::Language) -> String {
         match self {
             Encoder::SvtAv1 => crate::i18n::t(lang, crate::i18n::Msg::EncoderSvtAv1).to_string(),
+            Encoder::Vvenc => crate::i18n::t(lang, crate::i18n::Msg::EncoderVvenc).to_string(),
             other => other.display_name().to_string(),
         }
     }
@@ -111,7 +120,7 @@ impl Encoder {
     /// Maximum RF/CRF quality value for this encoder
     pub const fn max_quality(self) -> u8 {
         match self {
-            Self::SvtAv1 => 63,
+            Self::SvtAv1 | Self::Vvenc => 63,
             Self::Nvenc | Self::Qsv | Self::Amf => 51,
         }
     }
@@ -221,6 +230,20 @@ pub enum ProbeStatus {
     DecodeFailed,
     TimedOut,
     Available,
+}
+
+impl ProbeStatus {
+    /// Why the output is not available, `None` when it is.
+    pub const fn problem(self) -> Option<crate::i18n::Msg> {
+        use crate::i18n::Msg;
+        match self {
+            Self::Available => None,
+            Self::Checking => Some(Msg::ProbeChecking),
+            Self::MissingEncoder => Some(Msg::ProbeMissingEncoder),
+            Self::DecodeFailed => Some(Msg::ProbeDecodeFailed),
+            Self::EncodeFailed | Self::InvalidOutput | Self::TimedOut => Some(Msg::ProbeFailed),
+        }
+    }
 }
 
 /// Which experimental outputs the daemon's `FFmpeg` produces, as probed once

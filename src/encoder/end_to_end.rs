@@ -2235,3 +2235,200 @@ fn a_source_without_a_decoder_stops_at_analysis_and_again_before_encoding() {
     assert_eq!(std::fs::read(&input).unwrap(), bytes);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// An SDR film with AV1 video, AAC, SRT subtitles, chapters and a font.
+fn make_av1_film(dir: &Path) -> PathBuf {
+    let write = |name: &str, text: &str| {
+        let path = dir.join(name);
+        std::fs::write(&path, text).unwrap();
+        path.to_string_lossy().into_owned()
+    };
+    let subtitles = write("cues.srt", "1\n00:00:00,000 --> 00:00:00,800\nHello\n\n");
+    let chapters = write(
+        "chapters.txt",
+        ";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=500\ntitle=One\n\
+         [CHAPTER]\nTIMEBASE=1/1000\nSTART=500\nEND=1000\ntitle=Two\n",
+    );
+    let font = write("font.ttf", "not really a font");
+    let film = dir.join("film.mkv");
+    ffmpeg_writes(
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=320x240:rate=24:duration=1",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=duration=1",
+            "-i",
+            &subtitles,
+            "-i",
+            &chapters,
+            "-map",
+            "0",
+            "-map",
+            "1",
+            "-map",
+            "2",
+            "-map_metadata",
+            "3",
+            "-map_chapters",
+            "3",
+            "-c:v",
+            "libsvtav1",
+            "-preset",
+            "12",
+            "-crf",
+            "20",
+            "-c:a",
+            "aac",
+            "-c:s",
+            "srt",
+            "-attach",
+            &font,
+            "-metadata:s:t",
+            "mimetype=font/ttf",
+        ],
+        &film,
+    );
+    film
+}
+
+/// How the verification of an H.266 encode is made to end.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Verification {
+    Passes,
+    Off,
+    LowScore,
+    Breaks,
+    Cancelled,
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn vvc_movies_keep_sources_for_every_verification_outcome() {
+    use super::FullEncodeResult;
+    use std::sync::{Arc, Mutex};
+    if !(DependencyStatus::check()
+        && ["libvvenc", "libsvtav1"]
+            .iter()
+            .all(|name| DependencyStatus::encoder_available(name))
+        && DependencyStatus::require_decoder("av1").is_ok()
+        && DependencyStatus::vmaf_available())
+    {
+        eprintln!("skipping: this FFmpeg cannot encode H.266, read AV1 and score VMAF");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("av1c_e2e_vvc_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let input = make_av1_film(&dir);
+    let before = std::fs::read(&input).unwrap();
+    let analysis =
+        crate::analyzer::ffprobe::analyze(input.to_str().unwrap(), &AtomicBool::new(false))
+            .unwrap();
+    assert_eq!(analysis.metadata.codec_name, "av1");
+    let selection = TrackSelection {
+        audio_indices: vec![0],
+        ..TrackSelection::default()
+    };
+
+    for (container, verification) in [
+        ("mkv", Verification::Passes),
+        ("mp4", Verification::Passes),
+        ("mkv", Verification::Off),
+        ("mkv", Verification::LowScore),
+        ("mp4", Verification::Breaks),
+        ("mkv", Verification::Cancelled),
+    ] {
+        let case = format!("{container} {verification:?}");
+        let output = dir.join(format!("out_{verification:?}.{container}"));
+        let mut config = AppConfig {
+            encoder: Encoder::Vvenc,
+            vvc: crate::config::VvcConfig { qp: 28, preset: 0 },
+            ..AppConfig::default()
+        };
+        config.quality.vmaf_enabled = verification != Verification::Off;
+        config.quality.vmaf_threshold = if verification == Verification::LowScore {
+            90.0
+        } else {
+            50.0
+        };
+        config.quality.delete_source_on_success = true;
+        config.quality.crf_mode = crate::config::CrfMode::Auto;
+
+        let subtitles = crate::tracks::selected_subtitles(&analysis.subtitle_tracks, &[0]);
+        let mut tracks = selection.resolve_for(&analysis.audio_tracks, &config.audio, &output);
+        tracks.subtitle_indices = vec![0];
+        let reports = Arc::new(Mutex::new(AutoReports::default()));
+        let (searching, crfs) = (Arc::clone(&reports), Arc::clone(&reports));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&cancel);
+        let (source, encoded) = (input.clone(), output.clone());
+        let result = super::run_encoding_pipeline(
+            input.to_str().unwrap(),
+            output.to_str().unwrap(),
+            &analysis.source_identity,
+            &analysis.metadata,
+            tracks,
+            DvMode::ToHdr10,
+            false,
+            crate::tracks::subtitle_codecs_for(&output, &subtitles),
+            false,
+            VideoCodec::Vvc,
+            &config,
+            super::PipelineHooks {
+                searching: Some(Box::new(move |percent| {
+                    searching.lock().unwrap().searching.push(percent);
+                })),
+                crf: Some(Box::new(move |value| crfs.lock().unwrap().crfs.push(value))),
+                before_vmaf: Some(Box::new(move || match verification {
+                    Verification::LowScore => replace_with_blurred_encode(&source, &encoded),
+                    Verification::Breaks => std::fs::write(&encoded, b"not a video").unwrap(),
+                    Verification::Cancelled => {
+                        flag.store(true, std::sync::atomic::Ordering::Release);
+                    }
+                    Verification::Passes | Verification::Off => {}
+                })),
+                ..super::PipelineHooks::default()
+            },
+            &cancel,
+        );
+
+        let expected = match verification {
+            Verification::Passes => matches!(
+                &result,
+                FullEncodeResult::SuccessWithVmaf { vmaf, source_deleted: false, .. }
+                    if vmaf.score >= 50.0 && vmaf.min_score >= 50.0
+            ),
+            Verification::Off => matches!(result, FullEncodeResult::Success),
+            Verification::LowScore => matches!(result, FullEncodeResult::QualityWarning { .. }),
+            Verification::Breaks => matches!(result, FullEncodeResult::VmafFailed { .. }),
+            Verification::Cancelled => matches!(result, FullEncodeResult::Cancelled),
+        };
+        assert!(expected, "{case}: {result:?}");
+        assert_eq!(std::fs::read(&input).unwrap(), before, "{case}");
+        let reports = std::mem::take(&mut *reports.lock().unwrap());
+        assert_eq!(reports.searching, Vec::<f64>::new(), "{case}");
+        assert_eq!(reports.crfs, [28], "{case}");
+
+        if matches!(verification, Verification::Passes | Verification::Off) {
+            let codecs = probe(&output, "stream=codec_name");
+            let subtitle = if container == "mp4" {
+                "mov_text"
+            } else {
+                "subrip"
+            };
+            assert_eq!(codecs[..3], ["vvc", "aac", subtitle], "{case}");
+            assert_eq!(probe(&output, "chapter=start_time").len(), 2, "{case}");
+            assert_eq!(
+                probe(&output, "stream=codec_type").contains(&"attachment".to_string()),
+                container == "mkv",
+                "{case}"
+            );
+            assert_eq!(frame_count(&output), 24, "{case}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

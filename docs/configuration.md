@@ -7,6 +7,7 @@ Use the TUI's Settings screen while the daemon is running. To edit `config.toml`
 ```toml
 language = "en"                # UI language: en, it, es, fr, de, zh, ja, ru, pt, ar (English if omitted)
 encoder = "SvtAv1"             # Selected encoder: Nvenc, Qsv, Amf, SvtAv1 (auto-detected on first run, then overridable)
+                               # Vvenc writes experimental H.266 and is never picked automatically
 quality_preset = "medium"      # Quality preset: low, medium, high, custom (new files get medium; a file without this key loads as custom)
 
 [quality]
@@ -19,8 +20,12 @@ crf_mode = "fixed"             # fixed: the presets-table value; auto: search th
 svt_preset = 4             # SVT-AV1 preset: 0 (slowest) – 13 (fastest)
 nvenc_preset = "p4"        # NVENC preset: p1 (fastest) – p7 (slowest, best quality)
 
+[vvc]                      # Only with encoder = "Vvenc"
+qp = 24                    # Fixed quality: 0 (best) – 63; quality_preset and crf_mode do not change it
+preset = 2                 # VVenC preset: 0 (fastest) – 4 (slowest)
+
 [output]
-suffix = "_av1"            # Appended to output filenames
+suffix = "_av1"            # Appended to output filenames; the default becomes _vvc for H.266
 container = "mkv"          # Output container: mkv, mp4 or webm (anything else falls back to mkv)
 same_directory = true      # Write output next to source file
 # output_directory = "/path/to/output"  # Existing directory; required when same_directory = false and for disc rips
@@ -95,7 +100,7 @@ If you edit both appearance and daemon settings, `s` saves the appearance first.
 
 **Settings screen.** The TUI hides rows that do not apply (per-tier values outside `custom`, VMAF options while VMAF is off, the presets and quality values of encoders other than the selected one, picture options that depend on one that is off). Hidden values are kept and saved. `*` marks a setting that differs from the saved one (changes in hidden rows are not marked), and the text below the list describes the highlighted setting. Remote clients see the `[daemon]` and `[disc]` blocks read-only (see [Host-level settings](daemon.md#host-level-settings)). Each time you open Settings, the TUI fetches the daemon's current settings without overwriting unsaved edits.
 
-**Dependencies.** The Dependencies view the Settings screen opens with `d` lists every prerequisite (FFmpeg/FFprobe, the HEVC, H.264 and VC-1 decoders, the SVT-AV1 encoder, VMAF, Opus, libplacebo, MakeMKV) with its installed status and the install command for the current platform. The command is copyable (`y`); nothing is installed for you. Prerequisite checks look on `PATH` only — a `makemkvcon_path` outside `PATH` is still found at rip time but shows as missing here.
+**Dependencies.** The Dependencies view the Settings screen opens with `d` lists every prerequisite (FFmpeg/FFprobe, the HEVC, H.264 and VC-1 decoders, the SVT-AV1 encoder, VMAF, Opus, libplacebo, MakeMKV, and experimental H.266 in MKV and MP4 as checked by the daemon) with its installed status and the install command for the current platform. The command is copyable (`y`); nothing is installed for you. Prerequisite checks look on `PATH` only — a `makemkvcon_path` outside `PATH` is still found at rip time but shows as missing here.
 
 **When changes apply.** Saving in the TUI updates the running daemon. The daemon reads direct edits to `config.toml` on its next start. Bind-address and port changes take effect after a daemon restart. If you change the encoder to one your FFmpeg build does not include, the save succeeds and Settings warns that encodes will fail. Encoder, quality and output changes update waiting jobs; track defaults apply only to files added after the change.
 

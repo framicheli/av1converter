@@ -291,8 +291,12 @@ fn result_lines(app: &App, job: &EncodingJob, width: usize) -> Vec<Line<'static>
         let value = format!("{} ({:.1}%)", format_file_size(bytes), percent.abs());
         lines.push(field(t(lang, label), value, color));
     }
+    if let Some(codec) = job.experimental() {
+        let codec = codec.display_name().to_owned();
+        lines.push(field(t(lang, Msg::GroupVideo), codec, p.text));
+    }
     if let Some(crf) = job.crf {
-        lines.push(field("CRF", crf.to_string(), p.text));
+        lines.push(field(job.quality_label(), crf.to_string(), p.text));
     }
     if let Some(picture) = job.picture.and_then(|picture| picture.summary(lang)) {
         lines.push(field(t(lang, Msg::GroupVideo), picture, p.text));
@@ -310,7 +314,8 @@ fn result_lines(app: &App, job: &EncodingJob, width: usize) -> Vec<Line<'static>
 }
 
 /// What happened to the source and whether it was deleted. A finished encode
-/// whose verification failed always says that its source is still there.
+/// whose verification failed, and any experimental one, always says that its
+/// source is still there.
 fn source_outcome(job: &EncodingJob, lang: Language) -> Option<(String, bool)> {
     if job.source_deleted {
         Some((t(lang, Msg::SourceFileDeleted).to_owned(), true))
@@ -319,7 +324,9 @@ fn source_outcome(job: &EncodingJob, lang: Language) -> Option<(String, bool)> {
     } else if matches!(
         job.status,
         JobStatus::QualityWarning { .. } | JobStatus::DoneVmafFailed { .. }
-    ) {
+    ) || (job.experimental().is_some()
+        && matches!(job.status, JobStatus::Done | JobStatus::DoneWithVmaf { .. }))
+    {
         Some((t(lang, Msg::SourceKept).to_owned(), false))
     } else {
         None
