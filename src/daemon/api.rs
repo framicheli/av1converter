@@ -244,7 +244,6 @@ pub fn job_tracks_set(shared: &SharedState, body: &Value) -> (u16, Value) {
 
     let mut state = lock(shared);
     let encoder = state.config.encoder;
-    let live = state.live_codec();
     let output_config = state.config.output.clone();
 
     let (selection, remux_only, dv_mode, audio_modes, subtitle_selected) = {
@@ -367,15 +366,7 @@ pub fn job_tracks_set(shared: &SharedState, body: &Value) -> (u16, Value) {
 
     let job = state.queue.job_by_id_mut(id).expect("job checked above");
     let source_dv_profile = job.metadata.as_ref().and_then(|meta| meta.dv_profile);
-    apply_track_config(
-        job,
-        selection,
-        remux_only,
-        dv_mode,
-        &output_config,
-        encoder,
-        live,
-    );
+    apply_track_config(job, selection, remux_only, dv_mode, &output_config, encoder);
 
     let mut applied = json!({
         "audio_indices": job.track_selection.audio_indices,
@@ -758,7 +749,6 @@ pub fn queue_retry(
         }
         let output = state.config.output.clone();
         let encoder = state.config.encoder;
-        let live = state.live_codec();
         let retried = accepted.len();
         let mut to_analyze = Vec::new();
         for (index, source) in accepted {
@@ -766,7 +756,7 @@ pub fn queue_retry(
             state.queue.state.uncount(index);
             let job = &mut state.queue.state.jobs[index];
             job.path = source.path;
-            if job.prepare_retry(&source.identity, &output, encoder, live) {
+            if job.prepare_retry(&source.identity, &output, encoder) {
                 to_analyze.push((id, job.path.to_string_lossy().into_owned()));
             }
         }
@@ -1508,7 +1498,7 @@ pub fn settings_post(shared: &SharedState, body: &Value, local_request: bool) ->
         let encoder = state.config.encoder;
         for job in &mut state.queue.state.jobs {
             if retargeted {
-                job.retarget(live, &output, encoder);
+                job.retarget(&output, encoder);
             } else if matches!(job.status, JobStatus::AwaitingConfig | JobStatus::Ready) {
                 job.generate_output_path(&output, live);
             }
@@ -3901,7 +3891,6 @@ mod tests {
             let (shared, ids) = awaiting(VideoCodec::Av1, Some(VideoCodec::Av1), 1);
             {
                 let mut state = lock(&shared);
-                state.codec_override = None;
                 state.deps.codecs.vvc_mp4 = ProbeStatus::DecodeFailed;
                 let job = state.queue.job_by_id_mut(ids[0]).unwrap();
                 job.metadata = Some(sdr_source());

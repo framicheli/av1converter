@@ -255,7 +255,17 @@ fn validate_av2_mp4(
     use crate::analyzer::ffprobe::run_command;
     let probe = |path: &str| {
         let mut command = Command::new("ffprobe");
-        command.args(["-v","error","-show_entries","format=format_name:stream=codec_type,codec_name,duration,nb_frames,start_time:stream_tags=DURATION","-of","json","-i",path]);
+        command.args([
+            "-v",
+            "error",
+            "-show_entries",
+            "format=format_name:stream=codec_type,codec_name,duration,nb_frames,start_time\
+             :stream_tags=DURATION",
+            "-of",
+            "json",
+            "-i",
+            path,
+        ]);
         let result = run_command(&mut command, cancel, Duration::from_secs(30)).ok()?;
         if !result.status.success() {
             return None;

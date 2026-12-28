@@ -193,9 +193,6 @@ pub struct DaemonState {
     /// Number of `snapshot_wait` calls currently sleeping between re-checks.
     #[cfg(test)]
     pub waiting_snapshots: usize,
-    /// Stands in for the codec of the configured encoder.
-    #[cfg(test)]
-    pub codec_override: Option<crate::config::VideoCodec>,
 }
 
 /// `FFmpeg` capabilities the daemon depends on.
@@ -240,8 +237,6 @@ impl DaemonState {
             started_at: Instant::now(),
             #[cfg(test)]
             waiting_snapshots: 0,
-            #[cfg(test)]
-            codec_override: None,
             encode_worker: None,
             disc_worker: None,
             shutting_down: Arc::new(AtomicBool::new(false)),
@@ -249,11 +244,13 @@ impl DaemonState {
         }
     }
 
-    /// Act as if the settings named an encoder for `codec` and every
-    /// experimental output worked.
+    /// Set an encoder for `codec` and act as if every experimental output worked.
     #[cfg(test)]
     pub fn use_codec(&mut self, codec: crate::config::VideoCodec) {
-        self.codec_override = Some(codec);
+        self.config.encoder = crate::config::Encoder::ALL
+            .into_iter()
+            .find(|encoder| encoder.codec() == codec)
+            .unwrap();
         for (codec, container) in crate::config::CodecSupport::OUTPUTS {
             let status = crate::config::ProbeStatus::Available;
             self.deps.codecs.set(codec, container, status);
@@ -262,10 +259,6 @@ impl DaemonState {
 
     /// The codec of the encoder in the settings.
     pub fn live_codec(&self) -> crate::config::VideoCodec {
-        #[cfg(test)]
-        if let Some(codec) = self.codec_override {
-            return codec;
-        }
         self.config.encoder.codec()
     }
 

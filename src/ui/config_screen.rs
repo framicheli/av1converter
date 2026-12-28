@@ -2216,10 +2216,8 @@ mod tests {
                 Msg::GroupDaemon,
                 Msg::CfgGroupDisc,
             ];
-            if matches!(encoder, Encoder::Qsv | Encoder::Amf) {
-                expected.retain(|section| *section != Msg::GroupPerformance);
-            }
-            if encoder == Encoder::SvtAv2 {
+            // These have no speed preset.
+            if matches!(encoder, Encoder::Qsv | Encoder::Amf | Encoder::SvtAv2) {
                 expected.retain(|section| *section != Msg::GroupPerformance);
             }
             // The experimental encoders have one quality value for every resolution.

@@ -319,8 +319,8 @@ impl EncodingJob {
         current: &SourceIdentity,
         output: &OutputConfig,
         encoder: Encoder,
-        live: VideoCodec,
     ) -> bool {
+        let live = encoder.codec();
         self.ended_earlier = false;
         self.crf = None;
         self.output_size = None;
@@ -342,21 +342,13 @@ impl EncodingJob {
             // write it: it is what keeps the source from being deleted.
             let dv_mode = self.dv_mode;
             let selection = std::mem::take(&mut self.track_selection);
-            apply_track_config(
-                self,
-                selection,
-                self.remux_only,
-                dv_mode,
-                output,
-                encoder,
-                live,
-            );
+            apply_track_config(self, selection, self.remux_only, dv_mode, output, encoder);
             if !confirmed {
                 self.target = target;
                 self.status = JobStatus::AwaitingConfig;
             }
             if target != Some(live) {
-                self.retarget(live, output, encoder);
+                self.retarget(output, encoder);
             }
         } else {
             self.forget_analysis();
@@ -397,11 +389,12 @@ impl EncodingJob {
         }
     }
 
-    /// Ask for a new choice of target after the codec in the settings became
-    /// `live`. A waiting job returns to track configuration with defaults for
-    /// that codec; one still being analysed only loses its target. Running
-    /// and finished jobs keep theirs.
-    pub fn retarget(&mut self, live: VideoCodec, output: &OutputConfig, encoder: Encoder) {
+    /// Ask for a new choice of target after `encoder` in the settings changed
+    /// the codec. A waiting job returns to track configuration with defaults
+    /// for the new codec; one still being analysed only loses its target.
+    /// Running and finished jobs keep theirs.
+    pub fn retarget(&mut self, output: &OutputConfig, encoder: Encoder) {
+        let live = encoder.codec();
         match self.status {
             JobStatus::Pending | JobStatus::Analyzing | JobStatus::Ripping { .. } => {
                 self.target = None;
@@ -844,8 +837,8 @@ fn mapped_selection(
     }
 }
 
-/// Store one job's track choices and options, bind it to `live` and mark it
-/// ready.
+/// Store one job's track choices and options, bind it to the codec of
+/// `encoder` and mark it ready.
 pub(crate) fn apply_track_config(
     job: &mut EncodingJob,
     selection: TrackSelection,
@@ -853,8 +846,8 @@ pub(crate) fn apply_track_config(
     dv_mode: Option<DvMode>,
     output: &OutputConfig,
     encoder: Encoder,
-    live: VideoCodec,
 ) {
+    let live = encoder.codec();
     job.target = Some(live);
     job.track_selection = selection;
     job.remux_only = remux_only;
@@ -909,15 +902,7 @@ pub fn apply_to_remaining(
             });
         // Remux is decided per file at analysis time from its own codec.
         let target_remux = job.remux_only;
-        apply_track_config(
-            job,
-            selection,
-            target_remux,
-            target_dv,
-            output,
-            encoder,
-            VideoCodec::Av1,
-        );
+        apply_track_config(job, selection, target_remux, target_dv, output, encoder);
         applied += 1;
     }
     applied
@@ -1592,7 +1577,7 @@ mod tests {
             waiting("/tmp/av1c-none/Movie.mp4", "h264"),
         ];
         for job in &mut jobs {
-            job.retarget(VideoCodec::Av2, &OutputConfig::default(), Encoder::SvtAv1);
+            job.retarget(&OutputConfig::default(), Encoder::SvtAv2);
         }
         make_output_paths_unique(&mut jobs);
         assert_eq!(
@@ -1608,15 +1593,15 @@ mod tests {
         job.status = JobStatus::Ready;
         assert!(job.remux_only);
 
-        for (live, remux, name) in [
-            (VideoCodec::Vvc, false, "/tmp/Movie_vvc.mkv"),
-            (VideoCodec::Av2, false, "/tmp/Movie_av2.mp4"),
-            (VideoCodec::Av1, true, "/tmp/Movie_remux.mkv"),
+        for (encoder, remux, name) in [
+            (Encoder::Vvenc, false, "/tmp/Movie_vvc.mkv"),
+            (Encoder::SvtAv2, false, "/tmp/Movie_av2.mp4"),
+            (Encoder::SvtAv1, true, "/tmp/Movie_remux.mkv"),
         ] {
-            job.retarget(live, &output, Encoder::SvtAv1);
-            assert!(matches!(job.status, JobStatus::AwaitingConfig), "{live:?}");
-            assert_eq!(job.target, None, "{live:?}");
-            assert_eq!(job.remux_only, remux, "{live:?}");
+            job.retarget(&output, encoder);
+            assert!(matches!(job.status, JobStatus::AwaitingConfig), "{encoder}");
+            assert_eq!(job.target, None, "{encoder}");
+            assert_eq!(job.remux_only, remux, "{encoder}");
             assert_eq!(job.output_path, Some(PathBuf::from(name)));
         }
     }
@@ -1630,7 +1615,7 @@ mod tests {
         ] {
             let mut job = waiting("/tmp/Movie.mkv", "h264");
             job.status = status.clone();
-            job.retarget(VideoCodec::Vvc, &OutputConfig::default(), Encoder::SvtAv1);
+            job.retarget(&OutputConfig::default(), Encoder::Vvenc);
             assert_eq!(job.target, Some(VideoCodec::Av1));
             assert_eq!(job.output_path, Some(PathBuf::from("/tmp/Movie_av1.mkv")));
             assert_eq!(
@@ -1648,7 +1633,7 @@ mod tests {
         std::fs::write(&path, b"video").unwrap();
         let identity = SourceIdentity::from_path(&path).unwrap();
         let output = OutputConfig::default();
-        let retried = |target, live, named: bool| {
+        let retried = |target, encoder, named: bool| {
             let mut job = waiting(path.to_str().unwrap(), "h264");
             job.source_identity = Some(identity.clone());
             job.target = target;
@@ -1656,23 +1641,26 @@ mod tests {
             job.status = JobStatus::Error {
                 message: String::new(),
             };
-            assert!(!job.prepare_retry(&identity, &output, Encoder::SvtAv1, live));
+            assert!(!job.prepare_retry(&identity, &output, encoder));
             (matches!(job.status, JobStatus::Ready), job.target)
         };
         let (av1, vvc) = (VideoCodec::Av1, VideoCodec::Vvc);
 
-        assert_eq!(retried(Some(av1), av1, true), (true, Some(av1)));
-        assert_eq!(retried(Some(vvc), vvc, true), (true, Some(vvc)));
+        assert_eq!(retried(Some(av1), Encoder::SvtAv1, true), (true, Some(av1)));
+        assert_eq!(retried(Some(vvc), Encoder::Vvenc, true), (true, Some(vvc)));
         // Never confirmed, unbound, or bound to another codec.
-        assert_eq!(retried(Some(av1), av1, false), (false, Some(av1)));
-        assert_eq!(retried(None, vvc, true), (false, None));
-        assert_eq!(retried(Some(av1), vvc, true), (false, None));
-        assert_eq!(retried(Some(vvc), av1, true), (false, None));
+        assert_eq!(
+            retried(Some(av1), Encoder::SvtAv1, false),
+            (false, Some(av1))
+        );
+        assert_eq!(retried(None, Encoder::Vvenc, true), (false, None));
+        assert_eq!(retried(Some(av1), Encoder::Vvenc, true), (false, None));
+        assert_eq!(retried(Some(vvc), Encoder::SvtAv1, true), (false, None));
 
         // A replaced source needs a new analysis and a new choice.
         let mut replaced = waiting(path.to_str().unwrap(), "h264");
         replaced.target = Some(vvc);
-        assert!(replaced.prepare_retry(&identity, &output, Encoder::SvtAv1, vvc));
+        assert!(replaced.prepare_retry(&identity, &output, Encoder::Vvenc));
         assert!(matches!(replaced.status, JobStatus::Analyzing));
         assert_eq!(replaced.target, None);
         let _ = std::fs::remove_dir_all(&dir);

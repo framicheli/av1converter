@@ -398,51 +398,41 @@ fn probe_sample(
             encode.args(["testsrc2=size=320x240:rate=24", "-frames:v", "4"]);
         }
         run(encode.args(encoder).arg(sample), ProbeStatus::EncodeFailed)?;
-        if codec == VideoCodec::Av2 {
-            let written = run(
-                Command::new(ffprobe)
-                    .args([
-                        "-v",
-                        "error",
-                        "-count_frames",
-                        "-show_entries",
-                        "stream=codec_name,nb_read_frames:format=format_name",
-                        "-of",
-                        "csv=p=0",
-                    ])
-                    .arg(sample),
-                ProbeStatus::InvalidOutput,
-            )?;
-            if !av2_probe_matches(&written) {
-                return Err(ProbeStatus::InvalidOutput);
-            }
-            return run(
-                Command::new(ffmpeg)
-                    .args(["-nostdin", "-v", "error", "-xerror", "-i"])
-                    .arg(sample)
-                    .args(["-map", "0:V:0", "-map", "0:a:0", "-f", "null", "-"]),
-                ProbeStatus::DecodeFailed,
-            )
-            .map(|_| ());
+        let is_av2 = codec == VideoCodec::Av2;
+        let mut identify = Command::new(ffprobe);
+        identify.args(["-v", "error", "-of", "csv=p=0"]);
+        if is_av2 {
+            identify.args([
+                "-count_frames",
+                "-show_entries",
+                "stream=codec_name,nb_read_frames:format=format_name",
+            ]);
+        } else {
+            identify.args([
+                "-select_streams",
+                "V:0",
+                "-show_entries",
+                "stream=codec_name",
+            ]);
         }
-        let written = run(
-            Command::new(ffprobe)
-                .args(["-v", "error", "-select_streams", "V:0"])
-                .args(["-show_entries", "stream=codec_name", "-of", "csv=p=0"])
-                .arg(sample),
-            ProbeStatus::InvalidOutput,
-        )?;
-        if written.trim_ascii() != b"vvc" {
+        let written = run(identify.arg(sample), ProbeStatus::InvalidOutput)?;
+        let matches = if is_av2 {
+            av2_probe_matches(&written)
+        } else {
+            written.trim_ascii() == b"vvc"
+        };
+        if !matches {
             return Err(ProbeStatus::InvalidOutput);
         }
-        run(
-            Command::new(ffmpeg)
-                .args(["-nostdin", "-v", "error", "-xerror", "-i"])
-                .arg(sample)
-                .args(["-map", "0:V:0", "-f", "null", "-"]),
-            ProbeStatus::DecodeFailed,
-        )
-        .map(|_| ())
+        let mut decode = Command::new(ffmpeg);
+        decode
+            .args(["-nostdin", "-v", "error", "-xerror", "-i"])
+            .arg(sample)
+            .args(["-map", "0:V:0"]);
+        if is_av2 {
+            decode.args(["-map", "0:a:0"]);
+        }
+        run(decode.args(["-f", "null", "-"]), ProbeStatus::DecodeFailed)
     };
     check().err().unwrap_or(ProbeStatus::Available)
 }

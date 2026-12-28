@@ -503,7 +503,7 @@ fn restore_state(
     let live = state.live_codec();
     for job in &mut restored.state.jobs {
         if job.target != Some(live) {
-            job.retarget(live, &state.config.output, state.config.encoder);
+            job.retarget(&state.config.output, state.config.encoder);
         }
     }
     state.queue = state::DaemonQueue::from_persisted(restored);
@@ -2300,7 +2300,7 @@ pub(crate) mod tests {
             state.use_codec(VideoCodec::Vvc);
             let output = state.config.output.clone();
             for job in &mut state.queue.state.jobs {
-                job.retarget(VideoCodec::Vvc, &output, crate::config::Encoder::SvtAv1);
+                job.retarget(&output, crate::config::Encoder::Vvenc);
                 assert_eq!(job.target, None);
             }
             let jobs = &state.queue.state.jobs;
