@@ -39,7 +39,7 @@
 - Settings warns that turning on **Behind a reverse proxy** makes the Daemon and Disc settings read-only in the terminal too, and says how to undo it.
 - Settings says that **Run at Startup** applies immediately, without saving.
 - All terminal sessions share the daemon’s queue. Leaving track configuration keeps the job waiting, and closing a terminal leaves staged rips intact.
-- Building from source now requires Rust 1.101.
+- Building from source now requires Rust 1.100.
 - `av1converter --start`, `--status` and `--install-service` print the bare listening address; no printed URL carries the access token any more.
 
 ### Fixed

@@ -49,7 +49,7 @@ AV1Converter chooses quality settings from each file's resolution and HDR format
 ## Quick start
 
 ```bash
-cargo install av1converter     # or brew, nix, AUR, .deb/.rpm: see Installation
+cargo install av1converter     # or brew, nix, .deb/.rpm: see Installation
 av1converter                   # open the terminal UI
 ```
 
@@ -117,12 +117,11 @@ vulkaninfo --summary                             # Vulkan driver (DV profile 5 o
 | Cargo                          | `cargo install av1converter`                                                                                                     |
 | Homebrew (macOS, x86_64 Linux) | `brew tap framicheli/tap && brew install av1converter`                                                                           |
 | Nix                            | `nix profile install github:framicheli/av1converter`                                                                             |
-| Arch Linux (AUR)               | `git clone https://aur.archlinux.org/av1converter.git && cd av1converter && makepkg -si`                                         |
 | Debian / Ubuntu                | `sudo apt install ./av1converter_VERSION_amd64.deb` from the [release page](https://github.com/framicheli/av1converter/releases) |
 | Fedora                         | `sudo dnf install ./av1converter-VERSION-1.x86_64.rpm` (needs RPM Fusion)                                                        |
 | Binary or source               | Download from the [release page](https://github.com/framicheli/av1converter/releases), or `cargo build --release`                |
 
-See [docs/installation.md](docs/installation.md) for details and for uninstalling (`av1converter --purge` removes configuration and daemon state). Building from source requires Rust 1.101 or later.
+See [docs/installation.md](docs/installation.md) for details and for uninstalling (`av1converter --purge` removes configuration and daemon state). Building from source requires Rust 1.100 or later.
 
 ## Usage
 

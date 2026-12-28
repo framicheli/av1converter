@@ -771,7 +771,7 @@ fn the_exit_prompt_names_everything_that_would_be_lost() {
     let mut app = crate::app::tests::empty_app();
     app.confirm_dialog = Some((ConfirmAction::ExitApp, false));
     app.session.pending = vec![EncodingJob::new("a.mkv".into())];
-    let text = draw(&mut app, 100, 30);
+    let text = draw_dialog(&app, 100, 30);
     assert_shows(&app, &text, &[Msg::ExitAppPrompt]);
     app.config.output.suffix = "_changed".into();
     for lang in Language::ALL {

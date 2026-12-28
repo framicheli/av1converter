@@ -3030,7 +3030,8 @@ pub(crate) mod tests {
 
         // Opening a subfolder starts at the top.
         app.enter_directory();
-        assert_eq!(browsed(&sent), [("/m/Films".to_string(), false)]);
+        let films = Path::new("/m").join("Films").display().to_string();
+        assert_eq!(browsed(&sent), [(films, false)]);
         list_folder(&mut app, &events, "/m/Films", &["Films", "Films2"]);
         assert_eq!(app.explorer_index, 0);
 
@@ -3205,7 +3206,8 @@ pub(crate) mod tests {
         assert_eq!(browsed(&sent), [("/m".to_string(), true)]);
         reply(&mut app, &events, RequestKind::Browse, Ok(json!({})));
         app.enter_directory();
-        assert_eq!(browsed(&sent), [("/m/Films".to_string(), true)]);
+        let films = Path::new("/m").join("Films").display().to_string();
+        assert_eq!(browsed(&sent), [(films, true)]);
     }
 
     fn reviewed(app: &App) -> Vec<String> {

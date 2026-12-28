@@ -2,7 +2,7 @@
 name = "av1converter"
 version = "4.0.0"
 edition = "2024"
-rust-version = "1.101"
+rust-version = "1.100"
 description = "Batch convert video files to AV1 with FFmpeg, from a terminal UI backed by a persistent daemon"
 license = "MIT"
 repository = "https://github.com/framicheli/av1converter"

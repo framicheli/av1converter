@@ -4,7 +4,7 @@
 
 ## Cargo
 
-Installing with Cargo or building from source requires Rust 1.101 or later.
+Installing with Cargo or building from source requires Rust 1.100 or later.
 
 ```bash
 cargo install av1converter
@@ -34,20 +34,6 @@ brew install av1converter
 
 The formula lives in [framicheli/homebrew-tap](https://github.com/framicheli/homebrew-tap) and is updated automatically by the release workflow.
 
-## Arch Linux (AUR)
-
-Once the package is available in the AUR, install it with:
-
-```bash
-git clone https://aur.archlinux.org/av1converter.git
-cd av1converter
-makepkg -si
-```
-
-For maintainers: register a dedicated SSH public key on the AUR account that will maintain `av1converter`. Store the matching private key as the GitHub Actions secret `AUR_SSH_PRIVATE_KEY`. Without it, the release workflow skips AUR publication.
-
-After a GitHub release, the workflow generates `PKGBUILD` and `.SRCINFO` from the tagged version in `Cargo.toml`. The first push creates the AUR package if the name is available. To retry, run **Release** from `main` for the same published version. This also retries Homebrew and crates.io. The AUR step leaves equal or newer versions alone.
-
 ## Debian, Ubuntu, and Fedora
 
 Download the package for your release from the [release page](https://github.com/framicheli/av1converter/releases), then install it:
@@ -66,7 +52,7 @@ Download the archive for your platform from the [release page](https://github.co
 - **Linux and macOS:** Extract the `.tar.gz` archive, rename the executable to `av1converter` and put it in a directory on your `PATH`.
 - **Windows x64:** Extract `av1converter-x86_64-pc-windows-msvc.exe.zip`. Rename the extracted file to `av1converter.exe` and add its folder to your user `Path`. Open a new PowerShell window and run `av1converter --version`. Make sure `ffmpeg.exe` and `ffprobe.exe` are also on your `Path`.
 
-To build from source with Rust 1.101 or later:
+To build from source with Rust 1.100 or later:
 
 ```bash
 git clone https://github.com/framicheli/av1converter.git
@@ -94,7 +80,6 @@ Then use the same tool that installed it:
 cargo uninstall av1converter
 nix profile remove av1converter
 brew uninstall av1converter
-sudo pacman -R av1converter
 sudo apt remove av1converter
 sudo dnf remove av1converter
 ```
