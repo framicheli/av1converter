@@ -1089,6 +1089,124 @@ fn can_run_picture_pipeline() -> bool {
         && DependencyStatus::vmaf_available()
 }
 
+/// Runs `ffmpeg` with `args`, writing `output`.
+fn ffmpeg_writes(args: &[&str], output: &Path) {
+    let built = Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y"])
+        .args(args)
+        .arg(output)
+        .status()
+        .is_ok_and(|status| status.success());
+    assert!(built, "ffmpeg writes {}", output.display());
+}
+
+/// A two-second near-lossless 23.976 fps clip, whose frames do not fall on
+/// whole milliseconds.
+fn write_film_rate_source(path: &Path) {
+    let clip = "testsrc2=size=320x240:rate=24000/1001:duration=2";
+    ffmpeg_writes(
+        &[
+            "-f", "lavfi", "-i", clip, "-c:v", "libx264", "-crf", "4", "-pix_fmt", "yuv420p",
+        ],
+        path,
+    );
+}
+
+/// The VMAF score of `encoded` against `source`, or a stretch of it.
+fn sdr_score(
+    source: &Path,
+    encoded: &Path,
+    window: Option<&crate::verifier::Window>,
+) -> crate::verifier::VmafResult {
+    let outcome = crate::verifier::calculate_vmaf(
+        source,
+        encoded,
+        window,
+        HdrType::Sdr,
+        320,
+        240,
+        &crate::analyzer::picture::PictureFilter::default(),
+        &AtomicBool::new(false),
+    );
+    match outcome {
+        Ok(crate::verifier::VmafOutcome::Scored(score)) => score,
+        _ => panic!("VMAF scores {}", encoded.display()),
+    }
+}
+
+/// Matroska rounds timestamps to the millisecond and MP4 does not, and a
+/// sample starts between two frames. Neither may pair a frame with its
+/// neighbour.
+#[test]
+fn vmaf_pairs_the_same_frames_across_containers_and_samples() {
+    if !can_run_picture_pipeline() {
+        eprintln!("skipped: ffmpeg lacks libsvtav1, libx264 or libvmaf");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("av1c_pairing_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let sample = crate::verifier::Window {
+        start_secs: 0.345,
+        length_secs: 1.0,
+    };
+
+    for source_container in ["mkv", "mp4"] {
+        let source = dir.join(format!("source.{source_container}"));
+        write_film_rate_source(&source);
+        for output_container in ["mkv", "mp4"] {
+            for window in [None, Some(&sample)] {
+                let output = dir.join(format!("output.{output_container}"));
+                let input = source.to_string_lossy();
+                let stretch = window.map_or_else(Vec::new, |w| w.input_args().to_vec());
+                let mut args: Vec<&str> = stretch.iter().map(String::as_str).collect();
+                args.extend(["-i", &input, "-fps_mode", "passthrough"]);
+                args.extend(["-c:v", "libx264", "-crf", "12"]);
+                ffmpeg_writes(&args, &output);
+
+                let score = sdr_score(&source, &output, window);
+                assert!(
+                    score.meets_threshold(90.0),
+                    "{source_container} to {output_container}, sampled: {}: {score}",
+                    window.is_some()
+                );
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn vmaf_fails_an_output_that_lost_its_first_frame() {
+    if !can_run_picture_pipeline() {
+        eprintln!("skipped: ffmpeg lacks libsvtav1, libx264 or libvmaf");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("av1c_shifted_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("source.mkv");
+    write_film_rate_source(&source);
+    let output = dir.join("output.mkv");
+    let input = source.to_string_lossy();
+    ffmpeg_writes(
+        &[
+            "-i",
+            &input,
+            "-vf",
+            "trim=start_frame=1,setpts=PTS-STARTPTS",
+            "-fps_mode",
+            "passthrough",
+            "-c:v",
+            "libx264",
+            "-crf",
+            "12",
+        ],
+        &output,
+    );
+
+    assert!(!sdr_score(&source, &output, None).meets_threshold(90.0));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Runs the full pipeline with source deletion on and `video` as the picture
 /// settings, on a fixture built by [`make_picture_fixture`].
 fn run_picture_pipeline(

@@ -44,6 +44,7 @@
 
 ### Fixed
 
+- VMAF no longer compares frames with their neighbours when the source and output store timestamps differently, such as an MP4 source converted to MKV, or when automatic CRF scores a sample of a 23.976 fps film. Good encodes scored too low, which caused false quality warnings, kept sources whose encodes should have passed and made automatic CRF choose larger files than needed.
 - Cycling **Quality Preset** in Settings no longer replaces your custom values. Returning to Custom restores them until you close the terminal UI.
 - Track choices you have not confirmed are kept when you switch files, return to the queue or the daemon refuses them. Before, the next update from the daemon discarded them.
 - In the file picker, `Enter` adds only the files marked with `Space`. It no longer adds the highlighted file as well.

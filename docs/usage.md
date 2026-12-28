@@ -117,7 +117,7 @@ DVDs are often interlaced or telecined, and many films carry black bars. The **P
 
 Detection runs when each encode starts. Its result, such as "cropped to 720×432, deinterlaced" or "inverse telecined", is shown on the job's queue row and on the Finish screen. Remuxes, encodes that keep Dolby Vision, and tone-mapped profile 5 encodes are never cropped or deinterlaced. If detection fails, the file is encoded unchanged and the log says why.
 
-VMAF scores the output against the source cropped and deinterlaced in exactly the same way. After inverse telecine, frames are paired by position, since the dropped frames change the timestamps. A passing score shows that the encode matches the processed picture. It cannot show that the crop or deinterlace itself was right, so such a source is kept unless `delete_processed_source` is on (see [Source deletion](#source-deletion)).
+VMAF scores the output against the source cropped and deinterlaced in exactly the same way. Frames are paired by nearest timestamp. After inverse telecine they are paired by position instead, since the dropped frames change the timestamps. A passing score shows that the encode matches the processed picture. It cannot show that the crop or deinterlace itself was right, so such a source is kept unless `delete_processed_source` is on (see [Source deletion](#source-deletion)).
 
 ## Dolby Vision handling
 

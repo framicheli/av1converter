@@ -129,8 +129,8 @@ fn vmaf_failure(stderr: String) -> AppError {
 
 /// The `-lavfi` graph that scores input 1 against input 0. The reference
 /// passes through `picture` first, the same crop and deinterlace the encode
-/// applied. Frames are paired by timestamp, or by position when `picture`
-/// drops frames.
+/// applied. Frames are paired by nearest timestamp, since containers round
+/// timestamps differently, or by position when `picture` drops frames.
 fn vmaf_graph(
     log_path: &str,
     n_threads: usize,
@@ -148,7 +148,7 @@ fn vmaf_graph(
     format!(
         "[0:V]{reference}format=yuv420p10le,{align}[ref];\
          [1:V]format=yuv420p10le,{align}[dist];\
-         [dist][ref]libvmaf=log_path={}:log_fmt=json:n_threads={n_threads}:n_subsample=10{model_suffix}",
+         [dist][ref]libvmaf=log_path={}:log_fmt=json:n_threads={n_threads}:n_subsample=10:ts_sync_mode=nearest{model_suffix}",
         escape_filter_value(log_path),
     )
 }
@@ -414,12 +414,13 @@ mod tests {
     }
 
     #[test]
-    fn an_unprocessed_reference_is_paired_by_timestamp() {
+    fn an_unprocessed_reference_is_paired_by_nearest_timestamp() {
         assert_eq!(
             vmaf_graph("/tmp/v.json", 4, "", &PictureFilter::default()),
             "[0:V]format=yuv420p10le,setpts=PTS-STARTPTS[ref];\
              [1:V]format=yuv420p10le,setpts=PTS-STARTPTS[dist];\
-             [dist][ref]libvmaf=log_path=/tmp/v.json:log_fmt=json:n_threads=4:n_subsample=10"
+             [dist][ref]libvmaf=log_path=/tmp/v.json:log_fmt=json:n_threads=4:\
+             n_subsample=10:ts_sync_mode=nearest"
         );
     }
 
@@ -447,7 +448,7 @@ mod tests {
              format=yuv420p10le,setpts=PTS-STARTPTS[ref];\
              [1:V]format=yuv420p10le,setpts=PTS-STARTPTS[dist];\
              [dist][ref]libvmaf=log_path=/tmp/v.json:log_fmt=json:n_threads=2:\
-             n_subsample=10:model='version=vmaf_v0.6.1neg'"
+             n_subsample=10:ts_sync_mode=nearest:model='version=vmaf_v0.6.1neg'"
         );
     }
 
