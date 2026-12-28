@@ -113,6 +113,19 @@ impl EncodingParams {
         }
     }
 
+    /// HDR10 static metadata to write, which makes PQ output true HDR10
+    /// rather than bare PQ. Only the software encoders write it; hardware ones
+    /// get just the color tags. Applies to native HDR10 sources and to DV
+    /// sources in both modes. An SDR base layer (profile 8.2) gets none, nor
+    /// does an HLG one (8.4) in H.266.
+    fn written_hdr10_static(&self) -> Option<&Hdr10StaticMetadata> {
+        self.hdr10_static.as_ref().filter(|_| {
+            matches!(self.hdr_type, HdrType::Pq | HdrType::DolbyVision)
+                && self.dv_bl_compat != Some(2)
+                && (self.dv_bl_compat != Some(4) || self.encoder != Encoder::Vvenc)
+        })
+    }
+
     /// Dolby Vision source that keeps its RPU in the AV1 output (profile 10)
     fn keeps_dolby_vision(&self) -> bool {
         self.hdr_type == HdrType::DolbyVision && self.dv_mode == DvMode::KeepDolbyVision
@@ -338,14 +351,7 @@ fn get_svtav1_params(params: &EncodingParams) -> Vec<String> {
         "tune=0:film-grain=0:enable-overlays=1:scd=1:enable-tf=1".to_string()
     };
 
-    // HDR10 static metadata, which makes PQ output true HDR10 rather than
-    // bare PQ. SVT-AV1 only: hardware encoders get the color tags below but no
-    // mastering / MaxCLL SEI (see docs/usage.md). Applies to native HDR10 sources and
-    // to DV sources in both modes. An SDR base layer (profile 8.2) gets none.
-    if matches!(params.hdr_type, HdrType::Pq | HdrType::DolbyVision)
-        && params.dv_bl_compat != Some(2)
-        && let Some(ref hdr10) = params.hdr10_static
-    {
+    if let Some(hdr10) = params.written_hdr10_static() {
         use std::fmt::Write;
         let _ = write!(
             svt_params,
@@ -401,14 +407,19 @@ fn get_nvenc_params(params: &EncodingParams) -> Vec<String> {
     ]
 }
 
-/// Constant QP; `VVenC` has no CRF.
+/// Constant QP; `VVenC` has no CRF. `FFmpeg` hands it no HDR10 static metadata,
+/// so that is set here to reach the video stream and not just the container.
 fn get_vvenc_params(params: &EncodingParams) -> Vec<String> {
-    vec![
+    let mut args = vec![
         "-qp".to_string(),
         params.crf.to_string(),
         "-preset".to_string(),
         params.vvenc_preset.to_string(),
-    ]
+    ];
+    if let Some(hdr10) = params.written_hdr10_static() {
+        args.extend(["-vvenc-params".to_string(), hdr10.vvenc_params()]);
+    }
+    args
 }
 
 fn get_qsv_params(params: &EncodingParams) -> Vec<String> {
@@ -470,12 +481,23 @@ fn build_video_filter(params: &EncodingParams) -> String {
     if params.needs_dv_tonemap() {
         // Profile 5: apply the DV RPU and convert IPT-PQ-c2 to PQ/BT.2020.
         // libplacebo consumes the per-frame DV metadata during conversion.
-        return "libplacebo=colorspace=bt2020nc:color_primaries=bt2020:\
-                color_trc=smpte2084:format=yuv420p10le"
-            .to_string();
+        let range = if params.encoder == Encoder::Vvenc {
+            ":range=tv"
+        } else {
+            ""
+        };
+        return format!(
+            "libplacebo=colorspace=bt2020nc:color_primaries=bt2020:\
+             color_trc=smpte2084{range}:format=yuv420p10le"
+        );
     }
 
     let mut filters: Vec<String> = params.picture_chain().into_iter().collect();
+    // FFmpeg's libvvenc does not signal full range, so H.266 is always
+    // written in limited range.
+    if params.encoder == Encoder::Vvenc {
+        filters.push("scale=out_range=tv".to_string());
+    }
     filters.push("format=yuv420p10le".to_string());
 
     // Cross-compatible profiles (7/8) have a PQ or HLG (8.4) BT.2020 base
@@ -587,12 +609,110 @@ mod tests {
         assert_eq!(arg_after(&args, "-preset").as_deref(), Some("4"));
         assert_eq!(
             arg_after(&args, "-vf").as_deref(),
-            Some("crop=1920:800:0:140,format=yuv420p10le")
+            Some("crop=1920:800:0:140,scale=out_range=tv,format=yuv420p10le")
         );
         assert_eq!(args.iter().filter(|arg| *arg == "0:V:0").count(), 1);
         for flag in ["-crf", "-svtav1-params", "-cq", "-init_hw_device", "copy"] {
             assert!(!args.iter().any(|arg| arg == flag), "{flag}: {args:?}");
         }
+    }
+
+    fn hdr10_static() -> Hdr10StaticMetadata {
+        Hdr10StaticMetadata {
+            red: (0.68, 0.32),
+            green: (0.265, 0.69),
+            blue: (0.15, 0.06),
+            white_point: (0.3127, 0.329),
+            max_luminance: 1000.0,
+            min_luminance: 0.0001,
+            max_cll: 1000,
+            max_fall: 400,
+        }
+    }
+
+    #[test]
+    fn vvc_hdr_keeps_static_metadata_and_transfer() {
+        let written = Some(hdr10_static().vvenc_params());
+        for (hdr_type, hdr10, trc, expected) in [
+            (HdrType::Pq, Some(hdr10_static()), "smpte2084", written),
+            (HdrType::Pq, None, "smpte2084", None),
+            (HdrType::Hlg, None, "arib-std-b67", None),
+        ] {
+            let mut params = dv_params(Encoder::Vvenc, DvMode::ToHdr10, None);
+            params.hdr_type = hdr_type;
+            params.hdr10_static = hdr10;
+            let args = build_ffmpeg_args(&params);
+            assert_eq!(arg_after(&args, "-vvenc-params"), expected, "{hdr_type:?}");
+            assert_eq!(arg_after(&args, "-color_trc").as_deref(), Some(trc));
+            assert_eq!(
+                arg_after(&args, "-color_primaries").as_deref(),
+                Some("bt2020")
+            );
+        }
+    }
+
+    #[test]
+    fn vvc_dolby_vision_uses_its_base_layer() {
+        let written = Some(hdr10_static().vvenc_params());
+        for (profile, compat, trc, expected) in [
+            (7, Some(6), "smpte2084", written.clone()),
+            (8, Some(1), "smpte2084", written.clone()),
+            (8, Some(2), "bt709", None),
+            (8, Some(4), "arib-std-b67", None),
+            (5, Some(0), "smpte2084", written),
+        ] {
+            let source = VideoMetadata {
+                width: 3840,
+                height: 2160,
+                hdr_type: HdrType::DolbyVision,
+                dv_profile: Some(profile),
+                dv_bl_compat: compat,
+                hdr10_static: Some(hdr10_static()),
+                hdr10_plus: false,
+                codec_name: "hevc".to_string(),
+                frame_rate_num: 24,
+                frame_rate_den: 1,
+                duration_secs: 60.0,
+            };
+            let config = AppConfig {
+                encoder: Encoder::Vvenc,
+                ..AppConfig::default()
+            };
+            let params = EncodingParams::from_metadata(
+                "in.mkv",
+                "out.mkv",
+                &source,
+                &config,
+                OutputTracks::default(),
+                DvMode::KeepDolbyVision,
+                false,
+                Vec::new(),
+            );
+            let args = build_ffmpeg_args(&params);
+            let case = format!("profile {profile} {compat:?}");
+            assert_eq!(arg_after(&args, "-vvenc-params"), expected, "{case}");
+            assert_eq!(arg_after(&args, "-color_trc").as_deref(), Some(trc));
+            assert!(!args.iter().any(|arg| arg == "-dolbyvision"), "{case}");
+            let filter = arg_after(&args, "-vf").unwrap();
+            assert_eq!(filter.contains("libplacebo"), profile == 5, "{case}");
+            assert!(filter.contains(&format!("color_trc={trc}")), "{case}");
+            assert!(filter.contains("range=tv"), "{case}");
+        }
+    }
+
+    /// AV1 output of an HLG base layer keeps the mastering metadata it has
+    /// always had.
+    #[test]
+    fn av1_hlg_base_layer_keeps_its_mastering_metadata() {
+        let mut params = dv_params(Encoder::SvtAv1, DvMode::ToHdr10, Some(8));
+        params.dv_bl_compat = Some(4);
+        params.hdr10_static = Some(hdr10_static());
+        let args = build_ffmpeg_args(&params);
+        let svt = arg_after(&args, "-svtav1-params").unwrap();
+        assert!(
+            svt.contains(":mastering-display=G(0.26500,0.69000)"),
+            "{svt}"
+        );
     }
 
     #[test]

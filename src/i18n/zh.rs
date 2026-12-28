@@ -296,7 +296,7 @@ pub(super) fn t(msg: Msg) -> &'static str {
         Msg::DeleteHdr10PlusSourceWarning => {
             "AV1 输出不包含 HDR10+ 动态元数据。删除源文件会使其永久丢失。"
         }
-        Msg::Hdr10PlusDroppedHint => "HDR10+ 动态元数据不会带入 AV1 输出。",
+        Msg::Hdr10PlusDroppedHint => "HDR10+ 动态元数据不会带入输出文件。",
         Msg::InverseTelecineHint => {
             "胶转视影片（NTSC DVD）恢复为原始帧，而不是去隔行。需要开启去隔行。"
         }
@@ -380,7 +380,7 @@ pub(super) fn t(msg: Msg) -> &'static str {
         Msg::ErrJobNotEditable => "该文件正在编码或已完成。",
         Msg::ErrTargetChanged => "设置中的输出编解码器已更改。编码前请重新检查此文件。",
         Msg::ErrExperimentalSource => {
-            "实验性编解码器只能编码并非从光盘提取的 SDR 视频。请在设置中为此文件选择 AV1 编码器。"
+            "H.266 不支持光盘标题、仅转封装或此类杜比视界。请在设置中为此文件选择 AV1 编码器。"
         }
         Msg::ErrExperimentalDisc => {
             "光盘标题只能编码为 AV1。请先完成或移除它们，再选择实验性编解码器；如需提取光盘，请选择 AV1 编码器。"
@@ -394,7 +394,7 @@ pub(super) fn t(msg: Msg) -> &'static str {
         Msg::EncoderVvenc => "H.266 / VVC（实验性）",
         Msg::CfgVvcPreset => "VVC 预设",
         Msg::CfgVvcQp => "VVC QP",
-        Msg::DescVvenc => "比 AV1 慢得多，且只是有时更小。仅编码 SDR 文件，绝不删除源文件。",
+        Msg::DescVvenc => "比 AV1 慢得多，且只是有时更小。绝不删除源文件。",
         Msg::DescVvcPreset => "0 最快；4 最慢且压缩率最高。默认值：2。",
         Msg::DescVvcQp => "0 到 63 的固定质量。值越低，质量越高，文件越大。默认值：24。",
         Msg::ProbeChecking => "守护进程正在检查其 FFmpeg 能写入哪些格式。",
@@ -402,6 +402,10 @@ pub(super) fn t(msg: Msg) -> &'static str {
         Msg::ProbeDecodeFailed => "守护进程的 FFmpeg 无法解码此格式，因此无法检查输出。",
         Msg::ProbeFailed => "守护进程上使用此容器的测试编码失败。",
         Msg::VvcNotice => "实验性 H.266 / VVC 编码：速度慢，支持的播放器很少。源文件始终保留。",
+        Msg::VvcDolbyVisionDropped => "H.266 无法保留杜比视界。输出将使用此文件中的标准画面。",
+        Msg::VvcDolbyVisionToneMapped => {
+            "H.266 无法保留杜比视界。此 Profile 5 文件将在 GPU 上转换为 HDR10，且不进行 VMAF 检查。"
+        }
         Msg::ErrJobRipping => "该文件正在从光盘提取。",
         Msg::ErrScanRunning => "已有另一个递归文件夹扫描在运行。",
         Msg::ErrScanDiscFirst => "请先扫描光盘再进行提取。",

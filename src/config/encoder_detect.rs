@@ -49,11 +49,22 @@ impl VideoCodec {
         !matches!(self, Self::Av2)
     }
 
-    /// Whether this codec takes the job. The experimental ones only encode
-    /// SDR files that were not ripped from a disc.
+    /// Whether this codec takes the job. The experimental ones encode no disc
+    /// titles and never remux. H.266 takes HDR, and the Dolby Vision profiles
+    /// proven to convert: 5, 8.1 and 8.4. AV2 takes only SDR.
     pub fn accepts_source(self, source: &VideoMetadata, temporary: bool, remux: bool) -> bool {
-        !self.is_experimental()
-            || (source.hdr_type == HdrType::Sdr && !source.hdr10_plus && !temporary && !remux)
+        let picture = match self {
+            Self::Av1 => return true,
+            Self::Vvc => {
+                source.hdr_type != HdrType::DolbyVision
+                    || matches!(
+                        (source.dv_profile, source.dv_bl_compat),
+                        (Some(5), _) | (Some(8), Some(1 | 4))
+                    )
+            }
+            Self::Av2 => source.hdr_type == HdrType::Sdr && !source.hdr10_plus,
+        };
+        picture && !temporary && !remux
     }
 
     /// The name shown to users.
@@ -565,9 +576,33 @@ mod tests {
             assert!(codec.accepts_source(&sdr, false, false));
             assert!(!codec.accepts_source(&sdr, true, false));
             assert!(!codec.accepts_source(&sdr, false, true));
-            assert!(!codec.accepts_source(&source(HdrType::Sdr, true), false, false));
-            for hdr in [HdrType::Pq, HdrType::Hlg, HdrType::DolbyVision] {
-                assert!(!codec.accepts_source(&source(hdr, false), false, false));
+            for (hdr, plus) in [
+                (HdrType::Pq, false),
+                (HdrType::Pq, true),
+                (HdrType::Hlg, false),
+            ] {
+                let hdr = source(hdr, plus);
+                let accepted = codec == VideoCodec::Vvc;
+                assert_eq!(codec.accepts_source(&hdr, false, false), accepted);
+                assert!(!codec.accepts_source(&hdr, true, false));
+                assert!(!codec.accepts_source(&hdr, false, true));
+            }
+            for (profile, compat, convertible) in [
+                (Some(5), Some(0), true),
+                (Some(8), Some(1), true),
+                (Some(8), Some(4), true),
+                (Some(8), Some(2), false),
+                (Some(8), None, false),
+                (Some(7), Some(6), false),
+                (Some(4), Some(2), false),
+                (None, None, false),
+            ] {
+                let mut dolby = source(HdrType::DolbyVision, true);
+                (dolby.dv_profile, dolby.dv_bl_compat) = (profile, compat);
+                let accepted = codec == VideoCodec::Vvc && convertible;
+                assert_eq!(codec.accepts_source(&dolby, false, false), accepted);
+                assert!(!codec.accepts_source(&dolby, true, false));
+                assert!(!codec.accepts_source(&dolby, false, true));
             }
             assert!(!codec.allows_deletion(true));
         }

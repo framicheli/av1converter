@@ -64,7 +64,7 @@ The compiled binary is `target/release/av1converter` (`target\release\av1convert
 
 ## FFmpeg with H.266
 
-The FFmpeg packages above may lack `libvvenc`, which [experimental H.266 encoding](usage.md#experimental-h266--vvc) needs. Check with `ffmpeg -encoders | grep libvvenc`. If nothing is printed, use a build configured with `--enable-libvvenc`, put it first on the daemon's `PATH` and run `av1converter --restart`. AV1 encoding does not need it.
+The FFmpeg packages above may lack `libvvenc`, which [experimental H.266 encoding](usage.md#experimental-h266--vvc) needs. Check with `ffmpeg -encoders | grep libvvenc`. If nothing is printed, use a build configured with `--enable-libvvenc`, put it first on the daemon's `PATH` and run `av1converter --restart`. AV1 encoding does not need it. Converting Dolby Vision profile 5 to H.266 also needs `libplacebo` and a working Vulkan driver in the same build.
 
 ## Uninstallation
 

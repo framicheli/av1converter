@@ -5,8 +5,8 @@ use crate::disc::worker::DiscEvent;
 use crate::i18n::{Msg, t};
 use crate::queue::job::{apply_to_remaining, apply_track_config};
 use crate::queue::{
-    EncodingJob, JobStatus, SourceIdentity, collect_video_files, collect_video_files_within,
-    is_video_file, make_output_paths_unique,
+    EncodingJob, JobStatus, SourceIdentity, collect_video_files, is_video_file,
+    make_output_paths_unique,
 };
 use crate::utils::non_blank;
 use serde_json::{Value, json};
@@ -519,16 +519,8 @@ pub fn queue_add(
             if !path.is_dir() {
                 return (400, json!({"error": t(lang, Msg::ErrNotDirectory)}));
             }
-            if browse_root.is_empty() {
-                let _ = collect_video_files(&path, &mut files, shutdown);
-            } else {
-                collect_video_files_within(
-                    &path,
-                    Path::new(&browse_root),
-                    &mut files,
-                    Some(shutdown),
-                );
-            }
+            let root = (!browse_root.is_empty()).then(|| Path::new(&browse_root));
+            let _ = collect_video_files(&path, root, &mut files, shutdown);
             if shutdown.load(std::sync::atomic::Ordering::SeqCst) {
                 return (503, json!({"error": "daemon is shutting down"}));
             }
@@ -3853,6 +3845,25 @@ mod tests {
                 frame_rate_num: 24,
                 frame_rate_den: 1,
                 duration_secs: 60.0,
+            }
+        }
+
+        #[test]
+        fn vvc_confirms_hdr_files_that_were_waiting() {
+            for (temporary, expected) in [(false, 200), (true, 409)] {
+                let (shared, ids) = awaiting(VideoCodec::Vvc, None, 1);
+                {
+                    let mut state = lock(&shared);
+                    let job = state.queue.job_by_id_mut(ids[0]).unwrap();
+                    job.metadata = Some(VideoMetadata {
+                        hdr_type: HdrType::Pq,
+                        ..sdr_source()
+                    });
+                    job.temporary = temporary;
+                }
+                let body = json!({"id": ids[0], "target": "vvc"});
+                assert_eq!(job_tracks_set(&shared, &body).0, expected);
+                assert_eq!(states(&shared)[0].0, !temporary);
             }
         }
 

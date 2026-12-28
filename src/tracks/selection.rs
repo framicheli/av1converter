@@ -262,7 +262,6 @@ mod tests {
         }
     }
 
-    /// Deselecting a track clears its Opus flag.
     #[test]
     fn deselecting_a_track_clears_its_opus_flag() {
         let mut sel = TrackSelection::default();
@@ -454,7 +453,6 @@ mod tests {
         assert_eq!(titled("English", "stereo"), None);
     }
 
-    /// A copied stream keeps the title it came with.
     #[test]
     fn copied_streams_keep_their_title() {
         let mut source = track(0, "eac3", Some(6));

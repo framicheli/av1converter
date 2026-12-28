@@ -257,7 +257,8 @@ pub(super) fn track_keys(app: &App) -> Vec<(&'static str, Msg)> {
 }
 
 /// The dynamic range, with the profile and chosen conversion for Dolby Vision.
-fn hdr_display(job: &EncodingJob, lang: Language) -> String {
+/// H.266 always converts, to the range of the base layer.
+fn hdr_display(job: &EncodingJob, codec: VideoCodec, lang: Language) -> String {
     let Some(meta) = job.metadata.as_ref() else {
         return t(lang, Msg::Unknown).to_string();
     };
@@ -267,6 +268,7 @@ fn hdr_display(job: &EncodingJob, lang: Language) -> String {
     let profile = meta.dv_profile.map_or_default(|p| format!(" P{p}"));
     let plus = if meta.hdr10_plus { " + HDR10+" } else { "" };
     let mode = match job.dv_mode {
+        Some(_) if codec == VideoCodec::Vvc && meta.dv_bl_compat == Some(4) => " (→ HLG)".into(),
         Some(DvMode::KeepDolbyVision) => format!(" ({})", t(lang, Msg::DvKeptTag)),
         Some(DvMode::ToHdr10) => format!(" ({})", t(lang, Msg::DvConvertedTag)),
         None => String::new(),
@@ -291,6 +293,7 @@ fn info_lines(app: &App, job: &EncodingJob, locked: bool, width: usize) -> Vec<L
     } else {
         t(lang, Msg::Unknown).to_string()
     };
+    let codec = job.codec(app.session.live_codec);
     let hdr = job.hdr_string();
     let hdr_color = match hdr {
         "HDR10" | "HDR10+" => palette.warning,
@@ -329,20 +332,27 @@ fn info_lines(app: &App, job: &EncodingJob, locked: bool, width: usize) -> Vec<L
             Span::raw(resolution),
             Span::raw("  "),
             label(Msg::TypeLabel),
-            Span::styled(hdr_display(job, lang), Style::new().fg(hdr_color)),
+            Span::styled(hdr_display(job, codec, lang), Style::new().fg(hdr_color)),
         ]),
         output,
     ];
     let no_audio = !job.audio_tracks.is_empty() && job.track_selection.audio_indices.is_empty();
     let drops_hdr10_plus = !job.remux_only && job.metadata.as_ref().is_some_and(|m| m.hdr10_plus);
-    let codec = job.codec(app.session.live_codec);
     let refused = job
         .metadata
         .as_ref()
         .is_some_and(|source| !codec.accepts_source(source, job.temporary, job.remux_only));
+    let dolby = job
+        .metadata
+        .as_ref()
+        .filter(|source| codec == VideoCodec::Vvc && source.hdr_type == HdrType::DolbyVision)
+        .filter(|_| !locked && !refused);
+    let tone_maps = dolby.is_some_and(|source| source.dv_profile == Some(5));
     for (_, warning) in [
         (codec == VideoCodec::Vvc, Msg::VvcNotice),
         (!locked && refused, Msg::ErrExperimentalSource),
+        (tone_maps, Msg::VvcDolbyVisionToneMapped),
+        (dolby.is_some() && !tone_maps, Msg::VvcDolbyVisionDropped),
         (locked, Msg::TracksLocked),
         (!locked && no_audio, Msg::NoAudioSelected),
         (!locked && drops_hdr10_plus, Msg::Hdr10PlusDroppedHint),

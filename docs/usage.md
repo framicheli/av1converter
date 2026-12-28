@@ -106,9 +106,23 @@ Choose **H.266 / VVC (experimental)** as the encoder in Settings to write H.266 
 
 In a small test (three 1080p SDR clips, VVenC preset 2 against SVT-AV1 preset 4 on an Apple M1 Max), H.266 took 10 to 20 times as long. At a similar average VMAF it was about 20% smaller on two clips, though on one of them its worst frame scored lower. At near-perfect quality one clip came out larger than AV1, and the third clip was inconclusive. Your results will differ.
 
+On 150 frames of one 4K PQ film clip on the same Mac, H.266 at the default settings encoded about 1 frame per second, five times slower than AV1 at its 4K Dolby Vision preset. The file was 4% smaller, but its average VMAF was lower (96.5 against 97.7).
+
 - **FFmpeg.** The daemon's FFmpeg needs `libvvenc` and the `vvc` decoder. At startup the daemon encodes and decodes a four-frame sample in MKV and in MP4. **Dependencies** (press `d` in Settings) shows the results. A container that failed cannot be selected. After installing another FFmpeg, run `av1converter --restart` to check again.
 - **Quality.** `vvc.qp` is one fixed value for every resolution, 24 by default. Low, Medium and High, automatic CRF and film grain apply to AV1 only.
-- **Files.** SDR only, in MKV or MP4. HDR, Dolby Vision, disc titles and remuxes are refused, and discs cannot be ripped while H.266 is selected.
+- **Files.** SDR and HDR, in MKV or MP4. Disc titles and remuxes are refused, and discs cannot be ripped while H.266 is selected. The output always uses limited range, so a full-range source is converted.
+- **HDR.** FFmpeg cannot write Dolby Vision or HDR10+ metadata to H.266, so both are dropped. Track configuration says so before you confirm:
+
+  | Source | H.266 output |
+  | --- | --- |
+  | HDR10 | HDR10, with its mastering display and light levels |
+  | HDR10+ | HDR10 |
+  | HLG | HLG |
+  | Dolby Vision profile 8.1 | HDR10 |
+  | Dolby Vision profile 8.4 | HLG |
+  | Dolby Vision profile 5 | HDR10, tone-mapped on the GPU and not checked with VMAF. Needs `libplacebo` and Vulkan |
+  | Other Dolby Vision, including profile 7 (UHD Blu-ray) and 8.2 | Refused: use AV1 |
+
 - **Confirmation.** Each file is confirmed on its own. If you change between AV1 and H.266, files that have not started ask for their tracks again. A running encode is not affected.
 - **Source.** It is always kept, whatever `delete_source_on_success` says. VMAF still checks the output when it is on and FFmpeg has `libvmaf`.
 

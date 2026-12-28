@@ -43,7 +43,7 @@ AV1Converter chooses quality settings from each file's resolution and HDR format
 | 💿 **Disc ripping**       | Imports DVD and Blu-ray titles through MakeMKV, ripping the next title while the previous one encodes ([details](docs/disc-ripping.md))         |
 | ✂️ **Crop & deinterlace** | Optional black-bar cropping, deinterlacing and inverse telecine, verified by VMAF ([details](docs/usage.md#cropping-and-deinterlacing))         |
 | 🌐 **Headless daemon**    | A persistent queue and conversions that keep running when the terminal closes ([details](docs/daemon.md))                                   |
-| 🧪 **Experimental H.266** | Optional SDR encoding to H.266 / VVC: much slower than AV1, and never deletes the source ([details](docs/usage.md#experimental-h266--vvc)) |
+| 🧪 **Experimental H.266** | Optional SDR and HDR encoding to H.266 / VVC: much slower than AV1, and never deletes the source ([details](docs/usage.md#experimental-h266--vvc)) |
 | 🗂️ **Batch anything**     | A single file, a folder, or a whole directory tree recursively                                                                                  |
 | 🌍 **Ten languages**      | English, Italian, Spanish, French, German, Chinese, Japanese, Russian, Brazilian Portuguese and [Arabic](docs/configuration.md#interface-language) |
 
@@ -108,7 +108,7 @@ vulkaninfo --summary                             # Vulkan driver (DV profile 5 o
   sudo dnf install https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm
   sudo dnf install ffmpeg --allowerasing
   ```
-- **macOS** — `brew install ffmpeg` includes `libsvtav1` and `libvmaf` but **not** `libplacebo`/Vulkan: everything works except DV profile 5 → HDR10 tone-mapping (keeping DV still works for profile 5).
+- **macOS** — `brew install ffmpeg` includes `libsvtav1` and `libvmaf` but **not** `libplacebo`/Vulkan: everything works except DV profile 5 → HDR10 tone-mapping (keeping DV still works for profile 5). A build with `libplacebo` must also find the Vulkan library: if tone-mapping fails with a Vulkan error, start the daemon with `DYLD_FALLBACK_LIBRARY_PATH=/opt/homebrew/lib` set.
 - **Windows** — the full builds from [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) or [BtbN](https://github.com/BtbN/FFmpeg-Builds/releases) (GPL variant) include everything.
 
 </details>

@@ -2432,3 +2432,216 @@ fn vvc_movies_keep_sources_for_every_verification_outcome() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A one-second 10-bit HLG clip in `dir`.
+fn make_hlg_fixture(dir: &Path) -> PathBuf {
+    let path = dir.join("hlg.mkv");
+    ffmpeg_writes(
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=320x240:rate=24:duration=1",
+            "-pix_fmt",
+            "yuv420p10le",
+            "-c:v",
+            "libx265",
+            "-x265-params",
+            "colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc:log-level=error",
+        ],
+        &path,
+    );
+    path
+}
+
+#[test]
+fn vvc_keeps_hdr10_and_hlg() {
+    if !(DependencyStatus::encoder_available("libvvenc") && DependencyStatus::vmaf_available()) {
+        eprintln!("skipping: this FFmpeg cannot encode H.266 and score VMAF");
+        return;
+    }
+    let Some((dir, plus, plain)) = hdr10_plus_fixtures("vvc") else {
+        return;
+    };
+    let hlg = make_hlg_fixture(&dir);
+    let cancel = AtomicBool::new(false);
+    for (input, transfer) in [
+        (&plain, "smpte2084"),
+        (&plus, "smpte2084"),
+        (&hlg, "arib-std-b67"),
+    ] {
+        let before = std::fs::read(input).unwrap();
+        let analysis = crate::analyzer::analyze(input.to_str().unwrap(), &cancel).unwrap();
+        for container in ["mkv", "mp4"] {
+            let output = input.with_extension(format!("out.{container}"));
+            let mut config = AppConfig {
+                encoder: Encoder::Vvenc,
+                vvc: crate::config::VvcConfig { qp: 24, preset: 0 },
+                ..AppConfig::default()
+            };
+            config.quality.vmaf_enabled = true;
+            config.quality.vmaf_threshold = 1.0;
+            config.quality.delete_source_on_success = true;
+            config.video.delete_hdr10plus_source = true;
+            let result = super::run_encoding_pipeline(
+                input.to_str().unwrap(),
+                output.to_str().unwrap(),
+                &analysis.source_identity,
+                &analysis.metadata,
+                crate::tracks::OutputTracks::default(),
+                DvMode::ToHdr10,
+                false,
+                Vec::new(),
+                false,
+                VideoCodec::Vvc,
+                &config,
+                super::PipelineHooks::default(),
+                &cancel,
+            );
+            let case = output.display();
+            assert!(
+                matches!(
+                    result,
+                    super::FullEncodeResult::SuccessWithVmaf {
+                        source_deleted: false,
+                        ..
+                    }
+                ),
+                "{case}: {result:?}"
+            );
+            assert_eq!(std::fs::read(input).unwrap(), before, "{case}");
+            assert_eq!(probe(&output, "stream=codec_name"), ["vvc"], "{case}");
+            assert_eq!(probe(&output, "stream=pix_fmt"), ["yuv420p10le"], "{case}");
+            assert_eq!(
+                probe(&output, "stream=color_transfer"),
+                [transfer],
+                "{case}"
+            );
+            assert_eq!(frame_count(&output), 24, "{case}");
+
+            // The bare video stream has no container to carry the metadata.
+            let raw = output.with_extension("266");
+            ffmpeg_writes(&["-i", output.to_str().unwrap(), "-c", "copy"], &raw);
+            let side_data = probe_first_frame_side_data(&raw);
+            let is_pq = transfer == "smpte2084";
+            for text in [
+                "\"max_luminance\": \"10000000/10000\"",
+                "\"max_content\": 1000",
+            ] {
+                assert_eq!(side_data.contains(text), is_pq, "{case}: {side_data}");
+            }
+            assert!(!side_data.contains("SMPTE2094-40"), "{case}: {side_data}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn vvc_profile_5_failure_keeps_the_source() {
+    let dir = std::env::temp_dir().join(format!("av1c_e2e_vvc_p5_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let input = dir.join("film.mkv");
+    std::fs::write(&input, b"not a video").unwrap();
+    let output = dir.join("film_vvc.mkv");
+    let mut metadata = metadata_for(&input);
+    metadata.hdr_type = HdrType::DolbyVision;
+    metadata.dv_profile = Some(5);
+    let mut config = AppConfig {
+        encoder: Encoder::Vvenc,
+        ..AppConfig::default()
+    };
+    config.quality.delete_source_on_success = true;
+    let result = super::run_encoding_pipeline(
+        input.to_str().unwrap(),
+        output.to_str().unwrap(),
+        &crate::queue::SourceIdentity::from_path(&input).unwrap(),
+        &metadata,
+        crate::tracks::OutputTracks::default(),
+        DvMode::ToHdr10,
+        false,
+        Vec::new(),
+        false,
+        VideoCodec::Vvc,
+        &config,
+        super::PipelineHooks::default(),
+        &AtomicBool::new(false),
+    );
+    let refusal = crate::i18n::t(config.language, crate::i18n::Msg::ErrExperimentalSource);
+    assert!(
+        matches!(&result, super::FullEncodeResult::Error(error) if error != refusal),
+        "{result:?}"
+    );
+    assert_eq!(std::fs::read(&input).unwrap(), b"not a video");
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `FFmpeg` does not tell `VVenC` that a picture uses the full range, so the
+/// output is written, and tagged, in limited range.
+#[test]
+fn vvc_writes_full_range_sources_in_limited_range() {
+    if !(DependencyStatus::encoder_available("libvvenc")
+        && DependencyStatus::encoder_available("libx264"))
+    {
+        eprintln!("skipping: this FFmpeg cannot encode H.264 and H.266");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("av1c_e2e_vvc_range_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let input = dir.join("white.mkv");
+    ffmpeg_writes(
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=white:size=320x240:rate=24:duration=1",
+            "-vf",
+            "scale=out_range=pc,format=yuv420p",
+            "-color_range",
+            "pc",
+            "-c:v",
+            "libx264",
+        ],
+        &input,
+    );
+    assert_eq!(probe(&input, "stream=color_range"), ["pc"]);
+    for container in ["mkv", "mp4"] {
+        let output = dir.join(format!("out.{container}"));
+        let config = AppConfig {
+            encoder: Encoder::Vvenc,
+            vvc: crate::config::VvcConfig { qp: 20, preset: 0 },
+            ..AppConfig::default()
+        };
+        let params = EncodingParams::from_metadata(
+            input.to_str().unwrap(),
+            output.to_str().unwrap(),
+            &metadata_for(&input),
+            &config,
+            crate::tracks::OutputTracks::default(),
+            DvMode::ToHdr10,
+            false,
+            Vec::new(),
+        );
+        let result = encode_video(&params, None, &AtomicBool::new(false), 1.0, 24.0);
+        assert!(matches!(result, EncodeResult::Success), "{result:?}");
+        assert_ne!(probe(&output, "stream=color_range"), ["pc"], "{container}");
+        let stats = Command::new("ffmpeg")
+            .args(["-v", "error", "-i"])
+            .arg(&output)
+            .args(["-frames:v", "1", "-f", "null"])
+            .args(["-vf", "signalstats,metadata=print:file=-", "-"])
+            .output()
+            .unwrap();
+        let stats = String::from_utf8_lossy(&stats.stdout).into_owned();
+        // White is 940 in limited 10-bit range and 1023 in full range.
+        let white: f64 = stats
+            .lines()
+            .find_map(|line| line.strip_prefix("lavfi.signalstats.YAVG="))
+            .and_then(|value| value.parse().ok())
+            .unwrap();
+        assert!((white - 940.0).abs() < 4.0, "{container}: {white}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

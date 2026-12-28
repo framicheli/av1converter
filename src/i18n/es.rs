@@ -339,9 +339,7 @@ pub(super) fn t(msg: Msg) -> &'static str {
         Msg::DeleteHdr10PlusSourceWarning => {
             "La salida AV1 no contiene los metadatos dinámicos HDR10+. Al eliminar el origen se pierden para siempre."
         }
-        Msg::Hdr10PlusDroppedHint => {
-            "Los metadatos dinámicos HDR10+ no se trasladan a la salida AV1."
-        }
+        Msg::Hdr10PlusDroppedHint => "Los metadatos dinámicos HDR10+ no se trasladan a la salida.",
         Msg::InverseTelecineHint => {
             "Las películas con telecine (DVD NTSC) recuperan sus fotogramas originales en lugar de desentrelazarse. Requiere Desentrelazar."
         }
@@ -439,7 +437,7 @@ pub(super) fn t(msg: Msg) -> &'static str {
         }
         Msg::ErrJobRipping => "Ese archivo se está extrayendo del disco.",
         Msg::ErrExperimentalSource => {
-            "Los códecs experimentales solo codifican vídeos SDR que no se hayan extraído de un disco. Elige un codificador AV1 en los ajustes para este archivo."
+            "H.266 no admite títulos de disco, remux ni este tipo de Dolby Vision. Elige un codificador AV1 en los ajustes para este archivo."
         }
         Msg::ErrExperimentalDisc => {
             "Los títulos de disco solo se pueden codificar en AV1. Termínalos o quítalos antes de elegir un códec experimental, o elige un codificador AV1 para extraerlos."
@@ -454,7 +452,7 @@ pub(super) fn t(msg: Msg) -> &'static str {
         Msg::CfgVvcPreset => "Preajuste VVC",
         Msg::CfgVvcQp => "QP de VVC",
         Msg::DescVvenc => {
-            "Mucho más lento que AV1 y solo a veces más pequeño. Solo codifica archivos SDR y nunca elimina el original."
+            "Mucho más lento que AV1 y solo a veces más pequeño. Nunca elimina el original."
         }
         Msg::DescVvcPreset => {
             "0 es el más rápido; 4 es el más lento y el que mejor comprime. Predeterminado: 2."
@@ -470,6 +468,12 @@ pub(super) fn t(msg: Msg) -> &'static str {
         Msg::ProbeFailed => "Una codificación de prueba en este contenedor falló en el daemon.",
         Msg::VvcNotice => {
             "Codificación experimental H.266 / VVC: lenta y compatible con pocos reproductores. El original siempre se conserva."
+        }
+        Msg::VvcDolbyVisionDropped => {
+            "H.266 no puede mantener Dolby Vision. La salida usa la imagen estándar incluida en este archivo."
+        }
+        Msg::VvcDolbyVisionToneMapped => {
+            "H.266 no puede mantener Dolby Vision. Este archivo de perfil 5 se convierte a HDR10 en la GPU y no se verifica con VMAF."
         }
         Msg::ErrScanRunning => "Ya hay otro análisis recursivo de carpetas en curso.",
         Msg::ErrScanDiscFirst => "Analiza el disco antes de extraer sus títulos.",

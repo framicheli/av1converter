@@ -1333,18 +1333,22 @@ fn vvc_attached_workflow_keeps_the_job_target() {
     assert!(screen.contains("film_vvc.mkv"), "{screen}");
     for lang in Language::ALL {
         app.config.language = lang;
-        for hdr_type in [HdrType::Sdr, HdrType::Pq] {
-            let job = app.queue.jobs[0].metadata.as_mut().unwrap();
-            job.hdr_type = hdr_type;
-            job.hdr10_plus = hdr_type == HdrType::Pq;
+        for dv_profile in [None, Some(7)] {
+            let source = app.queue.jobs[0].metadata.as_mut().unwrap();
+            source.dv_profile = dv_profile;
+            source.hdr_type = if dv_profile.is_some() {
+                HdrType::DolbyVision
+            } else {
+                HdrType::Sdr
+            };
             let screen = draw(&mut app, 80, 24);
             assert_shows(&app, &screen, &[Msg::VvcNotice, Msg::Continue]);
             let refused = shows(&screen, t(lang, Msg::ErrExperimentalSource));
-            assert_eq!(refused, hdr_type == HdrType::Pq, "{lang:?}\n{screen}");
+            assert_eq!(refused, dv_profile.is_some(), "{lang:?}\n{screen}");
         }
     }
     let source = app.queue.jobs[0].metadata.as_mut().unwrap();
-    (source.hdr_type, source.hdr10_plus) = (HdrType::Sdr, false);
+    (source.hdr_type, source.dv_profile) = (HdrType::Sdr, None);
     app.config.language = Language::English;
     let keys = super::track_config::track_keys(&app);
     for (key, _) in &keys {
@@ -1386,4 +1390,107 @@ fn vvc_attached_workflow_keeps_the_job_target() {
     assert!(screen.contains("QP: 31"), "{screen}");
     assert!(!screen.contains("CRF: 31"), "{screen}");
     assert_shows(&app, &screen, &[Msg::SourceKept]);
+}
+
+/// What an H.266 encode loses of each kind of HDR is on the confirmation
+/// screen, whatever was chosen for the file under AV1.
+#[test]
+#[allow(clippy::too_many_lines)]
+fn vvc_confirmation_names_what_hdr_loses() {
+    use crate::analyzer::DvMode;
+    use crate::config::{Encoder, VideoCodec};
+    use crate::daemon::client::ClientRequest;
+    let (dropped, tone_mapped) = (Msg::VvcDolbyVisionDropped, Msg::VvcDolbyVisionToneMapped);
+    let plus = Msg::Hdr10PlusDroppedHint;
+    for (profile, compat, hdr10_plus, shown, tag) in [
+        (None, None, false, vec![], "HDR10"),
+        (None, None, true, vec![plus], "HDR10+"),
+        (
+            Some(8),
+            Some(1),
+            true,
+            vec![dropped, plus],
+            "Dolby Vision P8 + HDR10+ (to HDR10)",
+        ),
+        (
+            Some(8),
+            Some(4),
+            false,
+            vec![dropped],
+            "Dolby Vision P8 (→ HLG)",
+        ),
+        (
+            Some(5),
+            Some(0),
+            false,
+            vec![tone_mapped],
+            "Dolby Vision P5 (to HDR10)",
+        ),
+    ] {
+        let (mut app, sent, events) = crate::app::tests::attached_app();
+        app.saved_config.encoder = Encoder::Vvenc;
+        let mut snapshot = crate::app::tests::snapshot_with(900, false, &["/n/film.mkv"]);
+        snapshot.live_codec = VideoCodec::Vvc;
+        let job = &mut snapshot.queue.state.jobs[0];
+        job.status = JobStatus::AwaitingConfig;
+        job.target = None;
+        job.dv_mode = profile.map(|_| DvMode::KeepDolbyVision);
+        job.metadata = Some(VideoMetadata {
+            width: 3840,
+            height: 2160,
+            hdr_type: if profile.is_some() {
+                HdrType::DolbyVision
+            } else {
+                HdrType::Pq
+            },
+            dv_profile: profile,
+            dv_bl_compat: compat,
+            hdr10_static: None,
+            hdr10_plus,
+            codec_name: "hevc".into(),
+            frame_rate_num: 24,
+            frame_rate_den: 1,
+            duration_secs: 60.0,
+        });
+        let event = ClientEvent::Snapshot(Box::new(snapshot));
+        events.send(event).unwrap();
+        app.process_client_events();
+        app.navigate_to_track_config(0);
+        assert_eq!(app.dv_dialog, None, "{tag}");
+
+        for lang in Language::ALL {
+            app.config.language = lang;
+            let screen = draw(&mut app, 80, 24);
+            assert_shows(&app, &screen, &[Msg::VvcNotice, Msg::Continue]);
+            for msg in [dropped, tone_mapped, plus] {
+                let expected = shown.contains(&msg);
+                assert_eq!(
+                    shows(&screen, t(lang, msg)),
+                    expected,
+                    "{lang:?} {msg:?}\n{screen}"
+                );
+            }
+            assert!(!shows(&screen, t(lang, Msg::ErrExperimentalSource)));
+        }
+        app.config.language = Language::English;
+        let screen = draw(&mut app, 80, 24);
+        assert!(screen.contains(tag), "{tag}\n{screen}");
+        let keys = super::track_config::track_keys(&app);
+        assert!(keys.iter().all(|(key, _)| *key != "d"), "{keys:?}");
+
+        while sent.try_recv().is_ok() {}
+        crate::handle_key(&mut app, KeyCode::Enter);
+        if app.confirm_dialog.is_some() {
+            crate::handle_key(&mut app, KeyCode::Char('y'));
+        }
+        let body = sent
+            .try_iter()
+            .find_map(|request| match request {
+                ClientRequest::SetTracks(body) => Some(body),
+                _ => None,
+            })
+            .expect("the confirmation is sent");
+        let mode = profile.map(|_| crate::daemon::api::dv_mode_name(DvMode::ToHdr10));
+        assert_eq!(body["dv_mode"], serde_json::json!(mode), "{tag}");
+    }
 }

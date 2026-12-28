@@ -320,7 +320,7 @@ pub(super) fn t(msg: Msg) -> &'static str {
         Msg::DeleteHdr10PlusSourceWarning => {
             "AV1 出力には HDR10+ 動的メタデータが含まれません。元ファイルを削除すると永久に失われます。"
         }
-        Msg::Hdr10PlusDroppedHint => "AV1 出力には HDR10+ 動的メタデータが含まれません。",
+        Msg::Hdr10PlusDroppedHint => "出力には HDR10+ 動的メタデータが含まれません。",
         Msg::InverseTelecineHint => {
             "テレシネ映像（NTSC DVD）を通常の解除処理ではなく元のフレームに戻します。インターレース解除を有効にしてください。"
         }
@@ -412,7 +412,7 @@ pub(super) fn t(msg: Msg) -> &'static str {
         }
         Msg::ErrJobRipping => "ディスクから取り込み中のファイルです。",
         Msg::ErrExperimentalSource => {
-            "実験的なコーデックでエンコードできるのは、ディスクから取り込んだものではない SDR 動画だけです。このファイルには設定で AV1 エンコーダーを選択してください。"
+            "H.266 では、ディスクのタイトル、リマックス、この種類の Dolby Vision は扱えません。このファイルには設定で AV1 エンコーダーを選択してください。"
         }
         Msg::ErrExperimentalDisc => {
             "ディスクのタイトルは AV1 にのみエンコードできます。実験的なコーデックを選ぶ前に完了または削除するか、取り込みには AV1 エンコーダーを選択してください。"
@@ -427,7 +427,7 @@ pub(super) fn t(msg: Msg) -> &'static str {
         Msg::CfgVvcPreset => "VVC プリセット",
         Msg::CfgVvcQp => "VVC QP",
         Msg::DescVvenc => {
-            "AV1 よりはるかに遅く、小さくなるとは限りません。SDR ファイルのみをエンコードし、元のファイルは削除しません。"
+            "AV1 よりはるかに遅く、小さくなるとは限りません。元のファイルは削除しません。"
         }
         Msg::DescVvcPreset => "0 が最速、4 が最も遅く圧縮率が最高です。既定値: 2。",
         Msg::DescVvcQp => {
@@ -441,6 +441,12 @@ pub(super) fn t(msg: Msg) -> &'static str {
         Msg::ProbeFailed => "このコンテナーでのテストエンコードがデーモンで失敗しました。",
         Msg::VvcNotice => {
             "実験的な H.266 / VVC エンコード: 時間がかかり、対応プレーヤーも限られます。元のファイルは常に保持されます。"
+        }
+        Msg::VvcDolbyVisionDropped => {
+            "H.266 では Dolby Vision を保持できません。出力にはこのファイルに含まれる標準の映像を使います。"
+        }
+        Msg::VvcDolbyVisionToneMapped => {
+            "H.266 では Dolby Vision を保持できません。このプロファイル 5 のファイルは GPU で HDR10 に変換され、VMAF では検証されません。"
         }
         Msg::ErrScanRunning => "別のフォルダーを再帰的にスキャン中です。",
         Msg::ErrScanDiscFirst => "取り込む前にディスクをスキャンしてください。",

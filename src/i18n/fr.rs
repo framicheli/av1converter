@@ -349,7 +349,7 @@ pub(super) fn t(msg: Msg) -> &'static str {
             "La sortie AV1 ne contient pas les métadonnées dynamiques HDR10+. Supprimer la source les perd définitivement."
         }
         Msg::Hdr10PlusDroppedHint => {
-            "Les métadonnées dynamiques HDR10+ ne sont pas reprises dans la sortie AV1."
+            "Les métadonnées dynamiques HDR10+ ne sont pas reprises dans la sortie."
         }
         Msg::InverseTelecineHint => {
             "Les films télécinémas (DVD NTSC) retrouvent leurs images d'origine au lieu d'être désentrelacés. Nécessite Désentrelacer."
@@ -448,7 +448,7 @@ pub(super) fn t(msg: Msg) -> &'static str {
         }
         Msg::ErrJobRipping => "Ce fichier est en cours d'extraction depuis le disque.",
         Msg::ErrExperimentalSource => {
-            "Les codecs expérimentaux n'encodent que des vidéos SDR qui ne proviennent pas d'un disque. Choisissez un encodeur AV1 dans les réglages pour ce fichier."
+            "H.266 n'accepte ni les titres de disque, ni les remux, ni ce type de Dolby Vision. Choisissez un encodeur AV1 dans les réglages pour ce fichier."
         }
         Msg::ErrExperimentalDisc => {
             "Les titres de disque ne peuvent être encodés qu'en AV1. Terminez-les ou retirez-les avant de choisir un codec expérimental, ou choisissez un encodeur AV1 pour les extraire."
@@ -463,7 +463,7 @@ pub(super) fn t(msg: Msg) -> &'static str {
         Msg::CfgVvcPreset => "Préréglage VVC",
         Msg::CfgVvcQp => "QP VVC",
         Msg::DescVvenc => {
-            "Bien plus lent qu'AV1 et seulement parfois plus petit. Encode uniquement les fichiers SDR et ne supprime jamais la source."
+            "Bien plus lent qu'AV1 et seulement parfois plus petit. Ne supprime jamais la source."
         }
         Msg::DescVvcPreset => {
             "0 est le plus rapide ; 4 est le plus lent et compresse le mieux. Par défaut : 2."
@@ -479,6 +479,12 @@ pub(super) fn t(msg: Msg) -> &'static str {
         Msg::ProbeFailed => "Un encodage d'essai dans ce conteneur a échoué sur le démon.",
         Msg::VvcNotice => {
             "Encodage expérimental H.266 / VVC : lent et pris en charge par peu de lecteurs. La source est toujours conservée."
+        }
+        Msg::VvcDolbyVisionDropped => {
+            "H.266 ne peut pas conserver le Dolby Vision. La sortie utilise l'image standard contenue dans ce fichier."
+        }
+        Msg::VvcDolbyVisionToneMapped => {
+            "H.266 ne peut pas conserver le Dolby Vision. Ce fichier de profil 5 est converti en HDR10 sur le GPU et n'est pas vérifié avec VMAF."
         }
         Msg::ErrScanRunning => "Une autre analyse récursive de dossiers est déjà en cours.",
         Msg::ErrScanDiscFirst => "Analysez le disque avant d'en extraire les titres.",

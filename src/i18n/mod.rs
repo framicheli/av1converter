@@ -463,6 +463,8 @@ pub enum Msg {
     ProbeDecodeFailed,
     ProbeFailed,
     VvcNotice,
+    VvcDolbyVisionDropped,
+    VvcDolbyVisionToneMapped,
     ErrJobRipping,
     ErrScanRunning,
     ErrScanDiscFirst,
@@ -1042,6 +1044,8 @@ mod tests {
         Msg::ProbeDecodeFailed,
         Msg::ProbeFailed,
         Msg::VvcNotice,
+        Msg::VvcDolbyVisionDropped,
+        Msg::VvcDolbyVisionToneMapped,
         Msg::ErrJobRipping,
         Msg::ErrScanRunning,
         Msg::ErrScanDiscFirst,
@@ -1146,7 +1150,6 @@ mod tests {
         }
     }
 
-    /// No message points to a browser.
     #[test]
     fn no_message_points_to_a_browser() {
         const BROWSER_WORDS: &[&str] = &[

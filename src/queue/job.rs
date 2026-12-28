@@ -527,39 +527,27 @@ impl EncodingJob {
     }
 }
 
-/// Recursively collect video files under `dir`. Symlinks are followed, and
-/// directories and files are tracked by resolved path: link cycles terminate
-/// and a file reachable by two routes is listed once.
+/// Recursively collect video files under `dir`, without following links outside
+/// `root` when given. Symlinks are followed, and directories and files are
+/// tracked by resolved path: link cycles terminate and a file reachable by two
+/// routes is listed once.
 pub fn collect_video_files(
     dir: &Path,
+    root: Option<&Path>,
     paths: &mut Vec<PathBuf>,
     cancel: &std::sync::atomic::AtomicBool,
 ) -> std::io::Result<()> {
-    collect_video_files_result(dir, paths, None, Some(cancel))
-}
-
-/// Recursively collect video files without following links outside `root`.
-pub fn collect_video_files_within(
-    dir: &Path,
-    root: &Path,
-    paths: &mut Vec<PathBuf>,
-    cancel: Option<&std::sync::atomic::AtomicBool>,
-) {
-    let Ok(root) = root.canonicalize() else {
-        return;
-    };
-    let _ = collect_video_files_result(dir, paths, Some(&root), cancel);
-}
-
-fn collect_video_files_result(
-    dir: &Path,
-    paths: &mut Vec<PathBuf>,
-    root: Option<&Path>,
-    cancel: Option<&std::sync::atomic::AtomicBool>,
-) -> std::io::Result<()> {
+    let root = root.map(Path::canonicalize).transpose()?;
     let mut seen_dirs = HashSet::new();
     let mut seen_files = HashSet::new();
-    collect_video_files_inner(dir, paths, &mut seen_dirs, &mut seen_files, root, cancel)
+    collect_video_files_inner(
+        dir,
+        paths,
+        &mut seen_dirs,
+        &mut seen_files,
+        root.as_deref(),
+        cancel,
+    )
 }
 
 fn collect_video_files_inner(
@@ -568,9 +556,9 @@ fn collect_video_files_inner(
     seen_dirs: &mut HashSet<PathBuf>,
     seen_files: &mut HashSet<PathBuf>,
     root: Option<&Path>,
-    cancel: Option<&std::sync::atomic::AtomicBool>,
+    cancel: &std::sync::atomic::AtomicBool,
 ) -> std::io::Result<()> {
-    if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire)) {
+    if cancel.load(std::sync::atomic::Ordering::Acquire) {
         return Ok(());
     }
     let real_dir = dir.canonicalize()?;
@@ -582,7 +570,7 @@ fn collect_video_files_inner(
     }
 
     for entry in std::fs::read_dir(real_dir)? {
-        if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire)) {
+        if cancel.load(std::sync::atomic::Ordering::Acquire) {
             return Ok(());
         }
         let Ok(entry) = entry else { continue };
@@ -1173,7 +1161,7 @@ mod tests {
 
         let mut found = Vec::new();
         let cancel = std::sync::atomic::AtomicBool::new(false);
-        collect_video_files(&root, &mut found, &cancel).unwrap();
+        collect_video_files(&root, None, &mut found, &cancel).unwrap();
         assert_eq!(found.len(), 1, "one file, whatever route reaches it");
         assert!(found[0].ends_with("clip.mkv"));
 
@@ -1194,7 +1182,13 @@ mod tests {
         std::os::unix::fs::symlink(&outside, root.join("escape")).unwrap();
 
         let mut found = Vec::new();
-        collect_video_files_within(&root, &root, &mut found, None);
+        collect_video_files(
+            &root,
+            Some(&root),
+            &mut found,
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+        .unwrap();
         assert_eq!(found, vec![root.join("inside.mkv").canonicalize().unwrap()]);
 
         let _ = std::fs::remove_dir_all(base);
@@ -1234,7 +1228,7 @@ mod tests {
         let cancel = std::sync::atomic::AtomicBool::new(true);
         let mut found = Vec::new();
 
-        collect_video_files(&dir, &mut found, &cancel).unwrap();
+        collect_video_files(&dir, None, &mut found, &cancel).unwrap();
 
         assert_eq!(found, Vec::<std::path::PathBuf>::new());
         let _ = std::fs::remove_dir_all(dir);
@@ -1253,7 +1247,7 @@ mod tests {
         let cancel = std::sync::atomic::AtomicBool::new(false);
         let mut found = Vec::new();
 
-        let result = collect_video_files(&root, &mut found, &cancel);
+        let result = collect_video_files(&root, None, &mut found, &cancel);
 
         std::fs::set_permissions(root.join("a"), std::fs::Permissions::from_mode(0o755)).unwrap();
         let _ = std::fs::remove_dir_all(&root);
@@ -1427,7 +1421,13 @@ mod tests {
         let root = dir.canonicalize().unwrap();
 
         let mut found = Vec::new();
-        collect_video_files_within(&dir, &root, &mut found, None);
+        collect_video_files(
+            &dir,
+            Some(&root),
+            &mut found,
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+        .unwrap();
 
         assert_eq!(found, vec![real.canonicalize().unwrap()]);
         let _ = std::fs::remove_dir_all(&dir);

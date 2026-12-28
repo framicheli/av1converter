@@ -94,6 +94,26 @@ impl Hdr10StaticMetadata {
             Some(format!("{},{}", self.max_cll, self.max_fall))
         }
     }
+
+    /// Format as `VVenC` parameters: chromaticities in units of 0.00002 and
+    /// luminances in units of 0.0001 cd/m², in green, blue, red order.
+    pub fn vvenc_params(&self) -> String {
+        let xy = |(x, y): (f64, f64)| format!("{:.0},{:.0}", x * 50_000.0, y * 50_000.0);
+        let mut params = format!(
+            "MasteringDisplayColourVolume={},{},{},{},{:.0},{:.0}",
+            xy(self.green),
+            xy(self.blue),
+            xy(self.red),
+            xy(self.white_point),
+            self.max_luminance * 10_000.0,
+            self.min_luminance * 10_000.0,
+        );
+        if let Some(light) = self.svt_content_light() {
+            params.push_str(":MaxContentLightLevel=");
+            params.push_str(&light);
+        }
+        params
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -135,7 +155,29 @@ impl VideoMetadata {
 
 #[cfg(test)]
 mod tests {
-    use super::{HdrType, VideoMetadata};
+    use super::{Hdr10StaticMetadata, HdrType, VideoMetadata};
+
+    #[test]
+    fn vvenc_params_use_integer_units_in_green_blue_red_order() {
+        let mut hdr10 = Hdr10StaticMetadata {
+            red: (0.68, 0.32),
+            green: (0.265, 0.69),
+            blue: (0.15, 0.06),
+            white_point: (0.3127, 0.329),
+            max_luminance: 1000.0,
+            min_luminance: 0.0001,
+            max_cll: 1000,
+            max_fall: 400,
+        };
+        let mastering = "MasteringDisplayColourVolume=\
+                         13250,34500,7500,3000,34000,16000,15635,16450,10000000,1";
+        assert_eq!(
+            hdr10.vvenc_params(),
+            format!("{mastering}:MaxContentLightLevel=1000,400")
+        );
+        (hdr10.max_cll, hdr10.max_fall) = (0, 0);
+        assert_eq!(hdr10.vvenc_params(), mastering);
+    }
 
     fn metadata(hdr_type: HdrType, hdr10_plus: bool) -> VideoMetadata {
         VideoMetadata {
