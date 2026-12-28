@@ -75,6 +75,10 @@ fn metadata_for(path: &Path) -> VideoMetadata {
         .first()
         .and_then(|d| d.parse::<f64>().ok())
         .unwrap_or(1.0);
+    fixture_metadata(duration)
+}
+
+fn fixture_metadata(duration: f64) -> VideoMetadata {
     VideoMetadata {
         width: 320,
         height: 240,
@@ -2596,7 +2600,7 @@ fn vvc_profile_5_failure_keeps_the_source() {
     let input = dir.join("film.mkv");
     std::fs::write(&input, b"not a video").unwrap();
     let output = dir.join("film_vvc.mkv");
-    let mut metadata = metadata_for(&input);
+    let mut metadata = fixture_metadata(1.0);
     metadata.hdr_type = HdrType::DolbyVision;
     metadata.dv_profile = Some(5);
     let mut config = AppConfig {
