@@ -461,10 +461,10 @@ pub(super) fn t(msg: Msg) -> &'static str {
         }
         Msg::EncoderSvtAv2 => "AV2 (expérimental)",
         Msg::DescSvtAv2 => {
-            "MP4 · CRF 120 · SDR uniquement. Lecture limitée. Original conservé. VMAF désactivé."
+            "MP4 · CRF 120 · SDR uniquement. Lecture limitée. Original conservé. Nécessite une version compatible de FFmpeg avec correctifs."
         }
         Msg::Av2Notice => {
-            "AV2 (expérimental) · MP4 · SDR uniquement. Lecture limitée. Original conservé. VMAF désactivé."
+            "AV2 (expérimental) · MP4 · SDR uniquement. Lecture limitée. Original conservé."
         }
         Msg::ErrAv2Source => "AV2 nécessite un fichier SDR sans remux ni extraction de disque.",
         Msg::ErrAv2Movie => "Échec de la validation MP4 AV2. Original conservé.",

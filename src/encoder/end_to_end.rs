@@ -703,15 +703,21 @@ fn run_deleting_pipeline(
     cancel: &std::sync::Arc<AtomicBool>,
     on_before_vmaf: impl FnMut(&Path, &Path) + Send + 'static,
 ) -> Option<(super::FullEncodeResult, PathBuf, PathBuf)> {
-    run_deleting_pipeline_to(VideoCodec::Av1, name, threshold, cancel, on_before_vmaf)
+    run_deleting_pipeline_to(
+        VideoCodec::Av1,
+        name,
+        Some(threshold),
+        cancel,
+        on_before_vmaf,
+    )
 }
 
 /// [`run_deleting_pipeline`] for a job confirmed for `codec`. The encoder is
-/// SVT-AV1 either way.
+/// SVT-AV1 either way. Without a `threshold`, VMAF is off.
 fn run_deleting_pipeline_to(
     codec: VideoCodec,
     name: &str,
-    threshold: f64,
+    threshold: Option<f64>,
     cancel: &std::sync::Arc<AtomicBool>,
     mut on_before_vmaf: impl FnMut(&Path, &Path) + Send + 'static,
 ) -> Option<(super::FullEncodeResult, PathBuf, PathBuf)> {
@@ -735,8 +741,8 @@ fn run_deleting_pipeline_to(
         encoder: Encoder::SvtAv1,
         ..AppConfig::default()
     };
-    config.quality.vmaf_enabled = true;
-    config.quality.vmaf_threshold = threshold;
+    config.quality.vmaf_enabled = threshold.is_some();
+    config.quality.vmaf_threshold = threshold.unwrap_or(1.0);
     config.quality.delete_source_on_success = true;
 
     let identity = crate::queue::SourceIdentity::from_path(&input).unwrap();
@@ -774,28 +780,74 @@ fn replace_with_copy(path: &Path) {
 #[test]
 fn codec_safety_keeps_the_source_of_an_experimental_encode() {
     use super::FullEncodeResult;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    for (codec, checks) in [(VideoCodec::Vvc, 1), (VideoCodec::Av2, 0)] {
+    for codec in [VideoCodec::Vvc, VideoCodec::Av2] {
         let cancel = std::sync::Arc::new(AtomicBool::new(false));
-        let counted = std::sync::Arc::new(AtomicUsize::new(0));
-        let tally = counted.clone();
+        let name = format!("{codec:?}");
         let Some((result, input, _)) =
-            run_deleting_pipeline_to(codec, &format!("{codec:?}"), 1.0, &cancel, move |_, _| {
-                tally.fetch_add(1, Ordering::SeqCst);
-            })
+            run_deleting_pipeline_to(codec, &name, Some(1.0), &cancel, |_, _| {})
         else {
             return;
         };
-        let kept = match (codec, &result) {
-            (VideoCodec::Vvc, FullEncodeResult::SuccessWithVmaf { source_deleted, .. }) => {
-                !source_deleted
-            }
-            (_, FullEncodeResult::Success) => codec == VideoCodec::Av2,
-            _ => false,
-        };
-        assert!(kept, "{codec:?} did not end as a kept source");
+        assert!(
+            matches!(
+                result,
+                FullEncodeResult::SuccessWithVmaf {
+                    source_deleted: false,
+                    keep_reason: None,
+                    ..
+                }
+            ),
+            "{codec:?}: {result:?}"
+        );
         assert!(input.exists(), "{codec:?} deleted its source");
-        assert_eq!(counted.load(Ordering::SeqCst), checks, "{codec:?}");
+        assert!(!super::ledger_path().exists(), "{codec:?}");
+        let _ = std::fs::remove_dir_all(input.parent().unwrap());
+    }
+}
+
+#[test]
+fn av2_sdr_verification_keeps_source() {
+    use super::FullEncodeResult as Outcome;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    type Expected = fn(&Outcome) -> bool;
+    let cases: [(&str, Option<f64>, usize, Expected); 4] = [
+        ("low", Some(101.0), 1, |r| {
+            matches!(r, Outcome::QualityWarning { .. })
+        }),
+        ("undecodable", Some(1.0), 1, |r| {
+            matches!(r, Outcome::VmafFailed { .. })
+        }),
+        ("cancelled", Some(1.0), 1, |r| {
+            matches!(r, Outcome::Cancelled)
+        }),
+        ("disabled", None, 0, |r| matches!(r, Outcome::Success)),
+    ];
+    for (name, threshold, checks, expected) in cases {
+        let cancel = std::sync::Arc::new(AtomicBool::new(false));
+        let flag = cancel.clone();
+        let counted = std::sync::Arc::new(AtomicUsize::new(0));
+        let tally = counted.clone();
+        let Some((result, input, output)) = run_deleting_pipeline_to(
+            VideoCodec::Av2,
+            &format!("av2_{name}"),
+            threshold,
+            &cancel,
+            move |_, output| {
+                tally.fetch_add(1, Ordering::SeqCst);
+                match name {
+                    "undecodable" => std::fs::write(output, b"not a video").unwrap(),
+                    "cancelled" => flag.store(true, Ordering::Release),
+                    _ => {}
+                }
+            },
+        ) else {
+            return;
+        };
+        assert!(expected(&result), "{name}: {result:?}");
+        assert_eq!(counted.load(Ordering::SeqCst), checks, "{name}");
+        assert_eq!(output.exists(), name != "cancelled", "{name}");
+        assert_eq!(frame_count(&input), 24, "{name} changed its source");
+        assert!(!super::ledger_path().exists(), "{name}");
         let _ = std::fs::remove_dir_all(input.parent().unwrap());
     }
 }
@@ -2665,6 +2717,7 @@ fn av2_real_movie_keeps_source() {
         ..AppConfig::default()
     };
     config.quality.vmaf_enabled = true;
+    config.quality.vmaf_threshold = 1.0;
     config.quality.delete_source_on_success = true;
     config.quality.crf_mode = crate::config::CrfMode::Auto;
     let mut selection = TrackSelection {
@@ -2694,7 +2747,6 @@ fn av2_real_movie_keeps_source() {
         super::PipelineHooks {
             crf: Some(Box::new(move |value| recorded.lock().unwrap().push(value))),
             searching: Some(Box::new(|_| panic!("unexpected quality search"))),
-            before_vmaf: Some(Box::new(|| panic!("unexpected VMAF"))),
             ..Default::default()
         },
         &cancel,
@@ -2703,7 +2755,24 @@ fn av2_real_movie_keeps_source() {
     if let super::FullEncodeResult::Error(msg) = &result {
         panic!("{msg}");
     }
-    assert!(matches!(result, super::FullEncodeResult::Success));
+    if DependencyStatus::vmaf_available() {
+        assert!(
+            matches!(
+                result,
+                super::FullEncodeResult::SuccessWithVmaf {
+                    source_deleted: false,
+                    ..
+                }
+            ),
+            "{result:?}"
+        );
+    } else {
+        assert!(
+            matches!(&result, super::FullEncodeResult::VmafFailed { message }
+                if message.contains("libvmaf support")),
+            "{result:?}"
+        );
+    }
     assert_eq!(*reports.lock().unwrap(), [120]);
     assert_eq!(
         probe(&output, "stream=codec_name"),
@@ -2715,6 +2784,77 @@ fn av2_real_movie_keeps_source() {
             .flatten()
             .any(|e| e.file_name().to_string_lossy().contains(".part."))
     );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// VMAF pairs frames by time, so an AV2 output is only comparable when each
+/// source frame has exactly one output frame at the same moment.
+#[test]
+fn av2_real_output_keeps_every_frame_time() {
+    use crate::config::{ProbeStatus, encoder_detect::probe_output};
+    let cancel = AtomicBool::new(false);
+    if probe_output(VideoCodec::Av2, "mp4", &cancel) != ProbeStatus::Available {
+        eprintln!("skipping: AV2 MP4 encode/decode unavailable");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("av1c_av2_times_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let times = |path: &Path| -> Vec<f64> {
+        let times: Vec<f64> = probe(path, "frame=pts_time")
+            .iter()
+            .map(|time| time.parse().unwrap())
+            .collect();
+        times.iter().map(|time| time - times[0]).collect()
+    };
+    for (name, filter, frames) in [
+        ("cfr", "null", 48),
+        ("vfr", "select='not(eq(mod(n,5),1))'", 38),
+    ] {
+        let input = dir.join(format!("{name}.mkv"));
+        ffmpeg_writes(
+            &[
+                "-f",
+                "lavfi",
+                "-i",
+                &format!("testsrc2=size=320x240:rate=24:duration=2,{filter}"),
+                "-fps_mode",
+                "passthrough",
+                "-c:v",
+                "ffv1",
+            ],
+            &input,
+        );
+        let output = dir.join(format!("{name}_av2.mp4"));
+        let config = AppConfig {
+            encoder: Encoder::SvtAv2,
+            ..AppConfig::default()
+        };
+        let mut metadata = metadata_for(&input);
+        metadata.codec_name = "ffv1".into();
+        let params = EncodingParams::from_metadata(
+            input.to_str().unwrap(),
+            output.to_str().unwrap(),
+            &metadata,
+            &config,
+            crate::tracks::OutputTracks::default(),
+            DvMode::ToHdr10,
+            false,
+            Vec::new(),
+        );
+        let result = encode_video(&params, None, &cancel, metadata.duration_secs, 48.0);
+        assert!(
+            matches!(result, EncodeResult::Success),
+            "{name}: {result:?}"
+        );
+        let (source, encoded) = (times(&input), times(&output));
+        assert_eq!((source.len(), encoded.len()), (frames, frames), "{name}");
+        for (n, (source, encoded)) in source.iter().zip(&encoded).enumerate() {
+            assert!(
+                (source - encoded).abs() < 0.002,
+                "{name} frame {n}: {source} became {encoded}"
+            );
+        }
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }
 

@@ -33,6 +33,6 @@ make -j8 ffmpeg ffprobe
 export PATH="$prefix/ffmpeg:$PATH"
 ```
 
-Add `--enable-libopus` to configure if pkg-config finds Opus and you want to convert audio. This minimal build omits other optional libraries, including SVT-AV1 and libvmaf. Use a separate shell for this experiment. Temporary directories may be cleaned after a restart.
+Add `--enable-libopus` to configure if pkg-config finds Opus and you want to convert audio. Add `--enable-libvmaf` if it finds libvmaf and you want VMAF scores. This minimal build omits other optional libraries, including SVT-AV1. Use a separate shell for this experiment. Temporary directories may be cleaned after a restart.
 
 Return to the repository root in that shell. Run `cargo test av2_real_movie -- --nocapture` and check for a real encode. A skip means the build is unavailable. Restart the daemon from the same shell with `av1converter --restart` when no conversions are running. Confirm the MP4 row in **Settings → Dependencies**. Restore your regular PATH and restart the daemon when done.

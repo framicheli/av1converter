@@ -45,11 +45,6 @@ impl VideoCodec {
         requested && !self.is_experimental()
     }
 
-    /// Whether an output in this codec can be decoded and scored.
-    pub const fn can_verify(self) -> bool {
-        !matches!(self, Self::Av2)
-    }
-
     /// Whether this codec takes the job. The experimental ones encode no disc
     /// titles and never remux. H.266 takes HDR, and the Dolby Vision profiles
     /// proven to convert: 5, 8.1 and 8.4. AV2 takes only SDR.

@@ -359,7 +359,7 @@ pub fn run_encoding_pipeline(
     if tone_mapped && config.quality.vmaf_enabled {
         info!("Skipping VMAF: DV profile 5 tone-mapped output is not comparable");
     }
-    let verifies = config.quality.vmaf_enabled && codec.can_verify() && !remux_only && !tone_mapped;
+    let verifies = config.quality.vmaf_enabled && !remux_only && !tone_mapped;
 
     // The lower value a failed full check is re-encoded at, once.
     let mut retry_crf = None;

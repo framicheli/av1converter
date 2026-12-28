@@ -218,31 +218,30 @@ fn render_system(f: &mut Frame, app: &App, area: Rect) {
         t(lang, Msg::EncoderLabel),
         app.config.encoder.display_name_in(lang)
     );
-    let (validation, color) =
-        if !app.config.quality.vmaf_enabled || !app.config.encoder.codec().can_verify() {
-            (t(lang, Msg::VmafDisabled).to_owned(), p.muted)
-        } else if app.deps && app.vmaf_deps {
-            let threshold = app.config.quality.vmaf_threshold;
-            let ok = p.icon(Icon::Success);
-            let full = format!("{ok} {}{threshold})", t(lang, Msg::VmafEnabledOpen));
-            let label = if Span::raw(&full).width() + Span::raw(&encoder).width() + 5
-                <= usize::from(area.width)
-            {
-                full
-            } else {
-                format!("{ok} VMAF · {}: {threshold}", t(lang, Msg::ThresholdLabel))
-            };
-            (label, p.success)
+    let (validation, color) = if !app.config.quality.vmaf_enabled {
+        (t(lang, Msg::VmafDisabled).to_owned(), p.muted)
+    } else if app.deps && app.vmaf_deps {
+        let threshold = app.config.quality.vmaf_threshold;
+        let ok = p.icon(Icon::Success);
+        let full = format!("{ok} {}{threshold})", t(lang, Msg::VmafEnabledOpen));
+        let label = if Span::raw(&full).width() + Span::raw(&encoder).width() + 5
+            <= usize::from(area.width)
+        {
+            full
         } else {
-            (
-                format!(
-                    "{} {}",
-                    p.icon(Icon::Warning),
-                    t(lang, Msg::DepsNotAvailable)
-                ),
-                p.warning,
-            )
+            format!("{ok} VMAF · {}: {threshold}", t(lang, Msg::ThresholdLabel))
         };
+        (label, p.success)
+    } else {
+        (
+            format!(
+                "{} {}",
+                p.icon(Icon::Warning),
+                t(lang, Msg::DepsNotAvailable)
+            ),
+            p.warning,
+        )
+    };
     let encoder = Span::styled(
         encoder,
         Style::new().fg(if app.encoder_deps { p.info } else { p.warning }),

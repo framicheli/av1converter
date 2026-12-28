@@ -106,10 +106,11 @@ Choose **AV2 (Experimental)** in Settings after checking the [FFmpeg requirement
 
 - A file such as `Movie.mkv` becomes `Movie_av2.mp4` by default. Your custom suffix still applies. AV2 always uses MP4 and leaves your saved container preference intact.
 - Select audio tracks to copy or convert to Opus as usual. Compatible subtitles and text sidecars follow the existing MP4 rules. Some audio formats cannot be copied to MP4. Fonts, cover art and unsupported subtitles are omitted.
-- Only SDR file encodes are supported. Output is 8-bit 4:2:0 at fixed CRF 120 and preset 5. HDR, Dolby Vision, remuxes and disc titles are refused. Encoding can be very slow.
-- After encoding, the daemon inspects the streams and decodes the video and selected audio before publishing the file. This can take time after progress reaches 100%. There is no CRF search or VMAF comparison. **The original is always kept.**
+- Only SDR file encodes are supported. Output is 8-bit 4:2:0 at fixed CRF 120 and preset 5. HDR, Dolby Vision, remuxes and disc titles are refused. SVT-AV2 v0.1 does not write the color description or HDR metadata into the video, so an HDR film could not be told apart from an SDR one. Encoding can be very slow.
+- After encoding, the daemon inspects the streams and decodes the video and selected audio before publishing the file. This can take time after progress reaches 100%. There is no CRF search. **The original is always kept.**
+- With VMAF on, the daemon then scores the output like any other SDR encode, if the same FFmpeg build includes `libvmaf`. Without it the job finishes as “Verification failed” and keeps the file. The AV2 decoder uses one thread, so scoring a long film takes a while. A low score never triggers a second encode and a passing score never deletes the original.
 
-Playback may require the same experimental build. Test a short clip first. The tested 1080p and 4K samples were two-second synthetic clips at 24 fps. Other resolutions, rates and feature-length films remain unqualified.
+Playback may require the same experimental build. Test a short clip first. The tested 1080p and 4K samples were two-second synthetic clips at 24 fps. Other resolutions, rates and feature-length films remain unqualified. The MP4 patch refuses some common formats as soon as the first frame is written: in a test DVD video, 720p at 24 fps, 1080p at 50 or 60 fps and 4K at 60 fps failed, while 720p at 60 fps, 1080p up to 30 fps and 4K at 24 fps worked.
 
 ### Experimental H.266 / VVC
 

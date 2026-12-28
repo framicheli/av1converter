@@ -1349,6 +1349,50 @@ fn av2_experimental_movie_workflow() {
     assert!(screen.contains("AV2 (Experimental)"), "{screen}");
 }
 
+#[test]
+fn av2_verification_outcomes_say_the_source_is_kept_in_every_language() {
+    let (mut app, _sent, events) = crate::app::tests::attached_app();
+    for (taken_ms, status, label) in [
+        (930, JobStatus::Done, None),
+        (931, JobStatus::DoneWithVmaf { score: 95.0 }, None),
+        (
+            932,
+            JobStatus::QualityWarning {
+                vmaf: 95.0,
+                min_score: 80.0,
+                threshold: 90.0,
+            },
+            Some("min 80.0"),
+        ),
+        (
+            933,
+            JobStatus::DoneVmafFailed {
+                reason: "decoder crashed".into(),
+            },
+            Some("decoder crashed"),
+        ),
+    ] {
+        let mut snapshot = crate::app::tests::snapshot_with(taken_ms, false, &["/n/film.mkv"]);
+        let job = &mut snapshot.queue.state.jobs[0];
+        job.target = Some(crate::config::VideoCodec::Av2);
+        job.status = status.clone();
+        events
+            .send(ClientEvent::Snapshot(Box::new(snapshot)))
+            .unwrap();
+        app.process_client_events();
+        app.navigate_to_finish();
+        for lang in Language::ALL {
+            app.config.language = lang;
+            let screen = draw(&mut app, 120, 40);
+            assert_shows(&app, &screen, &[Msg::SourceKept]);
+            assert!(
+                label.is_none_or(|label| shows(&screen, label)),
+                "{lang:?} {status:?}\n{screen}"
+            );
+        }
+    }
+}
+
 /// Confirming, encoding and finishing an H.266 job in an attached session,
 /// with the settings switched back to AV1 while it runs.
 #[test]

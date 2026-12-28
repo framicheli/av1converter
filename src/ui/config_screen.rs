@@ -605,13 +605,7 @@ pub fn visible_config_items(config: &AppConfig) -> Vec<&'static ConfigItem> {
                 )
         })
         .filter(|item| {
-            config.encoder != Encoder::SvtAv2
-                || !matches!(
-                    item.field,
-                    ConfigField::OutputContainer
-                        | ConfigField::VmafEnabled
-                        | ConfigField::VmafThreshold
-                )
+            config.encoder != Encoder::SvtAv2 || item.field != ConfigField::OutputContainer
         })
         .filter(|item| picture_item_visible(config, item.field))
         .filter(|item| !config.encoder.codec().is_experimental() || !av1_only(item.field))
@@ -2225,12 +2219,10 @@ mod tests {
             if matches!(encoder, Encoder::Qsv | Encoder::Amf) {
                 expected.retain(|section| *section != Msg::GroupPerformance);
             }
-            // H.266 has one quality value for every resolution.
             if encoder == Encoder::SvtAv2 {
-                expected.retain(|section| {
-                    !matches!(section, Msg::GroupPerformance | Msg::GroupQuality)
-                });
+                expected.retain(|section| *section != Msg::GroupPerformance);
             }
+            // The experimental encoders have one quality value for every resolution.
             if encoder.codec().is_experimental() {
                 expected.retain(|section| *section != Msg::GroupRateFactors);
             }
