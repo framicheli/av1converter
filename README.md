@@ -20,6 +20,8 @@
 [Configuration](docs/configuration.md) •
 [Changelog](CHANGELOG.md)
 
+<img src="docs/tui.gif" alt="Terminal UI demo: four videos are selected, encoded to AV1 and checked with VMAF, then the space saved is shown" width="820">
+
 </div>
 
 ---
