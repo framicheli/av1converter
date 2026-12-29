@@ -1,16 +1,16 @@
-use super::state::{SharedState, is_terminal, lock};
+use super::state::{DaemonState, SharedState, lock};
 use crate::analyzer::{DvMode, HdrType};
-use crate::config::{AppConfig, Encoder};
+use crate::config::{AppConfig, Encoder, VideoCodec};
 use crate::disc::worker::DiscEvent;
 use crate::i18n::{Msg, t};
-pub use crate::queue::job::resolved_dv_mode;
 use crate::queue::job::{apply_to_remaining, apply_track_config};
 use crate::queue::{
-    EncodingJob, JobStatus, collect_video_files_cancellable_result, collect_video_files_within,
-    is_video_file, make_output_paths_unique,
+    EncodingJob, JobStatus, SourceIdentity, collect_video_files, is_video_file,
+    make_output_paths_unique,
 };
-use crate::tracks::TrackSelection;
+use crate::utils::non_blank;
 use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -44,8 +44,14 @@ pub fn snapshot(shared: &SharedState) -> (Value, String, u64) {
         "progress": progress,
         "elapsed_secs": queue.elapsed_time().map(|d| d.as_secs()),
         "eta_secs": queue.estimated_time_remaining().map(|d| d.as_secs()),
+        "live_codec": state.live_codec(),
+        "codec_support": state.deps.codecs,
         "encoding_active": state.encoding_active,
         "recursive_scan_active": state.recursive_scan_active,
+        "unreadable_queue": state
+            .unreadable_queue
+            .as_ref()
+            .map(|p| p.display().to_string()),
         "disc": {
             "drives": disc.drives,
             "scanned_source": disc.scanned_source,
@@ -99,194 +105,6 @@ pub fn snapshot_wait(
     }
 }
 
-/// Dashboard poll: overall daemon and encode-session status.
-pub fn status(shared: &SharedState) -> Value {
-    let state = lock(shared);
-    let queue = &state.queue.state;
-
-    // Current is the encoding index while it holds an encode or a verify, and
-    // otherwise the first ripping or analyzing job in the queue.
-    let current_index = Some(queue.current_job_index)
-        .filter(|i| {
-            queue.jobs.get(*i).is_some_and(|job| {
-                matches!(
-                    job.status,
-                    JobStatus::Searching { .. } | JobStatus::Encoding { .. } | JobStatus::Verifying
-                )
-            })
-        })
-        .or_else(|| {
-            queue.jobs.iter().position(|job| {
-                matches!(job.status, JobStatus::Ripping { .. } | JobStatus::Analyzing)
-            })
-        });
-    let current = current_index.and_then(|i| {
-        queue.jobs.get(i).map(|job| {
-            json!({
-                "id": state.queue.ids().get(i),
-                "filename": job.filename(),
-                "status": status_json(&job.status),
-            })
-        })
-    });
-
-    let ready = queue
-        .jobs
-        .iter()
-        .filter(|j| matches!(j.status, JobStatus::Ready))
-        .count();
-    let pending = queue
-        .jobs
-        .iter()
-        .filter(|j| matches!(j.status, JobStatus::Pending))
-        .count();
-    let analyzing = queue
-        .jobs
-        .iter()
-        .filter(|j| matches!(j.status, JobStatus::Analyzing))
-        .count();
-    let awaiting_config = queue
-        .jobs
-        .iter()
-        .filter(|j| matches!(j.status, JobStatus::AwaitingConfig))
-        .count();
-    let active = queue
-        .jobs
-        .iter()
-        .filter(|j| !is_terminal(&j.status))
-        .count();
-    let (saved_bytes, saved_human) = queue.total_space_saved();
-
-    json!({
-        "version": env!("CARGO_PKG_VERSION"),
-        "encoder": state.config.encoder.display_name_in(state.config.language),
-        "language": state.config.language,
-        "deps": {
-            "ffmpeg": state.deps.ffmpeg,
-            "vmaf": state.deps.vmaf,
-            "opus": state.deps.opus,
-            "encoder": state.deps.encoder,
-        },
-        "unreadable_queue": state.unreadable_queue.as_ref().map(|p| p.display().to_string()),
-        "vmaf_enabled": state.config.quality.vmaf_enabled,
-        "vmaf_threshold": state.config.quality.vmaf_threshold,
-        "encoding_active": state.encoding_active,
-        "uptime_secs": state.started_at.elapsed().as_secs(),
-        "overall_progress": queue.overall_progress(),
-        "eta_secs": queue.estimated_time_remaining().map(|d| d.as_secs()),
-        "elapsed_secs": queue.elapsed_time().map(|d| d.as_secs()),
-        "counts": {
-            "total": queue.jobs.len(),
-            "active": active,
-            "pending": pending,
-            "analyzing": analyzing,
-            "awaiting_config": awaiting_config,
-            "ready": ready,
-            "converted": queue.converted_count,
-            // `skipped_count` includes the cancelled jobs.
-            "skipped": queue.skipped_count.saturating_sub(queue.cancelled_count),
-            "cancelled": queue.cancelled_count,
-            "errors": queue.error_count,
-        },
-        "total_space_saved": { "bytes": saved_bytes, "human": saved_human },
-        "current": current,
-        // Disc state rides along here; the dashboard already polls this.
-        "disc": disc_status(&state.disc),
-    })
-}
-
-fn disc_status(disc: &super::state::DiscSession) -> Value {
-    let titles: Vec<Value> = disc
-        .titles
-        .iter()
-        .map(|title| {
-            json!({
-                "id": title.id,
-                "name": title.name,
-                "duration_secs": title.duration.as_secs(),
-                "duration": crate::utils::format_duration(title.duration),
-                "size_bytes": title.size_bytes,
-                "size": crate::utils::format_file_size(title.size_bytes),
-                "chapters": title.chapters,
-                "tracks": title.tracks,
-            })
-        })
-        .collect();
-
-    // A scan names the source it came from: a drive id, or the folder path.
-    let (drive, folder) = match disc.scanned_source.as_ref() {
-        Some(crate::disc::DiscSource::Drive(drive)) => (json!(drive.id), Value::Null),
-        Some(crate::disc::DiscSource::Folder(path)) => (Value::Null, json!(path.to_string_lossy())),
-        None => (Value::Null, Value::Null),
-    };
-
-    // A drive listing holds the drive but is not a run the client can act on.
-    json!({
-        "active": disc.active && !disc.listing,
-        "scanning": disc.scanning,
-        "drive": drive,
-        "folder": folder,
-        "disc_type": disc.disc_type,
-        "titles": titles,
-        "error": disc.error,
-    })
-}
-
-/// Full job list for the queue tab.
-pub fn queue(shared: &SharedState) -> Value {
-    let state = lock(shared);
-    let jobs: Vec<Value> = state
-        .queue
-        .jobs_with_ids()
-        .enumerate()
-        .map(|(index, (id, job))| {
-            let saved_percent = job.size_reduction().map(|(_, percent)| percent);
-            let can_move_up = state.queue.state.can_move_ready_up(index);
-            let vmaf = match job.status {
-                JobStatus::DoneWithVmaf { score } => Some(score),
-                JobStatus::QualityWarning { vmaf, .. } => Some(vmaf),
-                _ => None,
-            };
-            json!({
-                "id": id,
-                "filename": job.filename(),
-                "path": job.path.to_string_lossy(),
-                "output_path": job.output_path.as_ref().map(|p| p.to_string_lossy()),
-                "status": status_json(&job.status),
-                // Null until the probe has run; the page shows a placeholder.
-                "resolution": job.metadata.as_ref().map(|_| job.resolution_string()),
-                "hdr": job.metadata.as_ref().map(|_| job.hdr_string()),
-                "remux_only": job.remux_only,
-                "source_size": job.source_size,
-                "output_size": job.output_size,
-                "saved_percent": saved_percent,
-                "source_deleted": job.source_deleted,
-                // A ripped file whose staging copy is deleted with the job.
-                "temporary": job.temporary,
-                "tracks_editable": tracks_editable(&state, id, job),
-                "can_move_up": can_move_up,
-                "crf": job.crf,
-                "source_kept_vmaf": job.source_kept_vmaf,
-                "source_kept_reason": job
-                    .source_kept_reason
-                    .map(|reason| crate::i18n::t(state.config.language, reason.msg())),
-                "picture": job
-                    .picture
-                    .and_then(|picture| picture.summary(state.config.language)),
-                "output_name": job
-                    .output_path
-                    .as_ref()
-                    .and_then(|path| path.file_name())
-                    .map(|name| name.to_string_lossy()),
-                "quality": vmaf
-                    .filter(|score| score.is_finite())
-                    .map(|score| crate::i18n::quality_description(state.config.language, score)),
-            })
-        })
-        .collect();
-    json!({ "jobs": jobs })
-}
-
 /// Whether a job's tracks can still be changed. False once its encode is under
 /// way, with the selection already in the running `FFmpeg` command.
 fn tracks_editable(state: &super::state::DaemonState, id: u64, job: &EncodingJob) -> bool {
@@ -302,139 +120,6 @@ pub(crate) fn dv_mode_name(mode: DvMode) -> &'static str {
         DvMode::KeepDolbyVision => DV_KEEP,
         DvMode::ToHdr10 => DV_HDR10,
     }
-}
-
-/// One job's audio and subtitle tracks, with the current per-track choices.
-#[allow(clippy::too_many_lines)]
-pub fn job_tracks(shared: &SharedState, id_param: &str) -> (u16, Value) {
-    let Ok(id) = id_param.parse::<u64>() else {
-        return (400, json!({"error": "missing or invalid 'id'"}));
-    };
-    let state = lock(shared);
-    let audio_config = state.config.audio.clone();
-    let encoder = state.config.encoder;
-    let Some(job) = state.queue.job_by_id(id) else {
-        return (404, json!({"error": "unknown job id"}));
-    };
-    let remaining = state
-        .queue
-        .jobs_with_ids()
-        .filter(|(other_id, other)| {
-            *other_id != id && matches!(other.status, JobStatus::AwaitingConfig)
-        })
-        .count();
-
-    // The output path with remux off and on: a remux keeps the source container.
-    let outputs = [false, true].map(|remux_only| {
-        let mut probe = job.clone();
-        probe.remux_only = remux_only;
-        probe.generate_output_path(&state.config.output);
-        probe.output_path.unwrap_or_default()
-    });
-    let output = &outputs[usize::from(job.remux_only)];
-
-    // Resolved to the bitrate the encoder is asked for, including
-    // already-Opus tracks, which are left alone.
-    let plan = job
-        .track_selection
-        .resolve_for(&job.audio_tracks, &audio_config, output);
-    let audio: Vec<Value> = job
-        .audio_tracks
-        .iter()
-        .map(|track| {
-            // The Opus bitrate the container forces on this track when copied.
-            let copied = TrackSelection {
-                audio_indices: vec![track.index],
-                ..TrackSelection::default()
-            };
-            let forced_kbps = |output: &Path| {
-                copied
-                    .resolve_for(&job.audio_tracks, &audio_config, output)
-                    .audio
-                    .first()
-                    .and_then(|p| p.opus_kbps)
-            };
-            json!({
-                "index": track.index,
-                "name": track.display_name(),
-                "codec": track.codec,
-                "channels": track.channels,
-                "bitrate": track.bitrate_string(),
-                "sample_rate": track.sample_rate_string(),
-                "selected": job.track_selection.audio_indices.contains(&track.index),
-                "opus": job.track_selection.is_opus(track.index),
-                "opus_kbps": plan
-                    .audio
-                    .iter()
-                    .find(|p| p.source_index == track.index)
-                    .and_then(|p| p.opus_kbps),
-                "container_opus_kbps": {
-                    "encode": forced_kbps(&outputs[0]),
-                    "remux": forced_kbps(&outputs[1]),
-                },
-            })
-        })
-        .collect();
-
-    let subtitles: Vec<Value> = job
-        .subtitle_tracks
-        .iter()
-        .map(|track| {
-            let dropped = |output: &Path| {
-                crate::tracks::subtitle_codecs_for(output, std::slice::from_ref(track))
-                    .first()
-                    .is_some_and(Option::is_none)
-            };
-            json!({
-                "index": track.index,
-                "name": track.display_name(),
-                "selected": job.track_selection.subtitle_indices.contains(&track.index),
-                "container_drops": {
-                    "encode": dropped(&outputs[0]),
-                    "remux": dropped(&outputs[1]),
-                },
-            })
-        })
-        .collect();
-
-    // A DV choice only exists for a Dolby Vision source. `can_keep` carries the
-    // encoder constraint to the UI, which refuses the option without it.
-    let dv = job
-        .metadata
-        .as_ref()
-        .filter(|meta| meta.hdr_type == HdrType::DolbyVision)
-        .map(|meta| {
-            // A stored mode applies only on SVT-AV1; other encoders write HDR10.
-            let effective = job
-                .dv_mode
-                .filter(|_| encoder == Encoder::SvtAv1)
-                .unwrap_or_else(|| resolved_dv_mode(encoder, meta.dv_profile));
-            json!({
-                "profile": meta.dv_profile,
-                "mode": dv_mode_name(effective),
-                "recommended": dv_mode_name(resolved_dv_mode(encoder, meta.dv_profile)),
-                "can_keep": encoder == Encoder::SvtAv1,
-            })
-        });
-
-    (
-        200,
-        json!({
-            "id": id,
-            "filename": job.filename(),
-            "editable": tracks_editable(&state, id, job),
-            "audio": audio,
-            "subtitles": subtitles,
-            "remux_only": job.remux_only,
-            "output_names": outputs
-                .iter()
-                .map(|path| path.file_name().map(|name| name.to_string_lossy()))
-                .collect::<Vec<_>>(),
-            "dv": dv,
-            "hdr10_plus": job.metadata.as_ref().is_some_and(|meta| meta.hdr10_plus),
-            "remaining": remaining,
-        }),
-    )
 }
 
 /// Read a JSON array of track indices. An absent key yields `current`; a
@@ -479,7 +164,62 @@ fn optional_bool(body: &Value, key: &str) -> Result<Option<bool>, String> {
     }
 }
 
-/// Replace one job's track selection and per-job options.
+/// Refuses track choices made for another codec than the one in use, or
+/// options an experimental codec does not take. `target` is the codec the
+/// client showed; one that does not send it only knows AV1.
+fn target_refusal(
+    state: &super::state::DaemonState,
+    job: &EncodingJob,
+    target: Option<VideoCodec>,
+    apply_remaining: bool,
+    remux_only: Option<bool>,
+) -> Option<(u16, Value)> {
+    let live = state.live_codec();
+    if target.is_some_and(VideoCodec::is_experimental)
+        && (apply_remaining || remux_only == Some(true))
+    {
+        return Some((
+            400,
+            json!({"error": "an experimental codec takes one job at a time and no remux"}),
+        ));
+    }
+    let bound = job.target.is_none_or(|bound| bound == live);
+    let shown = match target {
+        Some(shown) => shown == live,
+        None => live == VideoCodec::Av1 && job.target == Some(VideoCodec::Av1),
+    };
+    let error = if !bound || !shown {
+        Msg::ErrTargetChanged
+    } else if job
+        .metadata
+        .as_ref()
+        .is_some_and(|source| !live.accepts_source(source, job.temporary, false))
+    {
+        live.source_error()
+    } else {
+        let container = state.config.output.for_codec(live).container;
+        return state
+            .output_refusal(live, &container)
+            .map(|error| (409, json!({"error": error})));
+    };
+    Some((409, json!({"error": t(state.config.language, error)})))
+}
+
+/// Why the codec in the settings cannot become `next`: experimental codecs
+/// take no disc titles, and one is being ripped or waits to be encoded.
+fn codec_conflict(state: &DaemonState, next: VideoCodec) -> Option<&'static str> {
+    let unfinished_rip = || {
+        let mut jobs = state.queue.state.jobs.iter();
+        jobs.any(|job| job.temporary && !job.status.is_terminal())
+    };
+    (next.is_experimental()
+        && next != state.live_codec()
+        && (state.disc.active || unfinished_rip()))
+    .then(|| t(state.config.language, Msg::ErrExperimentalDisc))
+}
+
+/// Replace one job's track selection and per-job options, and bind it to the
+/// codec in use.
 #[allow(clippy::too_many_lines)]
 pub fn job_tracks_set(shared: &SharedState, body: &Value) -> (u16, Value) {
     let Some(id) = body.get("id").and_then(Value::as_u64) else {
@@ -489,6 +229,17 @@ pub fn job_tracks_set(shared: &SharedState, body: &Value) -> (u16, Value) {
     let apply_remaining = match optional_bool(body, "apply_to_remaining") {
         Ok(value) => value.unwrap_or(false),
         Err(error) => return (400, json!({"error": error})),
+    };
+
+    let target: Option<VideoCodec> = match body.get("target").cloned().map(serde_json::from_value) {
+        None => None,
+        Some(Ok(target)) => target,
+        Some(Err(_)) => {
+            return (
+                400,
+                json!({"error": "target must be 'av1', 'vvc' or 'av2'"}),
+            );
+        }
     };
 
     let mut state = lock(shared);
@@ -504,6 +255,15 @@ pub fn job_tracks_set(shared: &SharedState, body: &Value) -> (u16, Value) {
                 409,
                 json!({"error": t(state.config.language, Msg::ErrJobNotEditable)}),
             );
+        }
+
+        let requested_remux = match optional_bool(body, "remux_only") {
+            Ok(value) => value,
+            Err(error) => return (400, json!({"error": error})),
+        };
+        if let Some(refusal) = target_refusal(&state, job, target, apply_remaining, requested_remux)
+        {
+            return refusal;
         }
 
         let audio_known: Vec<usize> = job.audio_tracks.iter().map(|t| t.index).collect();
@@ -544,10 +304,7 @@ pub fn job_tracks_set(shared: &SharedState, body: &Value) -> (u16, Value) {
 
         // Both options are absent-means-unchanged; a client that only knows
         // about tracks leaves them as they stand.
-        let remux_only = match optional_bool(body, "remux_only") {
-            Ok(value) => value.unwrap_or(job.remux_only),
-            Err(error) => return (400, json!({"error": error})),
-        };
+        let remux_only = requested_remux.unwrap_or(job.remux_only);
 
         let dv_mode = match body.get("dv_mode") {
             None | Some(Value::Null) => job.dv_mode,
@@ -629,6 +386,7 @@ pub fn job_tracks_set(shared: &SharedState, body: &Value) -> (u16, Value) {
             source_dv_profile,
             &output_config,
             encoder,
+            target.is_some(),
         );
     }
     make_output_paths_unique(&mut state.queue.state.jobs);
@@ -752,16 +510,8 @@ pub fn queue_add(
             if !path.is_dir() {
                 return (400, json!({"error": t(lang, Msg::ErrNotDirectory)}));
             }
-            if browse_root.is_empty() {
-                let _ = collect_video_files_cancellable_result(&path, &mut files, shutdown);
-            } else {
-                collect_video_files_within(
-                    &path,
-                    Path::new(&browse_root),
-                    &mut files,
-                    Some(shutdown),
-                );
-            }
+            let root = (!browse_root.is_empty()).then(|| Path::new(&browse_root));
+            let _ = collect_video_files(&path, root, &mut files, shutdown);
             if shutdown.load(std::sync::atomic::Ordering::SeqCst) {
                 return (503, json!({"error": "daemon is shutting down"}));
             }
@@ -826,9 +576,9 @@ pub fn queue_remove(shared: &SharedState, body: &Value) -> (u16, Value) {
         return (400, json!({"error": "missing 'id'"}));
     };
     let mut state = lock(shared);
-    if state.queue.job_by_id(id).is_none() {
+    let Some(job) = state.queue.job_by_id(id) else {
         return (404, json!({"error": "unknown job id"}));
-    }
+    };
     if state.in_active_session(id) {
         return (
             409,
@@ -837,34 +587,17 @@ pub fn queue_remove(shared: &SharedState, body: &Value) -> (u16, Value) {
     }
     // A `Ripping` job is owned by the disc worker and stays while the
     // extraction runs.
-    if state
-        .queue
-        .job_by_id(id)
-        .is_some_and(|job| matches!(job.status, JobStatus::Ripping { .. }))
-    {
+    if matches!(job.status, JobStatus::Ripping { .. }) {
         return (
             409,
             json!({"error": t(state.config.language, Msg::ErrJobRipping)}),
         );
     }
-    let was_ready = state
-        .queue
-        .job_by_id(id)
-        .is_some_and(|job| matches!(job.status, JobStatus::Ready));
-    let staged = state
-        .queue
-        .job_by_id(id)
-        .filter(|job| job.temporary)
-        .map(|job| job.path.clone());
+    let was_ready = matches!(job.status, JobStatus::Ready);
+    let staged = job.temporary.then(|| job.path.clone());
     state.queue.remove(id);
     if was_ready {
-        let remaining_ready = state
-            .queue
-            .state
-            .jobs
-            .iter()
-            .filter(|job| matches!(job.status, JobStatus::Ready))
-            .count();
+        let remaining_ready = state.queue.state.ready_count();
         state.queue.state.total_jobs_to_encode = state.queue.state.encoding_progress_done
             + usize::from(state.encoding_active)
             + remaining_ready;
@@ -897,6 +630,182 @@ pub fn queue_move_up(shared: &SharedState, body: &Value) -> (u16, Value) {
     (200, json!({"moved": moved}))
 }
 
+/// A failed or cancelled job whose source can be read again.
+struct RetrySource {
+    /// The job's path when it was checked.
+    listed: PathBuf,
+    /// The path to encode from.
+    path: PathBuf,
+    canonical: PathBuf,
+    identity: SourceIdentity,
+}
+
+/// Check the source of a job to retry, touching the filesystem: it must be a
+/// file inside `root`, or inside `staging` for a ripped title.
+fn retry_source(listed: PathBuf, ripped: bool, root: &str, staging: &Path) -> Option<RetrySource> {
+    let path = if ripped {
+        confined_path(&listed, &staging.to_string_lossy())?;
+        // The staging folder is recognised by this spelling when deleted.
+        listed.clone()
+    } else {
+        confined_path(&listed, root)?
+    };
+    path.to_str()?;
+    if !path.is_file() {
+        return None;
+    }
+    Some(RetrySource {
+        canonical: path.canonicalize().ok()?,
+        identity: SourceIdentity::from_path(&path).ok()?,
+        listed,
+        path,
+    })
+}
+
+/// Queue failed and cancelled jobs again. A job whose source is unchanged
+/// keeps its track choices; any other is analysed again. Jobs that cannot run
+/// again are left as they are and counted as refused.
+pub fn queue_retry(
+    shared: &SharedState,
+    probe_tx: &Sender<(u64, String)>,
+    body: &Value,
+) -> (u16, Value) {
+    let ids: Option<Vec<u64>> = body
+        .get("ids")
+        .and_then(Value::as_array)
+        .and_then(|ids| ids.iter().map(Value::as_u64).collect());
+    let Some(mut ids) = ids else {
+        return (400, json!({"error": "'ids' must be a list of job ids"}));
+    };
+    let mut seen = HashSet::new();
+    ids.retain(|id| seen.insert(*id));
+    let shutting_down = (503, json!({"error": "daemon is shutting down"}));
+
+    let (accepted, to_analyze) = loop {
+        let (config, jobs, queued) = {
+            let state = lock(shared);
+            let jobs: Vec<(u64, PathBuf, bool)> = ids
+                .iter()
+                .filter_map(|&id| Some((id, state.queue.job_by_id(id)?)))
+                .filter(|(_, job)| job.can_retry())
+                .map(|(id, job)| (id, job.path.clone(), job.temporary))
+                .collect();
+            (state.config.clone(), jobs, unfinished_paths(&state))
+        };
+        let root = &config.daemon.browse_root;
+        let staging = crate::disc::staging::staging_root(&config);
+        let homeless = crate::disc::staging::require_destination(&config).is_err();
+        // Files are checked with the lock released.
+        let mut sources: HashMap<u64, RetrySource> = jobs
+            .into_iter()
+            .filter_map(|(id, path, ripped)| {
+                Some((id, retry_source(path, ripped, root, &staging)?))
+            })
+            .collect();
+        let mut busy_paths: HashSet<PathBuf> = queued
+            .iter()
+            .map(|path| path.canonicalize().unwrap_or_else(|_| path.clone()))
+            .collect();
+        let mut busy_files: HashSet<SourceIdentity> = queued
+            .iter()
+            .filter_map(|path| SourceIdentity::from_path(path).ok())
+            .collect();
+
+        let mut state = lock(shared);
+        if state
+            .shutting_down
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return shutting_down;
+        }
+        // Check again when a file was queued or a folder setting changed
+        // meanwhile.
+        if state.config.daemon.browse_root != *root
+            || state.config.output != config.output
+            || crate::disc::staging::staging_root(&state.config) != staging
+            || unfinished_paths(&state)
+                .iter()
+                .any(|path| !queued.contains(path))
+        {
+            continue;
+        }
+
+        let accepted: Vec<(usize, RetrySource)> = ids
+            .iter()
+            .filter_map(|id| {
+                let source = sources.remove(id)?;
+                let index = state.queue.index_of(*id)?;
+                let job = &state.queue.state.jobs[index];
+                if !job.can_retry() || job.path != source.listed || (job.temporary && homeless) {
+                    return None;
+                }
+                let new_path = busy_paths.insert(source.canonical.clone());
+                let new_file = busy_files.insert(source.identity.clone());
+                (new_path && new_file).then_some((index, source))
+            })
+            .collect();
+        if !accepted.is_empty() {
+            state.queue.state.reset_session_if_finished();
+        }
+        let output = state.config.output.clone();
+        let encoder = state.config.encoder;
+        let retried = accepted.len();
+        let mut to_analyze = Vec::new();
+        for (index, source) in accepted {
+            let id = state.queue.ids()[index];
+            state.queue.state.uncount(index);
+            let job = &mut state.queue.state.jobs[index];
+            job.path = source.path;
+            if job.prepare_retry(&source.identity, &output, encoder) {
+                to_analyze.push((id, job.path.to_string_lossy().into_owned()));
+            }
+        }
+        if retried > 0 {
+            make_output_paths_unique(&mut state.queue.state.jobs);
+        }
+        break (retried, to_analyze);
+    };
+
+    let retried = accepted - super::send_to_prober(shared, probe_tx, to_analyze);
+    (
+        200,
+        json!({"retried": retried, "refused": ids.len() - retried}),
+    )
+}
+
+/// Sources of every job that has not ended.
+fn unfinished_paths(state: &super::state::DaemonState) -> Vec<PathBuf> {
+    let jobs = state.queue.state.jobs.iter();
+    jobs.filter(|job| !job.status.is_terminal())
+        .map(|job| job.path.clone())
+        .collect()
+}
+
+/// Stop encoding one job. The next ready job then starts.
+pub fn queue_skip(shared: &SharedState, body: &Value) -> (u16, Value) {
+    let Some(id) = body.get("id").and_then(Value::as_u64) else {
+        return (400, json!({"error": "missing 'id'"}));
+    };
+    let state = lock(shared);
+    if state.queue.job_by_id(id).is_none() {
+        return (404, json!({"error": "unknown job id"}));
+    }
+    let Some(session) = state
+        .session
+        .as_ref()
+        .filter(|_| state.in_active_session(id))
+    else {
+        return (
+            409,
+            json!({"error": t(state.config.language, Msg::ErrJobNotEncoding)}),
+        );
+    };
+    session
+        .cancel_flag
+        .store(true, std::sync::atomic::Ordering::Release);
+    (200, json!({"ok": true}))
+}
+
 /// Cancel the running encode session.
 pub fn queue_cancel(shared: &SharedState) -> (u16, Value) {
     let mut state = lock(shared);
@@ -904,13 +813,7 @@ pub fn queue_cancel(shared: &SharedState) -> (u16, Value) {
         session
             .cancel_flag
             .store(true, std::sync::atomic::Ordering::Release);
-        let ready = state
-            .queue
-            .state
-            .jobs
-            .iter()
-            .filter(|job| matches!(job.status, JobStatus::Ready))
-            .count();
+        let ready = state.queue.state.ready_count();
         state.queue.state.total_jobs_to_encode =
             state.queue.state.encoding_progress_done + 1 + ready;
         let mut skipped = 0;
@@ -937,7 +840,7 @@ pub fn queue_cancel_analysis(shared: &SharedState) -> (u16, Value) {
         .store(true, std::sync::atomic::Ordering::Release);
     let mut skipped = 0;
     for job in &mut state.queue.state.jobs {
-        if matches!(job.status, JobStatus::Analyzing | JobStatus::Pending) {
+        if job.status.awaits_analysis() {
             job.status = JobStatus::Skipped {
                 reason: "Cancelled".to_string(),
             };
@@ -956,7 +859,7 @@ pub fn queue_clear_finished(shared: &SharedState, body: &Value) -> (u16, Value) 
     let finished: Vec<(u64, Option<PathBuf>)> = state
         .queue
         .jobs_with_ids()
-        .filter(|(_, job)| is_terminal(&job.status))
+        .filter(|(_, job)| job.status.is_terminal())
         .map(|(id, job)| (id, job.temporary.then(|| job.path.clone())))
         .collect();
     let confirmed = body.get("confirm").and_then(Value::as_bool) == Some(true);
@@ -965,7 +868,7 @@ pub fn queue_clear_finished(shared: &SharedState, body: &Value) -> (u16, Value) 
         return (
             409,
             json!({
-                "error": crate::i18n::t(lang, crate::i18n::Msg::WebClearFinishedRipPrompt),
+                "error": t(lang, Msg::ClearFinishedRipPrompt),
                 "needs_confirm": true,
             }),
         );
@@ -1078,48 +981,46 @@ fn redacted(config: &AppConfig) -> Value {
     value
 }
 
-/// The web UI's strings, resolved for the configured language: a flat
-/// `key -> text` map of [`crate::i18n::WEB_KEYS`]. Not content-negotiated —
-/// the language comes from the config, as it does for the TUI.
-pub fn strings(shared: &SharedState) -> Value {
-    let lang = lock(shared).config.language;
-    let mut map: serde_json::Map<String, Value> = crate::i18n::WEB_KEYS
-        .iter()
-        .map(|(key, msg)| ((*key).to_string(), Value::from(crate::i18n::t(lang, *msg))))
-        .collect();
-
-    // The page sets `<html lang>` from this, taken from the serde rename the
-    // config file uses.
-    let code = serde_json::to_value(lang)
-        .ok()
-        .and_then(|v| v.as_str().map(str::to_owned))
-        .unwrap_or_else(|| "en".to_string());
-    map.insert("html_lang".to_string(), Value::from(code));
-    map.into()
-}
-
 // Disc ripping. The drive is attached to this machine; a drive or title is
 // named by an id this server handed out, and a disc folder or image by a path
 // confined to `browse_root`.
+
+/// Refuses a rip while the settings name a codec that takes no disc titles.
+fn rip_refusal(state: &DaemonState) -> Option<(u16, Value)> {
+    state.live_codec().is_experimental().then(|| {
+        (
+            409,
+            json!({"error": t(state.config.language, Msg::ErrExperimentalDisc)}),
+        )
+    })
+}
+
+/// Why no disc operation can start now: the daemon is stopping, or the drive
+/// is in use.
+fn disc_refusal(state: &DaemonState) -> Option<(u16, Value)> {
+    if state
+        .shutting_down
+        .load(std::sync::atomic::Ordering::SeqCst)
+    {
+        return Some((503, json!({"error": "daemon is shutting down"})));
+    }
+    state.disc.active.then(|| {
+        (
+            409,
+            json!({"error": t(state.config.language, Msg::DiscOperationRunning)}),
+        )
+    })
+}
 
 /// Every drive `MakeMKV` reports, and the label of whatever is loaded. The ids
 /// in the response are the only ones the other endpoints accept.
 pub fn discs_list(shared: &SharedState) -> (u16, Value) {
     // The listing claims the drive the same way a scan or rip does: one
     // makemkvcon at a time.
-    let config = {
+    let (config, cancel) = {
         let mut state = lock(shared);
-        if state
-            .shutting_down
-            .load(std::sync::atomic::Ordering::SeqCst)
-        {
-            return (503, json!({"error": "daemon is shutting down"}));
-        }
-        if state.disc.active {
-            return (
-                409,
-                json!({"error": t(state.config.language, Msg::DiscOperationRunning)}),
-            );
+        if let Some(refusal) = disc_refusal(&state) {
+            return refusal;
         }
         state.disc.active = true;
         state.disc.listing = true;
@@ -1127,11 +1028,10 @@ pub fn discs_list(shared: &SharedState) -> (u16, Value) {
         state.disc.titles.clear();
         state.disc.disc_type = None;
         state.disc.scanned_source = None;
-        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cancel = Arc::new(AtomicBool::new(false));
         state.disc.cancel_flag = Some(cancel.clone());
         (state.config.clone(), cancel)
     };
-    let (config, cancel) = config;
     let _claim = DiscClaim(shared.clone());
 
     let bin = match crate::disc::find_makemkvcon(&config) {
@@ -1215,19 +1115,10 @@ pub fn discs_scan(shared: &SharedState, disc_tx: &Sender<DiscEvent>, body: &Valu
     };
 
     let mut state = lock(shared);
-    if state
-        .shutting_down
-        .load(std::sync::atomic::Ordering::SeqCst)
-    {
-        return (503, json!({"error": "daemon is shutting down"}));
+    if let Some(refusal) = disc_refusal(&state) {
+        return refusal;
     }
-    if state.disc.active {
-        return (
-            409,
-            json!({"error": t(state.config.language, Msg::DiscOperationRunning)}),
-        );
-    }
-    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let cancel = Arc::new(AtomicBool::new(false));
     if let Some(previous) = state.disc_worker.take() {
         // `active` was false, so the previous run has settled; its handle is
         // joined before the next run is armed.
@@ -1270,6 +1161,9 @@ pub fn discs_rip(shared: &SharedState, disc_tx: &Sender<DiscEvent>, body: &Value
     // with no lock held, against a snapshot.
     let (scanned_source, scanned_titles, config) = {
         let state = lock(shared);
+        if let Some(refusal) = rip_refusal(&state) {
+            return refusal;
+        }
         if state.disc.active {
             return (
                 409,
@@ -1323,17 +1217,11 @@ pub fn discs_rip(shared: &SharedState, disc_tx: &Sender<DiscEvent>, body: &Value
     };
 
     let mut state = lock(shared);
-    if state
-        .shutting_down
-        .load(std::sync::atomic::Ordering::SeqCst)
-    {
-        return (503, json!({"error": "daemon is shutting down"}));
+    if let Some(refusal) = disc_refusal(&state) {
+        return refusal;
     }
-    if state.disc.active {
-        return (
-            409,
-            json!({"error": t(state.config.language, Msg::DiscOperationRunning)}),
-        );
+    if let Some(refusal) = rip_refusal(&state) {
+        return refusal;
     }
     if state.disc.scanned_source.as_ref() != Some(&source) {
         return (
@@ -1342,12 +1230,7 @@ pub fn discs_rip(shared: &SharedState, disc_tx: &Sender<DiscEvent>, body: &Value
         );
     }
     let config = state.config.clone();
-    if config
-        .output
-        .output_directory
-        .as_deref()
-        .is_none_or(|dir| dir.trim().is_empty())
-    {
+    if non_blank(config.output.output_directory.as_deref()).is_none() {
         return disc_failure(&crate::disc::DiscError::NoDestination, config.language);
     }
 
@@ -1366,7 +1249,7 @@ pub fn discs_rip(shared: &SharedState, disc_tx: &Sender<DiscEvent>, body: &Value
         })
         .collect();
 
-    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let cancel = Arc::new(AtomicBool::new(false));
     if let Some(previous) = state.disc_worker.take() {
         let _ = previous.join();
     }
@@ -1418,32 +1301,8 @@ pub fn settings_get(shared: &SharedState) -> Value {
 }
 
 /// Report host-level settings capabilities for the current connection.
-pub fn settings_access(shared: &SharedState, local_request: bool) -> Value {
-    json!({
-        "local": local_request,
-        "autostart_supported": crate::daemon::service::supported(),
-        "autostart": crate::daemon::service::installed(),
-        "auth_token_set": !lock(shared).config.daemon.auth_token.is_empty(),
-        "setting_paths": crate::config::settings::SERIALIZED_SETTING_PATHS,
-        "preset_tables": preset_tables(),
-    })
-}
-
-/// The per-tier values each named quality preset writes into the config.
-fn preset_tables() -> Value {
-    let mut tables = serde_json::Map::new();
-    for preset in crate::config::QualityPreset::ALL {
-        if let Some(tables_for) = preset.presets() {
-            let name = serde_json::to_value(preset).unwrap_or(Value::Null);
-            if let Some(name) = name.as_str() {
-                tables.insert(
-                    name.to_string(),
-                    serde_json::to_value(tables_for).unwrap_or(Value::Null),
-                );
-            }
-        }
-    }
-    Value::Object(tables)
+pub fn settings_access(local_request: bool) -> Value {
+    json!({ "local": local_request })
 }
 
 /// Overlay `patch` onto `base`: objects merge key by key, and any other value
@@ -1476,16 +1335,10 @@ fn merged_settings(
         if config.daemon.auth_token.is_empty() {
             config.daemon.auth_token.clone_from(&live.daemon.auth_token);
         }
-        config.disc.makemkvcon_path = config
-            .disc
-            .makemkvcon_path
-            .take()
-            .and_then(|path| (!path.trim().is_empty()).then(|| path.trim().to_string()));
-        config.disc.staging_directory = config
-            .disc
-            .staging_directory
-            .take()
-            .and_then(|path| (!path.trim().is_empty()).then(|| path.trim().to_string()));
+        config.disc.makemkvcon_path =
+            non_blank(config.disc.makemkvcon_path.as_deref()).map(str::to_string);
+        config.disc.staging_directory =
+            non_blank(config.disc.staging_directory.as_deref()).map(str::to_string);
         config.normalize_changed_host_paths(live)?;
     } else {
         config.daemon = live.daemon.clone();
@@ -1499,7 +1352,7 @@ fn merged_settings(
         .as_deref()
         .filter(|dir| !dir.is_empty());
     if directory.is_none() && !config.output.same_directory {
-        return Err(crate::i18n::t(config.language, Msg::OutputDirectoryInvalid).to_string());
+        return Err(t(config.language, Msg::OutputDirectoryInvalid).to_string());
     }
     // Ripped files encode into the output directory whatever `same_directory` says.
     // A directory unchanged from the live config, under the same browse root, is
@@ -1516,7 +1369,7 @@ fn merged_settings(
             } else {
                 Msg::OutputDirectoryOutsideBrowseRoot
             };
-            return Err(crate::i18n::t(config.language, msg).to_string());
+            return Err(t(config.language, msg).to_string());
         };
         config.output.output_directory = Some(path.to_string_lossy().into_owned());
     }
@@ -1534,7 +1387,7 @@ fn restore_live_settings(live: &AppConfig, error: &str) -> (u16, Value) {
                 500,
                 json!({"error": format!(
                     "{}: {e}",
-                    crate::i18n::t(live.language, Msg::SettingsRestoreFailed)
+                    t(live.language, Msg::SettingsRestoreFailed)
                 )}),
             )
         }
@@ -1562,7 +1415,7 @@ pub fn settings_post(shared: &SharedState, body: &Value, local_request: bool) ->
             .jobs
             .iter()
             // Finished jobs may have had their source deleted.
-            .filter(|job| !is_terminal(&job.status))
+            .filter(|job| !job.status.is_terminal())
             .map(|job| (job.path.clone(), job.output_path.clone(), job.temporary))
             .collect();
         (state.config.clone(), paths, state.bound_publicly)
@@ -1574,11 +1427,22 @@ pub fn settings_post(shared: &SharedState, body: &Value, local_request: bool) ->
     if bound_publicly && config.daemon.browse_root.is_empty() {
         return (
             400,
-            json!({"error": crate::i18n::t(config.language, Msg::BrowseRootRequired)}),
+            json!({"error": t(config.language, Msg::BrowseRootRequired)}),
         );
     }
     if let Some(error) = crate::config::queue_conflict(&live, &config, &job_paths, within_root) {
         return (409, json!({"error": error}));
+    }
+    let codec = config.encoder.codec();
+    if let Some(error) = codec_conflict(&lock(shared), codec) {
+        return (409, json!({"error": error}));
+    }
+    // Other settings stay editable while the codec in use is unavailable.
+    if config.encoder != live.encoder || config.output.container != live.output.container {
+        let container = config.output.for_codec(codec).container;
+        if let Some(error) = lock(shared).output_refusal(codec, &container) {
+            return (409, json!({"error": error}));
+        }
     }
     let encoder_available = (config.encoder != live.encoder)
         .then(|| crate::utils::DependencyStatus::encoder_available(config.encoder.ffmpeg_name()));
@@ -1599,7 +1463,7 @@ pub fn settings_post(shared: &SharedState, body: &Value, local_request: bool) ->
         .jobs
         .iter()
         .filter(|job| {
-            !is_terminal(&job.status) && !job_paths.iter().any(|(path, ..)| *path == job.path)
+            !job.status.is_terminal() && !job_paths.iter().any(|(path, ..)| *path == job.path)
         })
         .map(|job| (job.path.clone(), job.output_path.clone(), job.temporary))
         .collect();
@@ -1611,28 +1475,55 @@ pub fn settings_post(shared: &SharedState, body: &Value, local_request: bool) ->
         drop(state);
         return restore_live_settings(&live, error);
     }
+    if let Some(error) = codec_conflict(&state, config.encoder.codec()) {
+        drop(state);
+        return restore_live_settings(&live, error);
+    }
     let output_changed = state.config.output != config.output;
     let mut saved = redacted(&config);
-    if output_directory_missing {
-        saved["_warning"] = json!(crate::i18n::t(
-            config.language,
-            crate::i18n::Msg::OutputDirectoryMissing
-        ));
+    if let Some(warning) =
+        save_warning(config.language, output_directory_missing, encoder_available)
+    {
+        saved["_warning"] = json!(warning);
     }
+    let previous_codec = state.live_codec();
     state.config = config;
+    let live = state.live_codec();
     if let Some(available) = encoder_available {
         state.deps.encoder = available;
     }
-    if output_changed {
+    let retargeted = live != previous_codec;
+    if output_changed || retargeted {
         let output = state.config.output.clone();
+        let encoder = state.config.encoder;
         for job in &mut state.queue.state.jobs {
-            if matches!(job.status, JobStatus::AwaitingConfig | JobStatus::Ready) {
-                job.generate_output_path(&output);
+            if retargeted {
+                job.retarget(&output, encoder);
+            } else if matches!(job.status, JobStatus::AwaitingConfig | JobStatus::Ready) {
+                job.generate_output_path(&output, live);
             }
         }
         make_output_paths_unique(&mut state.queue.state.jobs);
     }
     (200, saved)
+}
+
+/// What a successful save should warn about. `encoder_available` is `None` when
+/// the encoder did not change.
+fn save_warning(
+    lang: crate::i18n::Language,
+    output_directory_missing: bool,
+    encoder_available: Option<bool>,
+) -> Option<String> {
+    let warnings: Vec<&str> = [
+        (output_directory_missing, Msg::OutputDirectoryMissing),
+        (encoder_available == Some(false), Msg::EncoderUnavailable),
+    ]
+    .into_iter()
+    .filter(|(applies, _)| *applies)
+    .map(|(_, warning)| t(lang, warning))
+    .collect();
+    (!warnings.is_empty()).then(|| warnings.join(" · "))
 }
 
 /// Install or remove the user-level daemon autostart service.
@@ -1659,91 +1550,14 @@ pub fn settings_service_post(
     let _writing = SETTINGS_WRITES
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    // The config write runs with no lock held.
-    let enabled_config = if enabled {
-        let config = {
-            let state = lock(shared);
-            if state.config.daemon.enabled {
-                None
-            } else {
-                let mut config = state.config.clone();
-                config.daemon.enabled = true;
-                Some(config)
-            }
-        };
-        match config {
-            None => false,
-            Some(config) => {
-                if let Err(error) = config.save() {
-                    return (
-                        500,
-                        json!({"error": t(lock(shared).config.language, Msg::ErrEnableDaemon)
-                            .replace("{error}", &error.to_string())}),
-                    );
-                }
-                lock(shared).config.daemon.enabled = true;
-                true
-            }
-        }
-    } else {
-        false
-    };
     let result = if enabled {
         crate::daemon::service::install().map(|_| ())
     } else {
         crate::daemon::service::uninstall_keep_running()
     };
     match result {
-        Ok(()) => (
-            200,
-            json!({
-                "enabled": crate::daemon::service::installed(),
-                "daemon_enabled": lock(shared).config.daemon.enabled,
-            }),
-        ),
-        Err(error) => {
-            if enabled_config {
-                let mut config = lock(shared).config.clone();
-                config.daemon.enabled = false;
-                if config.save().is_ok() {
-                    lock(shared).config.daemon.enabled = false;
-                }
-            }
-            (500, json!({"error": error.to_string()}))
-        }
-    }
-}
-
-/// Serialize a job status as a tagged JSON object.
-fn status_json(status: &JobStatus) -> Value {
-    match status {
-        JobStatus::Pending => json!({"kind": "pending"}),
-        JobStatus::Analyzing => json!({"kind": "analyzing"}),
-        JobStatus::AwaitingConfig => json!({"kind": "awaiting_config"}),
-        JobStatus::Ready => json!({"kind": "ready"}),
-        JobStatus::Encoding { progress } => json!({"kind": "encoding", "progress": progress}),
-        JobStatus::Ripping { progress } => json!({"kind": "ripping", "progress": progress}),
-        JobStatus::Searching { progress } => json!({"kind": "searching", "progress": progress}),
-        JobStatus::Verifying => json!({"kind": "verifying"}),
-        JobStatus::Done => json!({"kind": "done"}),
-        JobStatus::DoneWithVmaf { score } => json!({"kind": "done_vmaf", "vmaf": score}),
-        JobStatus::DoneVmafFailed { reason } => {
-            json!({"kind": "done_vmaf_failed", "reason": reason})
-        }
-        JobStatus::Skipped { reason } => json!({"kind": "skipped", "reason": reason}),
-        JobStatus::Error { message } => json!({"kind": "error", "message": message}),
-        JobStatus::QualityWarning {
-            vmaf,
-            min_score,
-            threshold,
-        } => {
-            json!({
-                "kind": "quality_warning",
-                "vmaf": vmaf,
-                "min_score": min_score,
-                "threshold": threshold,
-            })
-        }
+        Ok(()) => (200, json!({"enabled": crate::daemon::service::installed()})),
+        Err(error) => (500, json!({"error": error.to_string()})),
     }
 }
 
@@ -1752,12 +1566,14 @@ mod tests {
     #[cfg(unix)]
     use super::{Msg, fs_browse};
     use super::{
-        RecursiveScanGuard, queue, queue_cancel, queue_cancel_analysis, queue_clear_finished,
-        queue_move_up, queue_remove, settings_access, status, within_root,
+        RecursiveScanGuard, queue_cancel, queue_cancel_analysis, queue_clear_finished,
+        queue_move_up, queue_remove, queue_retry, queue_skip, settings_access, tracks_editable,
+        within_root,
     };
     use super::{SharedState, Value, json, queue_add};
     use super::{snapshot, snapshot_wait};
     use crate::config::{AppConfig, DaemonConfig};
+    use crate::daemon::client::parse_snapshot;
     use crate::daemon::state::{DaemonState, EncodeSession, lock};
     use crate::queue::{EncodingJob, JobStatus};
     use std::path::PathBuf;
@@ -1890,19 +1706,9 @@ mod tests {
     }
 
     #[test]
-    fn settings_access_carries_the_named_preset_tables() {
-        let shared = Arc::new(Mutex::new(DaemonState::new(AppConfig::default())));
-
-        let body = settings_access(&shared, true);
-
-        let expected = serde_json::to_value(
-            crate::config::QualityPreset::High
-                .presets()
-                .expect("high is a named preset"),
-        )
-        .unwrap();
-        assert_eq!(body["preset_tables"]["high"], expected);
-        assert_eq!(body["preset_tables"]["custom"], serde_json::Value::Null);
+    fn settings_access_reports_only_whether_the_request_is_local() {
+        assert_eq!(settings_access(true), serde_json::json!({"local": true}));
+        assert_eq!(settings_access(false), serde_json::json!({"local": false}));
     }
 
     #[test]
@@ -1957,6 +1763,413 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// A folder of its own for one test, removed when dropped.
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("av1c_{name}_{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir.canonicalize().unwrap())
+        }
+
+        fn file(&self, name: &str) -> PathBuf {
+            let path = self.0.join(name);
+            std::fs::write(&path, name).unwrap();
+            path
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn cancelled() -> JobStatus {
+        JobStatus::Skipped {
+            reason: "Cancelled".into(),
+        }
+    }
+
+    fn failed() -> JobStatus {
+        JobStatus::Error {
+            message: "ffmpeg failed".into(),
+        }
+    }
+
+    /// A job analysed from `path` whose encode ended with `status`.
+    fn ended_job(path: &std::path::Path, status: JobStatus) -> EncodingJob {
+        use crate::queue::SourceIdentity;
+        let mut job = EncodingJob::new(path.to_path_buf());
+        job.metadata = Some(crate::analyzer::VideoMetadata {
+            width: 1920,
+            height: 1080,
+            hdr_type: crate::analyzer::HdrType::Sdr,
+            dv_profile: None,
+            dv_bl_compat: None,
+            hdr10_static: None,
+            hdr10_plus: false,
+            codec_name: "h264".to_string(),
+            frame_rate_num: 24,
+            frame_rate_den: 1,
+            duration_secs: 1.0,
+        });
+        job.source_identity = SourceIdentity::from_path(path).ok();
+        job.track_selection.audio_indices = vec![2];
+        job.crf = Some(30);
+        job.output_size = Some(5);
+        job.source_kept_vmaf = Some(80.0);
+        job.output_path = Some(path.with_extension("old"));
+        job.status = status;
+        job
+    }
+
+    fn sharing(config: AppConfig, jobs: Vec<EncodingJob>) -> (SharedState, Vec<u64>) {
+        let mut state = DaemonState::new(config);
+        let ids = jobs.into_iter().map(|job| state.queue.push(job)).collect();
+        (Arc::new(Mutex::new(state)), ids)
+    }
+
+    /// Retries `ids`: the counts in the reply, and what the prober was sent.
+    fn retry(shared: &SharedState, ids: &[u64]) -> ((u64, u64), Vec<u64>) {
+        let (probe_tx, probe_rx) = mpsc::channel();
+        let (code, body) = queue_retry(shared, &probe_tx, &json!({"ids": ids}));
+        assert_eq!(code, 200, "{body}");
+        let count = |key: &str| body[key].as_u64().unwrap();
+        let probed = probe_rx.try_iter().map(|(id, _)| id).collect();
+        ((count("retried"), count("refused")), probed)
+    }
+
+    fn job(shared: &SharedState, id: u64) -> EncodingJob {
+        lock(shared).queue.job_by_id(id).unwrap().clone()
+    }
+
+    #[test]
+    fn a_failed_job_keeps_its_track_choices_when_retried() {
+        let folder = Folder::new("retry_keeps");
+        for status in [failed(), cancelled()] {
+            let path = folder.file("a.mkv");
+            let (shared, ids) = sharing(AppConfig::default(), vec![ended_job(&path, status)]);
+
+            assert_eq!(retry(&shared, &ids), ((1, 0), vec![]));
+
+            let job = job(&shared, ids[0]);
+            assert!(matches!(job.status, JobStatus::Ready));
+            assert_eq!(job.track_selection.audio_indices, [2]);
+            assert!(job.metadata.is_some());
+            assert_eq!((job.crf, job.output_size), (None, None));
+            assert_eq!(job.source_kept_vmaf, None);
+            assert_eq!(job.path, path);
+            assert_eq!(job.output_path, Some(folder.0.join("a_av1.mkv")));
+        }
+    }
+
+    #[test]
+    fn a_replaced_source_is_analysed_again_when_retried() {
+        let folder = Folder::new("retry_replaced");
+        let path = folder.file("a.mkv");
+        let old = ended_job(&path, failed());
+        std::fs::write(&path, "another film").unwrap();
+        let (shared, ids) = sharing(AppConfig::default(), vec![old]);
+
+        assert_eq!(retry(&shared, &ids), ((1, 0), ids.clone()));
+
+        let job = job(&shared, ids[0]);
+        assert!(matches!(job.status, JobStatus::Analyzing));
+        assert!(job.metadata.is_none() && job.source_identity.is_none());
+        assert_eq!(job.track_selection.audio_indices, [0; 0]);
+        assert_eq!(job.output_path, None);
+        assert_eq!(job.source_size, Some(12));
+    }
+
+    #[test]
+    fn a_job_that_never_finished_analysis_is_analysed_again_when_retried() {
+        let folder = Folder::new("retry_unanalysed");
+        let mut unread = EncodingJob::new(folder.file("a.mkv"));
+        unread.status = cancelled();
+        let (shared, ids) = sharing(AppConfig::default(), vec![unread]);
+        assert_eq!(retry(&shared, &ids), ((1, 0), ids.clone()));
+        assert!(matches!(job(&shared, ids[0]).status, JobStatus::Analyzing));
+
+        // Without a prober the job fails again instead of waiting forever.
+        lock(&shared).queue.job_by_id_mut(ids[0]).unwrap().status = failed();
+        let (probe_tx, probe_rx) = mpsc::channel();
+        drop(probe_rx);
+        let (_, body) = queue_retry(&shared, &probe_tx, &json!({"ids": ids}));
+        assert_eq!(body, json!({"retried": 0, "refused": 1}));
+        assert!(matches!(
+            job(&shared, ids[0]).status,
+            JobStatus::Error { .. }
+        ));
+    }
+
+    #[test]
+    fn retry_refuses_jobs_it_cannot_repeat() {
+        let folder = Folder::new("retry_refuses");
+        let outside = Folder::new("retry_refuses_outside");
+        let mut config = AppConfig::default();
+        config.daemon.browse_root = folder.0.to_string_lossy().into_owned();
+        let make = |name: &str, status| ended_job(&folder.file(name), status);
+
+        let missing = make("missing.mkv", failed());
+        std::fs::remove_file(&missing.path).unwrap();
+        let mut deleted = make("deleted.mkv", failed());
+        deleted.source_deleted = true;
+        let mut partial = make("partial.mkv", cancelled());
+        partial.temporary = true;
+        partial.metadata = None;
+        let mut directory = make("directory.mkv", failed());
+        directory.path.clone_from(&folder.0);
+        let again = make("again.mkv", failed());
+        let warning = JobStatus::QualityWarning {
+            vmaf: 80.0,
+            min_score: 70.0,
+            threshold: 90.0,
+        };
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut jobs = vec![
+            make("done.mkv", JobStatus::Done),
+            make("warning.mkv", warning),
+            make("encoding.mkv", JobStatus::Encoding { progress: 1.0 }),
+            missing,
+            deleted,
+            partial,
+            directory,
+            ended_job(&outside.file("outside.mkv"), failed()),
+            again.clone(),
+        ];
+        #[cfg(unix)]
+        {
+            let link = folder.0.join("link.mkv");
+            std::os::unix::fs::symlink(outside.0.join("outside.mkv"), &link).unwrap();
+            jobs.push(ended_job(&link, failed()));
+        }
+        let refused = jobs.len() as u64;
+        // Added again by hand, under another name for the same file.
+        let mut queued = again;
+        #[cfg(unix)]
+        {
+            queued.path = folder.0.join("same.mkv");
+            std::fs::hard_link(folder.0.join("again.mkv"), &queued.path).unwrap();
+        }
+        queued.status = JobStatus::AwaitingConfig;
+        jobs.push(queued);
+        let (shared, ids) = sharing(config, jobs);
+        lock(&shared).queue.state.error_count = 4;
+        let before = serde_json::to_value(lock(&shared).queue.as_persistable()).unwrap();
+
+        let asked = &ids[..ids.len() - 1];
+        assert_eq!(retry(&shared, asked), ((0, refused), vec![]));
+
+        let after = serde_json::to_value(lock(&shared).queue.as_persistable()).unwrap();
+        assert_eq!(after, before);
+        assert_eq!(retry(&shared, &[999]), ((0, 1), vec![]));
+
+        let (probe_tx, _probe_rx) = mpsc::channel();
+        for body in [json!({}), json!({"ids": 1}), json!({"ids": [1, "2"]})] {
+            assert_eq!(queue_retry(&shared, &probe_tx, &body).0, 400, "{body}");
+        }
+        lock(&shared)
+            .shutting_down
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let answer = queue_retry(&shared, &probe_tx, &json!({"ids": ids}));
+        assert_eq!(answer.0, 503);
+    }
+
+    #[test]
+    fn the_same_file_listed_twice_is_retried_once() {
+        let folder = Folder::new("retry_twice");
+        let twice = ended_job(&folder.file("a.mkv"), failed());
+        let (shared, ids) = sharing(AppConfig::default(), vec![twice.clone(), twice]);
+
+        // Naming a job twice does not count it as refused.
+        assert_eq!(retry(&shared, &[ids[0], ids[0], ids[1]]).0, (1, 1));
+
+        assert!(matches!(job(&shared, ids[0]).status, JobStatus::Ready));
+        assert!(matches!(
+            job(&shared, ids[1]).status,
+            JobStatus::Error { .. }
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_analysed_rip_can_be_retried_from_the_staging_folder() {
+        let staging = Folder::new("retry_staging");
+        let library = Folder::new("retry_library");
+        let rip = |path: &std::path::Path, status| {
+            let mut job = ended_job(path, status);
+            job.temporary = true;
+            job
+        };
+        let staged = crate::disc::staging::staged_rip(&staging.0, std::process::id());
+        let mut config = AppConfig::default();
+        config.daemon.browse_root = library.0.to_string_lossy().into_owned();
+        config.disc.staging_directory = Some(staging.0.to_string_lossy().into_owned());
+        let mut unconfirmed = rip(&staged, failed());
+        unconfirmed.output_path = None;
+        let jobs = vec![
+            rip(&staged, cancelled()),
+            rip(&library.file("film.mkv"), failed()),
+            unconfirmed,
+        ];
+        let (shared, ids) = sharing(config, jobs);
+
+        // Without an output folder a rip cannot be encoded.
+        assert_eq!(retry(&shared, &ids).0, (0, 3));
+        lock(&shared).config.output.output_directory =
+            Some(library.0.to_string_lossy().into_owned());
+        assert_eq!(retry(&shared, &ids[..2]).0, (1, 1));
+        let retried = job(&shared, ids[0]);
+        assert!(matches!(retried.status, JobStatus::Ready) && retried.temporary);
+        assert_eq!(retried.path, staged);
+        assert_eq!(retried.output_path.unwrap().parent(), Some(&*library.0));
+
+        // Tracks that were never confirmed are asked for.
+        lock(&shared).queue.remove(ids[0]);
+        assert_eq!(retry(&shared, &ids[2..]).0, (1, 0));
+        let status = job(&shared, ids[2]).status;
+        assert!(matches!(status, JobStatus::AwaitingConfig), "{status:?}");
+        assert!(staged.exists());
+    }
+
+    #[test]
+    fn a_retry_keeps_the_request_to_preserve_dolby_vision() {
+        use crate::analyzer::{DvMode, HdrType};
+        let folder = Folder::new("retry_dv");
+        // The source is kept only while the job still asks for Dolby Vision,
+        // also under an encoder that has to convert it to HDR10.
+        for encoder in [
+            crate::config::Encoder::SvtAv1,
+            crate::config::Encoder::Nvenc,
+        ] {
+            let mut film = ended_job(&folder.file("a.mkv"), failed());
+            film.metadata.as_mut().unwrap().hdr_type = HdrType::DolbyVision;
+            film.dv_mode = Some(DvMode::KeepDolbyVision);
+            let config = AppConfig {
+                encoder,
+                ..AppConfig::default()
+            };
+            let (shared, ids) = sharing(config, vec![film]);
+            assert_eq!(retry(&shared, &ids).0, (1, 0));
+            let dv_mode = job(&shared, ids[0]).dv_mode;
+            assert_eq!(dv_mode, Some(DvMode::KeepDolbyVision), "{encoder:?}");
+        }
+    }
+
+    #[test]
+    fn retry_takes_the_job_out_of_the_error_and_cancelled_counts() {
+        let folder = Folder::new("retry_counts");
+        for finished in [true, false] {
+            let mut unread = EncodingJob::new(folder.file("c.mkv"));
+            unread.status = failed();
+            let other = if finished {
+                JobStatus::Done
+            } else {
+                JobStatus::Ready
+            };
+            let jobs = vec![
+                ended_job(&folder.file("a.mkv"), failed()),
+                ended_job(&folder.file("b.mkv"), cancelled()),
+                unread,
+                ended_job(&folder.file("d.mkv"), failed()),
+                ended_job(&folder.file("e.mkv"), other),
+            ];
+            let (shared, ids) = sharing(AppConfig::default(), jobs);
+            {
+                let queue = &mut lock(&shared).queue.state;
+                queue.error_count = 3;
+                queue.skipped_count = 2;
+                queue.cancelled_count = 1;
+                queue.converted_count = 1;
+                queue.encoding_progress_done = 4;
+            }
+            assert_eq!(retry(&shared, &ids[..3]).0, (3, 0));
+            let state = lock(&shared);
+            let queue = &state.queue.state;
+            let counts = [
+                queue.error_count,
+                queue.skipped_count,
+                queue.cancelled_count,
+                queue.converted_count,
+                queue.encoding_progress_done,
+            ];
+            let expected = if finished { [0; 5] } else { [1, 1, 0, 1, 2] };
+            assert_eq!(counts, expected, "finished: {finished}");
+        }
+    }
+
+    #[test]
+    fn retrying_an_older_failure_leaves_the_current_counts_alone() {
+        let folder = Folder::new("retry_older");
+        let old = [failed(), cancelled()]
+            .into_iter()
+            .zip(["a.mkv", "b.mkv"])
+            .map(|(status, name)| ended_job(&folder.file(name), status))
+            .collect();
+        let (shared, ids) = sharing(AppConfig::default(), old);
+        let counts = |shared: &SharedState| {
+            let queue = &lock(shared).queue.state;
+            [
+                queue.error_count,
+                queue.skipped_count,
+                queue.cancelled_count,
+                queue.encoding_progress_done,
+            ]
+        };
+        let newer = {
+            let mut state = lock(&shared);
+            // Adding files to a finished queue starts new counts.
+            state.queue.state.reset_session_if_finished();
+            let ready = ended_job(&folder.file("d.mkv"), JobStatus::Ready);
+            state.queue.push(ready);
+            let newer = ended_job(&folder.file("c.mkv"), failed());
+            state.queue.state.error_count = 1;
+            state.queue.state.count_cancelled(1);
+            state.queue.state.encoding_progress_done = 2;
+            state.queue.push(newer)
+        };
+        assert_eq!(retry(&shared, &ids).0, (2, 0));
+        assert_eq!(counts(&shared), [1, 1, 1, 2]);
+
+        // Once retried, a job counts like any other.
+        lock(&shared).queue.job_by_id_mut(ids[0]).unwrap().status = failed();
+        lock(&shared).queue.state.error_count = 2;
+        lock(&shared).queue.state.encoding_progress_done = 3;
+        assert_eq!(retry(&shared, &[ids[0], newer]).0, (2, 0));
+        assert_eq!(counts(&shared), [0, 1, 1, 1]);
+    }
+
+    #[test]
+    fn a_skip_for_a_job_that_is_not_encoding_changes_nothing() {
+        let (shared, ids) = shared_with_two_jobs();
+        set_status(&shared, 0, JobStatus::Encoding { progress: 5.0 });
+        set_status(&shared, 1, JobStatus::Ready);
+        let flag = Arc::new(AtomicBool::new(false));
+        {
+            let mut state = lock(&shared);
+            state.session = Some(EncodeSession {
+                job_ids: vec![ids[0]],
+                cancel_flag: flag.clone(),
+            });
+            state.encoding_active = true;
+        }
+        let set = || flag.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(queue_skip(&shared, &json!({"id": ids[1]})).0, 409);
+        assert_eq!(queue_skip(&shared, &json!({"id": 999})).0, 404);
+        assert_eq!(queue_skip(&shared, &json!({})).0, 400);
+        assert!(!set());
+
+        assert_eq!(
+            queue_skip(&shared, &json!({"id": ids[0]})),
+            (200, json!({"ok": true}))
+        );
+        assert!(set());
+        assert!(matches!(job(&shared, ids[1]).status, JobStatus::Ready));
+    }
+
     /// Cancelling analysis settles the jobs that were waiting or being probed
     /// and leaves everything else alone.
     #[test]
@@ -1972,9 +2185,22 @@ mod tests {
             job.status = status;
             state.queue.push(job);
         }
+        let encode = Arc::new(AtomicBool::new(false));
+        let rip = Arc::new(AtomicBool::new(false));
+        let mut active = EncodingJob::new(PathBuf::from("active.mkv"));
+        active.status = JobStatus::Encoding { progress: 50.0 };
+        state.session = Some(EncodeSession {
+            job_ids: vec![state.queue.push(active)],
+            cancel_flag: encode.clone(),
+        });
+        state.encoding_active = true;
+        state.disc.active = true;
+        state.disc.cancel_flag = Some(rip.clone());
         let shared = Arc::new(Mutex::new(state));
 
         let (code, body) = queue_cancel_analysis(&shared);
+        assert!(!encode.load(std::sync::atomic::Ordering::Acquire));
+        assert!(!rip.load(std::sync::atomic::Ordering::Acquire));
 
         assert_eq!((code, body["skipped"].as_u64()), (200, Some(2)));
         let state = lock(&shared);
@@ -1988,6 +2214,7 @@ mod tests {
         assert!(matches!(statuses[1], JobStatus::Skipped { .. }));
         assert!(matches!(statuses[2], JobStatus::Ready));
         assert!(matches!(statuses[3], JobStatus::DoneWithVmaf { .. }));
+        assert!(matches!(statuses[4], JobStatus::Encoding { .. }));
         assert_eq!(state.queue.state.cancelled_count, 2);
         assert_eq!(state.queue.state.skipped_count, 2);
     }
@@ -2108,7 +2335,7 @@ mod tests {
     }
 
     #[test]
-    fn queue_rows_carry_crf_output_name_and_source_kept() {
+    fn the_snapshot_carries_crf_and_source_retention() {
         let mut state = DaemonState::new(AppConfig::default());
         let mut job = EncodingJob::new(PathBuf::from("/x/in.mkv"));
         job.status = JobStatus::DoneWithVmaf { score: 96.0 };
@@ -2117,83 +2344,33 @@ mod tests {
         job.output_path = Some(PathBuf::from("/x/out.mkv"));
         state.queue.push(job);
         let shared = Arc::new(Mutex::new(state));
-        let row = &queue(&shared)["jobs"][0];
-        assert_eq!(row["crf"], 30);
-        assert_eq!(row["source_kept_vmaf"], 91.0);
-        assert_eq!(row["output_name"], "out.mkv");
-        assert_eq!(
-            row["quality"],
-            crate::i18n::quality_description(crate::i18n::Language::English, 96.0)
-        );
+
+        let body = snapshot_wait(&shared, None, Duration::ZERO, Duration::ZERO);
+        let (queue, _) = parse_snapshot(body).expect("a snapshot").queue_state();
+        let job = &queue.jobs[0];
+        assert_eq!(job.crf, Some(30));
+        assert_eq!(job.source_kept_vmaf, Some(91.0));
+        assert_eq!(job.output_path, Some(PathBuf::from("/x/out.mkv")));
     }
 
+    /// The snapshot carries the exact session counters: `count_cancelled`
+    /// counts a job as skipped and cancelled, and the display subtracts.
     #[test]
-    fn status_reports_dependencies_and_vmaf() {
-        let mut state = DaemonState::new(AppConfig::default());
-        state.deps.vmaf = false;
-        state.deps.encoder = false;
-        let threshold = state.config.quality.vmaf_threshold;
-        let shared = Arc::new(Mutex::new(state));
-        let value = status(&shared);
-        assert_eq!(value["deps"]["vmaf"], false);
-        assert_eq!(value["deps"]["encoder"], false);
-        assert_eq!(value["deps"]["opus"], true);
-        assert_eq!(value["vmaf_threshold"], threshold);
-        // The web UI reads a drop in this value as a restart.
-        assert!(value["uptime_secs"].is_u64());
-        // The web UI reloads its strings when this stops matching its own.
-        assert_eq!(value["language"], "en");
-    }
-
-    /// Ripping, analyzing, verifying and encoding each report as the current job.
-    #[test]
-    fn every_working_phase_is_reported_as_current() {
-        for (phase, kind) in [
-            (JobStatus::Ripping { progress: 12.5 }, "ripping"),
-            (JobStatus::Analyzing, "analyzing"),
-            (JobStatus::Searching { progress: 20.0 }, "searching"),
-            (JobStatus::Verifying, "verifying"),
-            (JobStatus::Encoding { progress: 40.0 }, "encoding"),
-        ] {
-            let mut state = DaemonState::new(AppConfig::default());
-            let mut job = EncodingJob::new(PathBuf::from("/tmp/movie.mkv"));
-            job.status = phase;
-            state.queue.push(job);
-            let shared = Arc::new(Mutex::new(state));
-
-            let current = &status(&shared)["current"];
-            assert_eq!(current["filename"], "movie.mkv", "for {kind}");
-            assert_eq!(current["status"]["kind"], kind);
-        }
-    }
-
-    /// A queue holding only non-working states reports no current job.
-    #[test]
-    fn a_waiting_queue_has_no_current_job() {
-        let mut state = DaemonState::new(AppConfig::default());
-        let mut job = EncodingJob::new(PathBuf::from("/tmp/movie.mkv"));
-        job.status = JobStatus::AwaitingConfig;
-        state.queue.push(job);
-        let shared = Arc::new(Mutex::new(state));
-
-        assert!(status(&shared)["current"].is_null());
-    }
-
-    /// Both counts are session counters: they hold after the rows are cleared.
-    #[test]
-    fn cancelled_jobs_are_not_counted_again_as_skipped() {
+    fn the_snapshot_carries_exact_cancellation_counts() {
         let mut state = DaemonState::new(AppConfig::default());
         state.queue.state.skipped_count = 1;
         state.queue.state.count_cancelled(1);
         let shared = Arc::new(Mutex::new(state));
 
-        let counts = &status(&shared)["counts"];
-        assert_eq!(counts["cancelled"], 1);
-        assert_eq!(counts["skipped"], 1);
+        let body = snapshot_wait(&shared, None, Duration::ZERO, Duration::ZERO);
+        let (queue, _) = parse_snapshot(body).expect("a snapshot").queue_state();
+        assert_eq!(queue.cancelled_count, 1);
+        assert_eq!(queue.skipped_count, 2);
     }
 
+    /// Tracks close once the job sits in the running session.
     #[test]
-    fn queue_rows_close_tracks_of_a_job_in_the_running_session() {
+    fn tracks_close_once_their_job_is_in_the_running_session() {
         let mut state = DaemonState::new(AppConfig::default());
         let mut started = EncodingJob::new(PathBuf::from("/tmp/started.mkv"));
         started.status = JobStatus::Ready;
@@ -2206,21 +2383,17 @@ mod tests {
             cancel_flag: Arc::new(AtomicBool::new(false)),
         });
         state.encoding_active = true;
-        let shared = Arc::new(Mutex::new(state));
 
-        let body = queue(&shared);
-        let editable = |id: u64| {
-            body["jobs"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|row| row["id"] == id)
-                .unwrap()["tracks_editable"]
-                .clone()
-        };
-
-        assert_eq!(editable(started_id), serde_json::json!(false));
-        assert_eq!(editable(waiting_id), serde_json::json!(true));
+        assert!(!tracks_editable(
+            &state,
+            started_id,
+            &state.queue.state.jobs[0]
+        ));
+        assert!(tracks_editable(
+            &state,
+            waiting_id,
+            &state.queue.state.jobs[1]
+        ));
     }
 
     #[test]
@@ -2274,11 +2447,20 @@ mod tests {
             cancel_flag: cancelled.clone(),
         });
         state.encoding_active = true;
+        let rip = Arc::new(AtomicBool::new(false));
+        state.disc.active = true;
+        state.disc.cancel_flag = Some(rip.clone());
         let shared = Arc::new(Mutex::new(state));
 
         queue_cancel(&shared);
 
         let state = lock(&shared);
+        assert!(!rip.load(std::sync::atomic::Ordering::Acquire));
+        assert!(
+            !state
+                .analysis_cancel
+                .load(std::sync::atomic::Ordering::Acquire)
+        );
         assert!(cancelled.load(std::sync::atomic::Ordering::Relaxed));
         assert!(matches!(
             state.queue.job_by_id(waiting_id).unwrap().status,
@@ -2298,18 +2480,21 @@ mod tests {
         }
         let shared = Arc::new(Mutex::new(state));
 
-        let before = queue(&shared);
-        let second_id = before["jobs"][1]["id"].as_u64().unwrap();
-        assert_eq!(before["jobs"][1]["can_move_up"], true);
+        let body = snapshot_wait(&shared, None, Duration::ZERO, Duration::ZERO);
+        let (_, ids) = parse_snapshot(body).expect("a snapshot").queue_state();
+        let second_id = ids[1];
+        assert!(lock(&shared).queue.state.can_move_ready_up(1));
+
         assert_eq!(
             queue_move_up(&shared, &serde_json::json!({"id": second_id})),
             (200, serde_json::json!({"moved": true}))
         );
 
-        let after = queue(&shared);
-        assert_eq!(after["jobs"][0]["id"], second_id);
-        assert_eq!(after["jobs"][0]["filename"], "second.mkv");
-        assert_eq!(after["jobs"][0]["can_move_up"], false);
+        let body = snapshot_wait(&shared, None, Duration::ZERO, Duration::ZERO);
+        let (queue, ids) = parse_snapshot(body).expect("a snapshot").queue_state();
+        assert_eq!(ids[0], second_id);
+        assert_eq!(queue.jobs[0].filename(), "second.mkv");
+        assert!(!queue.can_move_ready_up(0));
     }
 
     /// An empty root allows everything; a configured one confines to itself.
@@ -2767,28 +2952,32 @@ mod tests {
             assert_eq!(rip(&shared, &json!({"drive": 0, "titles": [3]})).0, 400);
         }
 
-        /// The dashboard poll carries disc state; there is no second poll.
+        /// The snapshot carries disc state; there is no second poll.
         #[test]
-        fn status_carries_the_disc_block() {
+        fn the_snapshot_carries_the_disc_block() {
             let shared = scanned(Some("/tmp".to_string()));
-            let value = status(&shared);
-            assert_eq!(value["disc"]["active"], json!(false));
-            assert_eq!(value["disc"]["drive"], json!(0));
-            assert_eq!(value["disc"]["titles"][0]["id"], json!(3));
-            assert_eq!(value["disc"]["titles"][0]["chapters"], json!(12));
-            assert_eq!(value["disc"]["error"], Value::Null);
+            let body = snapshot_wait(&shared, None, Duration::ZERO, Duration::ZERO);
+            let snapshot = crate::daemon::client::parse_snapshot(body).expect("a snapshot");
+            assert!(!snapshot.disc.active);
+            assert_eq!(snapshot.disc.titles[0].id, 3);
+            assert_eq!(snapshot.disc.titles[0].chapters, 12);
+            assert_eq!(snapshot.disc.error, None);
         }
 
-        /// A drive listing is not reported as a running rip.
+        /// A drive listing keeps its own flag in the snapshot; `active` alone
+        /// does not say a rip is actionable.
         #[test]
-        fn a_drive_listing_is_not_reported_as_active() {
+        fn a_drive_listing_is_reported_as_a_listing() {
             let shared = scanned(Some("/tmp".to_string()));
             {
                 let mut state = lock(&shared);
                 state.disc.active = true;
                 state.disc.listing = true;
             }
-            assert_eq!(status(&shared)["disc"]["active"], json!(false));
+            let body = snapshot_wait(&shared, None, Duration::ZERO, Duration::ZERO);
+            let snapshot = crate::daemon::client::parse_snapshot(body).expect("a snapshot");
+            assert!(snapshot.disc.active);
+            assert!(snapshot.disc.listing);
         }
 
         /// The error and titles from the last run are dropped when a new
@@ -2815,7 +3004,7 @@ mod tests {
         #[test]
         fn cancelling_reaches_the_running_worker() {
             let shared = scanned(Some("/tmp".to_string()));
-            let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let flag = Arc::new(AtomicBool::new(false));
             {
                 let mut state = lock(&shared);
                 state.disc.active = true;
@@ -3070,6 +3259,21 @@ mod tests {
             let _ = std::fs::remove_dir_all(base);
         }
 
+        #[test]
+        fn language_changes_preserve_host_settings() {
+            let current = live();
+            for local in [true, false] {
+                for code in ["ja", "ru", "pt", "ar"] {
+                    let merged =
+                        merged_settings(&json!({"language": code}), &current, local).unwrap();
+                    assert_eq!(serde_json::to_value(merged.language).unwrap(), json!(code));
+                    assert_eq!(merged.daemon, current.daemon);
+                    assert_eq!(merged.disc, current.disc);
+                }
+                assert!(merged_settings(&json!({"language": "xx"}), &current, local).is_err());
+            }
+        }
+
         /// A settings body naming only some keys keeps the live values for the
         /// rest; a present key of the wrong type is refused.
         #[test]
@@ -3166,17 +3370,37 @@ mod tests {
         }
 
         #[test]
+        fn a_save_warns_about_each_unusable_choice() {
+            use crate::i18n::Language;
+
+            let lang = Language::English;
+            let folder = t(lang, Msg::OutputDirectoryMissing);
+            let encoder = t(lang, Msg::EncoderUnavailable);
+            assert_eq!(save_warning(lang, false, None), None);
+            assert_eq!(save_warning(lang, false, Some(true)), None);
+            assert_eq!(
+                save_warning(lang, false, Some(false)).as_deref(),
+                Some(encoder)
+            );
+            assert_eq!(save_warning(lang, true, None).as_deref(), Some(folder));
+            assert_eq!(
+                save_warning(lang, true, Some(false)),
+                Some(format!("{folder} · {encoder}"))
+            );
+        }
+
+        #[test]
         fn local_settings_can_update_guarded_fields_without_exposing_the_token() {
             let current = live();
             let mut body = serde_json::to_value(&current).unwrap();
-            body["daemon"]["enabled"] = json!(true);
+            body["daemon"]["port"] = json!(9234);
             body["daemon"]["auth_token"] = json!("");
             let staging = std::env::temp_dir();
             body["disc"]["staging_directory"] = json!(staging);
 
             let merged = merged_settings(&body, &current, true).unwrap();
 
-            assert!(merged.daemon.enabled);
+            assert_eq!(merged.daemon.port, 9234);
             assert_eq!(merged.daemon.auth_token, current.daemon.auth_token);
             assert_eq!(
                 merged.disc.staging_directory,
@@ -3366,26 +3590,6 @@ mod tests {
             (Arc::new(Mutex::new(state)), id)
         }
 
-        #[test]
-        fn the_tracks_response_flags_an_hdr10_plus_source() {
-            let (shared, id) = shared_with_dv_job(Encoder::SvtAv1, Some(8));
-            assert_eq!(
-                job_tracks(&shared, &id.to_string()).1["hdr10_plus"],
-                json!(false)
-            );
-            shared
-                .lock()
-                .unwrap()
-                .queue
-                .job_by_id_mut(id)
-                .and_then(|job| job.metadata.as_mut())
-                .expect("the job has metadata")
-                .hdr10_plus = true;
-            let (code, body) = job_tracks(&shared, &id.to_string());
-            assert_eq!(code, 200);
-            assert_eq!(body["hdr10_plus"], json!(true));
-        }
-
         fn shared_with_job() -> (SharedState, u64) {
             let mut state = DaemonState::new(AppConfig::default());
             let mut job = EncodingJob::new(PathBuf::from("/tmp/movie.mkv"));
@@ -3413,41 +3617,6 @@ mod tests {
         /// The track view reports what a `WebM` output forces: Opus for other
         /// audio codecs and no bitmap subtitles, while a remux keeps the source
         /// container.
-        #[test]
-        fn track_view_shows_what_the_container_forces() {
-            let mut config = AppConfig::default();
-            config.output.container = "webm".to_string();
-            let mut state = DaemonState::new(config);
-            let mut job = EncodingJob::new(PathBuf::from("/tmp/movie.mkv"));
-            job.audio_tracks = audio_tracks(1);
-            job.subtitle_tracks = vec![crate::tracks::SubtitleTrack {
-                index: 0,
-                language: None,
-                codec: "hdmv_pgs_subtitle".to_string(),
-                title: None,
-                forced: false,
-                external: None,
-                external_stream: 0,
-            }];
-            job.track_selection.audio_indices = vec![0];
-            job.track_selection.subtitle_indices = vec![0];
-            job.generate_output_path(&state.config.output);
-            let id = state.queue.push(job);
-            let shared = Arc::new(Mutex::new(state));
-
-            let (code, body) = job_tracks(&shared, &id.to_string());
-            assert_eq!(code, 200);
-            assert_eq!(body["audio"][0]["opus_kbps"], json!(384));
-            assert_eq!(
-                body["audio"][0]["container_opus_kbps"],
-                json!({"encode": 384, "remux": null})
-            );
-            assert_eq!(
-                body["subtitles"][0]["container_drops"],
-                json!({"encode": true, "remux": false})
-            );
-        }
-
         /// Opus indices are kept a subset of the selected tracks.
         #[test]
         fn opus_indices_are_confined_to_selected_tracks() {
@@ -3545,7 +3714,6 @@ mod tests {
                 state.queue.push(job)
             };
 
-            assert_eq!(job_tracks(&shared, &id.to_string()).1["remaining"], 1);
             let (code, body) = job_tracks_set(
                 &shared,
                 &json!({
@@ -3591,6 +3759,310 @@ mod tests {
             assert!(matches!(av1.status, JobStatus::Ready));
         }
 
+        /// Jobs awaiting their tracks under `live`, bound to `target`.
+        fn awaiting(
+            live: VideoCodec,
+            target: Option<VideoCodec>,
+            count: usize,
+        ) -> (SharedState, Vec<u64>) {
+            let mut state = DaemonState::new(AppConfig::default());
+            state.use_codec(live);
+            let ids = (0..count).map(|i| {
+                let mut job = EncodingJob::new(PathBuf::from(format!("/tmp/av1c-m{i}.mkv")));
+                job.audio_tracks = audio_tracks(3);
+                job.status = JobStatus::AwaitingConfig;
+                job.target = target;
+                state.queue.push(job)
+            });
+            let ids = ids.collect();
+            (Arc::new(Mutex::new(state)), ids)
+        }
+
+        fn states(shared: &SharedState) -> Vec<(bool, Option<VideoCodec>)> {
+            let state = lock(shared);
+            let jobs = state.queue.state.jobs.iter();
+            jobs.map(|job| (matches!(job.status, JobStatus::Ready), job.target))
+                .collect()
+        }
+
+        #[test]
+        fn codec_consent_rejects_stale_requests() {
+            let (av1, vvc) = (Some(VideoCodec::Av1), Some(VideoCodec::Vvc));
+            for (live, bound, request, expected) in [
+                (VideoCodec::Vvc, None, json!({"target": "av1"}), 409),
+                (VideoCodec::Vvc, None, json!({"target": "av2"}), 409),
+                (VideoCodec::Vvc, None, json!({}), 409),
+                (VideoCodec::Vvc, av1, json!({"target": "vvc"}), 409),
+                (VideoCodec::Av1, None, json!({}), 409),
+                (VideoCodec::Av1, vvc, json!({"target": "av1"}), 409),
+                (VideoCodec::Vvc, None, json!({"target": "h264"}), 400),
+                (
+                    VideoCodec::Vvc,
+                    None,
+                    json!({"target": "vvc", "remux_only": true}),
+                    400,
+                ),
+                (
+                    VideoCodec::Vvc,
+                    None,
+                    json!({"target": "vvc", "apply_to_remaining": true}),
+                    400,
+                ),
+            ] {
+                let (shared, ids) = awaiting(live, bound, 1);
+                let mut body = request.clone();
+                body["id"] = json!(ids[0]);
+                body["audio_indices"] = json!([2]);
+                let (code, _) = job_tracks_set(&shared, &body);
+                assert_eq!(code, expected, "{live:?} {bound:?} {request}");
+                assert_eq!(states(&shared), [(false, bound)], "{request}");
+                let state = lock(&shared);
+                let job = state.queue.job_by_id(ids[0]).unwrap();
+                assert!(job.track_selection.audio_indices.is_empty(), "{request}");
+            }
+        }
+
+        fn sdr_source() -> VideoMetadata {
+            VideoMetadata {
+                width: 1920,
+                height: 1080,
+                hdr_type: HdrType::Sdr,
+                dv_profile: None,
+                dv_bl_compat: None,
+                hdr10_static: None,
+                hdr10_plus: false,
+                codec_name: "hevc".to_string(),
+                frame_rate_num: 24,
+                frame_rate_den: 1,
+                duration_secs: 60.0,
+            }
+        }
+
+        #[test]
+        fn vvc_confirms_hdr_files_that_were_waiting() {
+            for (temporary, expected) in [(false, 200), (true, 409)] {
+                let (shared, ids) = awaiting(VideoCodec::Vvc, None, 1);
+                {
+                    let mut state = lock(&shared);
+                    let job = state.queue.job_by_id_mut(ids[0]).unwrap();
+                    job.metadata = Some(VideoMetadata {
+                        hdr_type: HdrType::Pq,
+                        ..sdr_source()
+                    });
+                    job.temporary = temporary;
+                }
+                let body = json!({"id": ids[0], "target": "vvc"});
+                assert_eq!(job_tracks_set(&shared, &body).0, expected);
+                assert_eq!(states(&shared)[0].0, !temporary);
+            }
+        }
+
+        #[test]
+        fn av2_confirmation_requires_the_daemons_mp4_probe() {
+            use crate::config::ProbeStatus;
+            let (shared, ids) = awaiting(VideoCodec::Av2, None, 1);
+            let request =
+                |target: &str| job_tracks_set(&shared, &json!({"id":ids[0],"target":target})).0;
+            {
+                let mut state = lock(&shared);
+                state.config.output.container = "webm".into();
+                state.deps.codecs.av2_mp4 = ProbeStatus::DecodeFailed;
+                let job = state.queue.job_by_id_mut(ids[0]).unwrap();
+                job.metadata = Some(sdr_source());
+                job.generate_output_path(&crate::config::OutputConfig::default(), VideoCodec::Av2);
+            }
+            assert_eq!(request("av2"), 409);
+            assert_eq!(states(&shared), [(false, None)]);
+            lock(&shared).deps.codecs.av2_mp4 = ProbeStatus::Available;
+            assert_eq!(request("vvc"), 409);
+            assert_eq!(request("av2"), 200);
+            let state = lock(&shared);
+            let job = state.queue.job_by_id(ids[0]).unwrap();
+            assert_eq!(job.target, Some(VideoCodec::Av2));
+            assert_eq!(
+                job.output_path.as_deref().and_then(Path::file_name),
+                Some(std::ffi::OsStr::new("av1c-m0_av2.mp4"))
+            );
+        }
+
+        #[test]
+        fn vvc_settings_need_a_container_the_daemon_can_write() {
+            use crate::config::{Encoder, ProbeStatus};
+            let (shared, ids) = awaiting(VideoCodec::Av1, Some(VideoCodec::Av1), 1);
+            {
+                let mut state = lock(&shared);
+                state.deps.codecs.vvc_mp4 = ProbeStatus::DecodeFailed;
+                let job = state.queue.job_by_id_mut(ids[0]).unwrap();
+                job.metadata = Some(sdr_source());
+                job.status = JobStatus::Ready;
+            }
+            let save = |encoder: &str, container: &str| {
+                let body = json!({"encoder": encoder, "output": {"container": container}});
+                settings_post(&shared, &body, true).0
+            };
+
+            for container in ["mp4", "webm"] {
+                assert_eq!(save("Vvenc", container), 409, "{container}");
+                assert_eq!(lock(&shared).config.encoder, Encoder::SvtAv1);
+                assert_eq!(states(&shared), [(true, Some(VideoCodec::Av1))]);
+            }
+            assert_eq!(save("Vvenc", "mkv"), 200);
+            assert_eq!(states(&shared), [(false, None)]);
+            assert_eq!(save("Vvenc", "mp4"), 409);
+
+            let confirm =
+                |target: &str| job_tracks_set(&shared, &json!({"id": ids[0], "target": target})).0;
+            assert_eq!(confirm("av1"), 409);
+            assert_eq!(confirm("vvc"), 200);
+            {
+                let state = lock(&shared);
+                let job = state.queue.job_by_id(ids[0]).unwrap();
+                let name = job.output_path.as_deref().and_then(Path::file_name);
+                assert_eq!(name, Some(std::ffi::OsStr::new("av1c-m0_vvc.mkv")));
+            }
+
+            // A build that lost the encoder does not lock the settings.
+            lock(&shared).deps.codecs.vvc_mkv = ProbeStatus::MissingEncoder;
+            let body = json!({"vvc": {"qp": 30}});
+            assert_eq!(settings_post(&shared, &body, true).0, 200);
+            assert_eq!(save("SvtAv1", "mkv"), 200);
+            assert_eq!(states(&shared), [(false, None)]);
+        }
+
+        #[test]
+        fn codec_probe_decides_what_can_be_confirmed() {
+            use crate::config::ProbeStatus;
+            for (status, error) in [
+                (ProbeStatus::Checking, Some(Msg::ErrCodecChecking)),
+                (ProbeStatus::MissingEncoder, Some(Msg::ErrCodecUnavailable)),
+                (ProbeStatus::DecodeFailed, Some(Msg::ErrCodecUnavailable)),
+                (ProbeStatus::Available, None),
+            ] {
+                let (shared, ids) = awaiting(VideoCodec::Vvc, None, 1);
+                let mut state = lock(&shared);
+                state.config.output.container = "mp4".to_string();
+                state.deps.codecs.vvc_mp4 = status;
+                state.queue.job_by_id_mut(ids[0]).unwrap().metadata = Some(sdr_source());
+                drop(state);
+
+                let request = json!({"id": ids[0], "target": "vvc"});
+                let (code, body) = job_tracks_set(&shared, &request);
+
+                let expected = error.map(|msg| {
+                    json!(
+                        t(crate::i18n::Language::English, msg)
+                            .replace("{codec}", "H.266 / VVC")
+                            .replace("{container}", "MP4")
+                    )
+                });
+                assert_eq!(body.get("error"), expected.as_ref(), "{status:?}");
+                assert_eq!(code, if error.is_some() { 409 } else { 200 });
+                assert_eq!(states(&shared)[0].0, error.is_none(), "{status:?}");
+            }
+        }
+
+        #[test]
+        fn codec_safety_keeps_staged_files() {
+            let root = std::env::temp_dir().join(format!("av1c_codec_rip_{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(&root).unwrap();
+            let rip = crate::disc::staging::staged_rip(&root, std::process::id());
+            let before = std::fs::read(&rip).unwrap();
+            let (shared, ids) = awaiting(VideoCodec::Vvc, None, 1);
+            {
+                let mut state = lock(&shared);
+                state.config.disc.staging_directory = Some(root.to_string_lossy().into_owned());
+                let job = state.queue.job_by_id_mut(ids[0]).unwrap();
+                job.path = rip.clone();
+                job.temporary = true;
+                job.metadata = Some(sdr_source());
+            }
+
+            let request = json!({"id": ids[0], "target": "vvc"});
+            let (code, body) = job_tracks_set(&shared, &request);
+            assert_eq!(code, 409);
+            assert_eq!(
+                body["error"],
+                json!(t(
+                    crate::i18n::Language::English,
+                    Msg::ErrExperimentalSource
+                ))
+            );
+            assert_eq!(states(&shared), [(false, None)]);
+
+            let mut state = lock(&shared);
+            let config = state.config.clone();
+            let jobs = &mut state.queue.state.jobs;
+            assert_eq!(
+                crate::disc::staging::release_finished(jobs),
+                Vec::<PathBuf>::new()
+            );
+            crate::disc::staging::sweep_orphans(&config, jobs, Duration::ZERO);
+            assert_eq!(std::fs::read(&rip).unwrap(), before);
+            drop(state);
+            let _ = std::fs::remove_dir_all(&root);
+        }
+
+        #[test]
+        fn codec_safety_blocks_rips_and_switches_with_unfinished_titles() {
+            let (shared, ids) = awaiting(VideoCodec::Av1, Some(VideoCodec::Av1), 1);
+            let conflict = |next| codec_conflict(&lock(&shared), next).is_some();
+            assert!(!conflict(VideoCodec::Vvc));
+            lock(&shared).queue.job_by_id_mut(ids[0]).unwrap().temporary = true;
+            assert!(conflict(VideoCodec::Vvc) && conflict(VideoCodec::Av2));
+            assert!(!conflict(VideoCodec::Av1));
+            lock(&shared).queue.job_by_id_mut(ids[0]).unwrap().status = JobStatus::Done;
+            assert!(!conflict(VideoCodec::Vvc));
+            lock(&shared).disc.active = true;
+            assert!(conflict(VideoCodec::Vvc));
+
+            // The refusal comes before anything about the disc is checked.
+            lock(&shared).disc.active = false;
+            lock(&shared).use_codec(VideoCodec::Vvc);
+            let (disc_tx, _disc_rx) = std::sync::mpsc::channel();
+            let (code, body) = discs_rip(&shared, &disc_tx, &json!({"titles": [1]}));
+            assert_eq!(code, 409);
+            assert_eq!(
+                body["error"],
+                json!(t(crate::i18n::Language::English, Msg::ErrExperimentalDisc))
+            );
+        }
+
+        #[test]
+        fn codec_consent_binds_only_the_confirmed_job() {
+            let (shared, ids) = awaiting(VideoCodec::Vvc, None, 2);
+            let (code, body) = job_tracks_set(&shared, &json!({"id": ids[0], "target": "vvc"}));
+            assert_eq!(code, 200, "{body}");
+            assert_eq!(
+                states(&shared),
+                [(true, Some(VideoCodec::Vvc)), (false, None)]
+            );
+            let state = lock(&shared);
+            let job = state.queue.job_by_id(ids[0]).unwrap();
+            assert_eq!(job.output_path, Some(PathBuf::from("/tmp/av1c-m0_vvc.mkv")));
+        }
+
+        #[test]
+        fn codec_consent_bulk_confirms_a_return_to_av1() {
+            let bound = (true, Some(VideoCodec::Av1));
+            let (shared, ids) = awaiting(VideoCodec::Av1, None, 3);
+            let mut body = json!({"id": ids[0], "apply_to_remaining": true});
+            assert_eq!(job_tracks_set(&shared, &body).0, 409);
+            assert_eq!(states(&shared), [(false, None); 3]);
+
+            body["target"] = json!("av1");
+            let (code, reply) = job_tracks_set(&shared, &body);
+            assert_eq!((code, &reply["applied"]), (200, &json!(3)));
+            assert_eq!(states(&shared), [bound; 3]);
+
+            // A client that does not name the codec confirms only AV1 jobs.
+            let (shared, ids) = awaiting(VideoCodec::Av1, Some(VideoCodec::Av1), 3);
+            lock(&shared).queue.job_by_id_mut(ids[2]).unwrap().target = None;
+            let body = json!({"id": ids[0], "apply_to_remaining": true});
+            assert_eq!(job_tracks_set(&shared, &body).0, 200);
+            assert_eq!(states(&shared), [bound, bound, (false, None)]);
+        }
+
         /// A job that is already encoding refuses track edits.
         #[test]
         fn encoding_jobs_refuse_track_edits() {
@@ -3600,10 +4072,6 @@ mod tests {
 
             let (code, _) = job_tracks_set(&shared, &json!({"id": id, "audio_indices": [0]}));
             assert_eq!(code, 409);
-            assert_eq!(
-                job_tracks(&shared, &id.to_string()).1["editable"],
-                json!(false)
-            );
         }
 
         /// The remux flag round-trips, and the output path is regenerated with
@@ -3624,10 +4092,6 @@ mod tests {
                 .clone()
                 .expect("remux job has an output path");
             assert_eq!(output.file_name().unwrap(), "movie_remux.mkv");
-            assert_eq!(
-                job_tracks(&shared, &id.to_string()).1["remux_only"],
-                json!(true)
-            );
 
             // And back again, onto the encode branch's suffix.
             let (code, body) = job_tracks_set(&shared, &json!({"id": id, "remux_only": false}));
@@ -3714,12 +4178,6 @@ mod tests {
                 body["error"]
             );
 
-            // The UI is told the same up front.
-            let offered = job_tracks(&shared, &id.to_string()).1;
-            assert_eq!(offered["dv"]["can_keep"], json!(false));
-            assert_eq!(offered["dv"]["mode"], json!("hdr10"));
-            assert_eq!(offered["dv"]["profile"], json!(8));
-
             // Converting to HDR10 is still allowed on that encoder.
             let (code, body) = job_tracks_set(&shared, &json!({"id": id, "dv_mode": "hdr10"}));
             assert_eq!(code, 200);
@@ -3733,9 +4191,6 @@ mod tests {
             let (shared, id) = shared_with_dv_job(Encoder::Nvenc, Some(8));
             lock(&shared).queue.job_by_id_mut(id).unwrap().dv_mode = Some(DvMode::KeepDolbyVision);
 
-            let offered = job_tracks(&shared, &id.to_string()).1;
-            assert_eq!(offered["dv"]["mode"], json!("hdr10"));
-
             let (code, body) = job_tracks_set(&shared, &json!({"id": id, "dv_mode": "keep"}));
             assert_eq!(code, 200, "{body}");
             assert_eq!(body["dv_mode"], json!("hdr10"));
@@ -3745,15 +4200,6 @@ mod tests {
         #[test]
         fn dv_mode_round_trips_on_svt_av1() {
             let (shared, id) = shared_with_dv_job(Encoder::SvtAv1, Some(7));
-
-            let offered = job_tracks(&shared, &id.to_string()).1;
-            assert_eq!(offered["dv"]["can_keep"], json!(true));
-            assert_eq!(offered["dv"]["recommended"], json!("keep"));
-            let (profile5, profile5_id) = shared_with_dv_job(Encoder::SvtAv1, Some(5));
-            assert_eq!(
-                job_tracks(&profile5, &profile5_id.to_string()).1["dv"]["recommended"],
-                json!("hdr10")
-            );
 
             let (code, body) = job_tracks_set(&shared, &json!({"id": id, "dv_mode": "keep"}));
             assert_eq!(code, 200);
@@ -3765,13 +4211,6 @@ mod tests {
 
             let (code, _) = job_tracks_set(&shared, &json!({"id": id, "dv_mode": "nonsense"}));
             assert_eq!(code, 400);
-        }
-
-        /// A job with no DV layer reports no DV block at all.
-        #[test]
-        fn a_non_dv_job_offers_no_dv_choice() {
-            let (shared, id) = shared_with_job();
-            assert_eq!(job_tracks(&shared, &id.to_string()).1["dv"], json!(null));
         }
 
         /// Turning remux off on a DV source resolves the DV mode.

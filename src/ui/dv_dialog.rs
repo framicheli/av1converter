@@ -1,141 +1,123 @@
-use super::common::centered_rect;
+use super::icons::Icon;
+use super::{common::wrapped_rows, dashboard};
 use crate::app::App;
 use crate::i18n::{Msg, t};
 use ratatui::{
     Frame,
-    layout::{Alignment, Constraint, Direction, Layout},
-    style::{Color, Modifier, Style},
+    layout::{Constraint, Layout},
+    style::Style,
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, Paragraph, Wrap},
+    widgets::{Padding, Paragraph, Wrap},
 };
 
 /// Modal asking how a Dolby Vision source should be converted:
 /// keep the DV metadata (AV1 profile 10) or produce true HDR10.
 #[allow(clippy::too_many_lines)]
 pub fn render_dv_dialog(f: &mut Frame, app: &App) {
-    let Some(selected) = app.dv_dialog else {
+    let palette = app.palette;
+    let (Some(selected), Some(job)) = (app.dv_dialog, app.current_config_job()) else {
         return;
     };
-
     let lang = app.config.language;
-    let (filename, dv_profile) = app.current_config_job().map_or_else(
-        || (String::new(), None),
-        |job| {
-            (
-                job.filename(),
-                job.metadata.as_ref().and_then(|m| m.dv_profile),
-            )
-        },
-    );
+    let dv_profile = job.metadata.as_ref().and_then(|m| m.dv_profile);
     let is_p5 = dv_profile == Some(5);
     let recommended = usize::from(is_p5);
 
-    let area = centered_rect(90, 85, f.area());
-    f.render_widget(Clear, area);
-
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(Color::Magenta))
-        .title(format!(" {} ", t(lang, Msg::DvDialogTitle)))
-        .title_style(
-            Style::default()
-                .fg(Color::Magenta)
-                .add_modifier(Modifier::BOLD),
-        );
-    f.render_widget(block, area);
-
-    let profile_str = dv_profile.map_or_else(String::new, |p| format!("  [P{p}]"));
-    let text_width = area.width.saturating_sub(4);
-    let header_rows = super::common::wrapped_rows(&format!("{filename}{profile_str}"), text_width)
-        .saturating_add(1)
-        .saturating_add(super::common::wrapped_rows(
-            t(lang, Msg::DvDialogPrompt),
-            text_width,
-        ));
-
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(header_rows), // file + prompt
-            Constraint::Length(3),           // option 1
-            Constraint::Length(3),           // option 2
-            Constraint::Min(0),              // profile 5 warning
-            Constraint::Length(1),           // help
-        ])
-        .margin(2)
-        .split(area);
-
-    // File name + prompt
-    let header = Paragraph::new(vec![
-        Line::from(vec![
-            Span::styled(filename, Style::default().fg(Color::Cyan)),
-            Span::styled(profile_str, Style::default().fg(Color::Magenta)),
-        ]),
-        Line::raw(""),
-        Line::from(Span::styled(t(lang, Msg::DvDialogPrompt), Style::default())),
-    ])
-    .wrap(Wrap { trim: true });
-    f.render_widget(header, chunks[0]);
-
-    let options = [
+    let width = f.area().width.saturating_sub(4).min(84);
+    let text_width = width.saturating_sub(4);
+    let profile = dv_profile.map_or_default(|p| format!("  [P{p}]"));
+    let name = dashboard::filename(
+        &job.filename(),
+        usize::from(text_width).saturating_sub(profile.len()),
+    );
+    let mut lines = vec![
+        Line::styled(format!("{name}{profile}"), palette.heading()),
+        Line::raw(t(lang, Msg::DvDialogPrompt)),
+    ];
+    for (i, (label, desc)) in [
         (Msg::DvOptionKeep, Msg::DvOptionKeepDesc),
         (Msg::DvOptionHdr10, Msg::DvOptionHdr10Desc),
-    ];
-
-    for (i, (label, desc)) in options.iter().enumerate() {
-        let is_selected = selected == i;
-        let marker = if is_selected { "> " } else { "  " };
-        let rec_tag = if recommended == i {
-            format!(" ({})", t(lang, Msg::DvRecommended))
-        } else {
-            String::new()
-        };
-
-        let label_style = if is_selected {
-            Style::default()
-                .fg(Color::Black)
-                .bg(Color::Magenta)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default()
-        };
-
-        let option = Paragraph::new(vec![
-            Line::from(vec![
-                Span::styled(marker, Style::default().fg(Color::Magenta)),
-                Span::styled(format!("{}. ", i + 1), Style::default().fg(Color::Yellow)),
-                Span::styled(format!(" {} ", t(lang, *label)), label_style),
-                Span::styled(rec_tag, Style::default().fg(Color::Green)),
-            ]),
-            Line::from(Span::styled(
-                format!("      {}", t(lang, *desc)),
-                Style::default().fg(Color::DarkGray),
-            )),
-        ]);
-        f.render_widget(option, chunks[1 + i]);
-    }
-
-    if is_p5 {
-        let warning = Paragraph::new(Line::from(vec![
-            Span::styled("⚠ ", Style::default().fg(Color::Yellow)),
-            Span::styled(
-                t(lang, Msg::DvP5Warning),
-                Style::default().fg(Color::Yellow),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let chosen = selected == i;
+        let mut option = Line::from(Span::styled(
+            format!(
+                "{} {}. {} ",
+                if chosen { ">" } else { " " },
+                i + 1,
+                t(lang, label)
             ),
-        ]))
-        .wrap(Wrap { trim: true });
-        f.render_widget(warning, chunks[3]);
+            if chosen {
+                palette.selected()
+            } else {
+                Style::new()
+            },
+        ));
+        if recommended == i {
+            option.push_span(Span::styled(
+                format!(
+                    " {} {}",
+                    palette.icon(Icon::Success),
+                    t(lang, Msg::DvRecommended)
+                ),
+                Style::new().fg(palette.success),
+            ));
+        }
+        lines.extend([
+            Line::default(),
+            option,
+            Line::styled(t(lang, desc), Style::new().fg(palette.muted)),
+        ]);
+    }
+    if is_p5 {
+        lines.extend([
+            Line::default(),
+            Line::styled(
+                format!(
+                    "{} {}",
+                    palette.icon(Icon::Warning),
+                    t(lang, Msg::DvP5Warning)
+                ),
+                Style::new().fg(palette.warning),
+            ),
+        ]);
     }
 
-    let help = Line::from(vec![
-        Span::styled("↑↓/1-2", Style::default().fg(Color::Yellow)),
-        Span::raw(format!("\u{a0}{}  ", t(lang, Msg::Select))),
-        Span::styled("Enter", Style::default().fg(Color::Yellow)),
-        Span::raw(format!("\u{a0}{}  ", t(lang, Msg::Confirm))),
-        Span::styled("Esc", Style::default().fg(Color::Yellow)),
-        Span::raw(format!("\u{a0}{}  ", t(lang, Msg::UseRecommended))),
-        Span::styled("q", Style::default().fg(Color::Yellow)),
-        Span::raw(format!("\u{a0}{}", t(lang, Msg::Quit))),
-    ]);
-    f.render_widget(Paragraph::new(help).alignment(Alignment::Center), chunks[4]);
+    // Esc only falls back to the recommendation when nothing was chosen before.
+    let esc = if job.dv_mode.is_some() {
+        Msg::Back
+    } else {
+        Msg::UseRecommended
+    };
+    let help = dashboard::shortcuts(
+        app,
+        text_width,
+        &dashboard::usable(
+            app,
+            &[
+                ("↑↓", Msg::Navigate),
+                ("1-2", Msg::Select),
+                ("Enter", Msg::Confirm),
+                ("Esc", esc),
+                ("q", Msg::Quit),
+            ],
+        ),
+    );
+    let help_rows = u16::try_from(help.len()).unwrap_or_default();
+    let text_rows: u16 = lines
+        .iter()
+        .map(|line| wrapped_rows(&line.to_string(), text_width).max(1))
+        .sum();
+    let panel = palette
+        .block(true)
+        .padding(Padding::horizontal(1))
+        .title(format!(" {} ", t(lang, Msg::DvDialogTitle)))
+        .title_style(palette.heading());
+    let inner = dashboard::dialog(f, panel, width, text_rows + 1 + help_rows);
+    let [text, footer] =
+        Layout::vertical([Constraint::Fill(1), Constraint::Length(help_rows)]).areas(inner);
+    f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), text);
+    f.render_widget(Paragraph::new(help), footer);
 }

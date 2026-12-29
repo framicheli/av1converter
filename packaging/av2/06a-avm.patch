@@ -1,0 +1,161 @@
+--- a/configure
++++ b/configure
+@@ -281,6 +281,7 @@
+   --enable-libsrt          enable Haivision SRT protocol via libsrt [no]
+   --enable-libssh          enable SFTP protocol via libssh [no]
+   --enable-libsvtav1       enable AV1 encoding via SVT [no]
++  --enable-libavm          enable AV2 decoding via AVM [no]
+   --enable-libsvtav2       enable AV2 encoding via SVT [no]
+   --enable-libsvtjpegxs    enable JPEGXS encoding/decoding via SVT [no]
+   --enable-libtensorflow   enable TensorFlow as a DNN module backend
+@@ -2129,6 +2130,7 @@
+     libsrt
+     libssh
+     libsvtav1
++    libavm
+     libsvtav2
+     libsvtjpegxs
+     libtensorflow
+@@ -3871,6 +3873,7 @@
+ libspeex_encoder_deps="libspeex"
+ libspeex_encoder_select="audio_frame_queue"
+ libsvtav1_encoder_deps="libsvtav1"
++libavm_av2_decoder_deps="libavm"
+ libsvtav2_encoder_deps="libsvtav2"
+ libsvtjpegxs_encoder_deps="libsvtjpegxs"
+ libsvtjpegxs_decoder_deps="libsvtjpegxs"
+@@ -7444,6 +7447,7 @@
+ enabled libspeex          && require_pkg_config libspeex speex speex/speex.h speex_decoder_init
+ enabled libsrt            && require_pkg_config libsrt "srt >= 1.3.0" srt/srt.h srt_socket
+ enabled libsvtav1         && require_pkg_config libsvtav1 "SvtAv1Enc >= 0.9.0" EbSvtAv1Enc.h svt_av1_enc_init_handle
++enabled libavm && require libavm avm/avmdx.h avm_codec_av2_dx -lavm
+ enabled libsvtav2         && require_pkg_config libsvtav2 "svtav2 >= 0.1.0" svt_av2_enc.h svt_av2_enc_init_handle
+ enabled libsvtjpegxs      && require_pkg_config libsvtjpegxs "SvtJpegxs >= 0.10.0" SvtJpegxsEnc.h svt_jpeg_xs_encoder_init
+ enabled libtensorflow     && require libtensorflow tensorflow/c/c_api.h TF_Version -ltensorflow
+--- a/libavcodec/allcodecs.c
++++ b/libavcodec/allcodecs.c
+@@ -845,6 +845,7 @@
+ extern const FFCodec ff_amrnb_mediacodec_decoder;
+ extern const FFCodec ff_amrwb_mediacodec_decoder;
+ extern const FFCodec ff_h263_v4l2m2m_encoder;
++extern const FFCodec ff_libavm_av2_decoder;
+ extern const FFCodec ff_libaom_av1_decoder;
+ /* hwaccel hooks only, so prefer external decoders */
+ extern const FFCodec ff_av1_decoder;
+--- a/libavcodec/Makefile
++++ b/libavcodec/Makefile
+@@ -1437,3 +1437,4 @@
+ $(SUBDIR)qdm2.o: $(SUBDIR)qdm2_tables.h
+ $(SUBDIR)sinewin.o: $(SUBDIR)sinewin_tables.h
+ endif
++OBJS-$(CONFIG_LIBAVM_AV2_DECODER) += libavmdec.o
+--- /dev/null
++++ b/libavcodec/libavmdec.c
+@@ -0,0 +1,107 @@
++/* Experimental AV2 decoder for single-layer 8-bit 4:2:0 trials. */
++#include <avm/avm_decoder.h>
++#include <avm/avmdx.h>
++#include "avcodec.h"
++#include "codec_internal.h"
++#include "decode.h"
++
++typedef struct AVMContext {
++    avm_codec_ctx_t decoder;
++    avm_codec_iter_t iter;
++    int pending, drained, ready;
++    int64_t pts, duration;
++} AVMContext;
++
++static int avm_init(AVCodecContext *avctx)
++{
++    AVMContext *s = avctx->priv_data;
++    avm_codec_dec_cfg_t cfg = { .threads = 1 };
++    s->ready = !avm_codec_dec_init(&s->decoder, avm_codec_av2_dx(), &cfg, 0);
++    return s->ready ? 0 : AVERROR_EXTERNAL;
++}
++
++static int avm_close(AVCodecContext *avctx)
++{
++    AVMContext *s = avctx->priv_data;
++    if (s->ready)
++        avm_codec_destroy(&s->decoder);
++    *s = (AVMContext){0};
++    return 0;
++}
++
++static void avm_flush(AVCodecContext *avctx)
++{
++    avm_close(avctx);
++    avm_init(avctx);
++}
++
++static int avm_receive(AVCodecContext *avctx, AVFrame *frame)
++{
++    AVMContext *s = avctx->priv_data;
++    avm_image_t *img;
++    int ret;
++    if (!s->ready)
++        return AVERROR_EXTERNAL;
++    for (;;) {
++        AVPacket pkt = {0};
++        if (s->pending && (img = avm_codec_get_frame(&s->decoder, &s->iter)))
++            break;
++        s->pending = 0;
++        if (s->drained)
++            return AVERROR_EOF;
++        ret = ff_decode_get_packet(avctx, &pkt);
++        if (ret < 0 && ret != AVERROR_EOF)
++            return ret;
++        s->drained = ret == AVERROR_EOF;
++        s->pts = s->drained ? AV_NOPTS_VALUE : pkt.pts;
++        s->duration = pkt.duration;
++        ret = avm_codec_decode(&s->decoder, pkt.data, pkt.size, NULL);
++        av_packet_unref(&pkt);
++        if (ret) {
++            av_log(avctx, AV_LOG_ERROR, "%s\n", avm_codec_error(&s->decoder));
++            return AVERROR_INVALIDDATA;
++        }
++        s->iter = NULL;
++        s->pending = 1;
++    }
++    if (img->bit_depth != 8 || img->monochrome ||
++        (img->fmt != AVM_IMG_FMT_I42016 && img->fmt != AVM_IMG_FMT_I420)) {
++        av_log(avctx, AV_LOG_ERROR, "Unsupported AVM format %d depth %u\n", img->fmt, img->bit_depth);
++        return AVERROR_PATCHWELCOME;
++    }
++    avctx->pix_fmt = AV_PIX_FMT_YUV420P;
++    ret = ff_set_dimensions(avctx, img->d_w, img->d_h);
++    if (ret < 0 || (ret = ff_get_buffer(avctx, frame, 0)) < 0)
++        return ret;
++    for (int p = 0; p < 3; p++) {
++        int w = p ? (frame->width + 1) / 2 : frame->width;
++        int h = p ? (frame->height + 1) / 2 : frame->height;
++        for (int y = 0; y < h; y++) {
++            const uint8_t *src = img->planes[p] + (ptrdiff_t)y * img->stride[p];
++            uint8_t *dst = frame->data[p] + (ptrdiff_t)y * frame->linesize[p];
++            if (img->fmt == AVM_IMG_FMT_I420)
++                memcpy(dst, src, w);
++            else
++                for (int x = 0; x < w; x++)
++                    dst[x] = ((const uint16_t *)src)[x];
++        }
++    }
++    frame->pts = s->pts;
++    frame->duration = s->duration;
++    s->pts = AV_NOPTS_VALUE;
++    return 0;
++}
++
++const FFCodec ff_libavm_av2_decoder = {
++    .p.name = "libavm-av2",
++    CODEC_LONG_NAME("AVM AV2 (Experimental)"),
++    .p.type = AVMEDIA_TYPE_VIDEO,
++    .p.id = AV_CODEC_ID_AV2,
++    .priv_data_size = sizeof(AVMContext),
++    .init = avm_init,
++    .close = avm_close,
++    .flush = avm_flush,
++    FF_CODEC_RECEIVE_FRAME_CB(avm_receive),
++    .p.capabilities = AV_CODEC_CAP_DELAY | AV_CODEC_CAP_DR1,
++    .p.wrapper_name = "libavm",
++};

@@ -1,4 +1,3 @@
-use crate::i18n::{Msg, t};
 pub mod command_builder;
 pub mod crf_search;
 #[cfg(test)]
@@ -10,10 +9,12 @@ pub use ffmpeg::{EncodeResult, ProgressCallback, encode_video, orphaned_partials
 
 use crate::analyzer::picture::{self, PictureFilter, PictureRequest};
 use crate::analyzer::{DvMode, HdrType, VideoMetadata};
-use crate::config::{AppConfig, VideoConfig};
+use crate::config::{AppConfig, VideoCodec, VideoConfig};
 use crate::error::AppError;
+use crate::i18n::{Msg, t};
 use crate::queue::SourceIdentity;
 use crate::tracks::OutputTracks;
+use crate::utils::DependencyStatus;
 use crate::verifier;
 use std::fs::File;
 use std::sync::atomic::AtomicBool;
@@ -114,8 +115,7 @@ impl KeepReason {
     }
 
     /// The translated message shown in the UIs.
-    pub fn msg(self) -> crate::i18n::Msg {
-        use crate::i18n::Msg;
+    pub fn msg(self) -> Msg {
         match self {
             Self::DolbyVisionConverted => Msg::KeepDvConverted,
             Self::AudioTranscoded => Msg::KeepAudioTranscoded,
@@ -272,6 +272,7 @@ pub fn run_encoding_pipeline(
     remux_only: bool,
     subtitle_codecs: Vec<Option<&'static str>>,
     disc_rip: bool,
+    codec: VideoCodec,
     config: &AppConfig,
     mut hooks: PipelineHooks,
     cancel_flag: &AtomicBool,
@@ -281,9 +282,16 @@ pub fn run_encoding_pipeline(
             t(config.language, Msg::ErrSourceChangedSinceAnalysis).to_string(),
         );
     }
+    if !codec.accepts_source(metadata, disc_rip, remux_only) {
+        return FullEncodeResult::Error(t(config.language, codec.source_error()).to_string());
+    }
+    let may_delete = codec.allows_deletion(config.quality.delete_source_on_success);
+    if !remux_only && let Err(e) = DependencyStatus::require_decoder(&metadata.codec_name) {
+        return FullEncodeResult::Error(e.message(config.language));
+    }
     // The original stays open and fingerprinted for the whole pipeline; a file
     // that replaces it at the same path no longer matches.
-    let _source_guard = if config.quality.delete_source_on_success {
+    let _source_guard = if may_delete {
         match File::open(input) {
             Ok(file)
                 if SourceIdentity::from_file(&file)
@@ -306,7 +314,6 @@ pub fn run_encoding_pipeline(
         None
     };
 
-    // Encoding parameters
     let mut params = EncodingParams::from_metadata(
         input,
         output,
@@ -347,7 +354,8 @@ pub fn run_encoding_pipeline(
         total_frames *= 0.8;
     }
 
-    let tone_mapped = skips_vmaf(&params);
+    // Tone-mapped pixels differ from the source by design.
+    let tone_mapped = params.needs_dv_tonemap();
     if tone_mapped && config.quality.vmaf_enabled {
         info!("Skipping VMAF: DV profile 5 tone-mapped output is not comparable");
     }
@@ -355,7 +363,7 @@ pub fn run_encoding_pipeline(
 
     // The lower value a failed full check is re-encoded at, once.
     let mut retry_crf = None;
-    if verifies && config.quality.searches_crf() {
+    if verifies && !codec.is_experimental() && config.quality.searches_crf() {
         match search_crf(&params, metadata, config, cancel_flag, &mut hooks) {
             Ok(found) => {
                 info!(
@@ -394,9 +402,7 @@ pub fn run_encoding_pipeline(
 
         // The file the encoder placed at the output path is remembered and
         // re-checked before VMAF and source deletion.
-        let output_identity = config
-            .quality
-            .delete_source_on_success
+        let output_identity = may_delete
             .then(|| SourceIdentity::from_path(output).ok())
             .flatten();
 
@@ -407,7 +413,6 @@ pub fn run_encoding_pipeline(
             return FullEncodeResult::Cancelled;
         }
 
-        // Notify the UI for VMAF verification phase
         let vmaf_threshold = if verifies {
             if let Some(cb) = hooks.before_vmaf.as_mut() {
                 cb();
@@ -445,7 +450,7 @@ pub fn run_encoding_pipeline(
         // The source is only ever deleted against a VMAF score that met the
         // threshold. A plain `Success` means no comparison ran at all (VMAF
         // disabled, a remux, or a tone-mapped DV profile 5 output).
-        if config.quality.delete_source_on_success {
+        if may_delete {
             if let FullEncodeResult::SuccessWithVmaf {
                 ref vmaf,
                 ref mut source_deleted,
@@ -745,8 +750,6 @@ fn run_vmaf_check(
             FullEncodeResult::Cancelled
         }
         Ok(verifier::VmafOutcome::Scored(vmaf)) => {
-            info!("VMAF score: {:.2} ({})", vmaf.score, vmaf.quality_grade());
-
             if !vmaf.meets_threshold(threshold) {
                 if vmaf.min_score < threshold && vmaf.score >= threshold {
                     warn!(
@@ -782,21 +785,12 @@ fn run_vmaf_check(
     }
 }
 
-/// DV profile 5 → HDR10 is a tone-mapping pass: the output pixels differ from
-/// the source and VMAF is not comparable.
-fn skips_vmaf(params: &EncodingParams) -> bool {
-    params.hdr_type == HdrType::DolbyVision
-        && params.dv_profile == Some(5)
-        && params.dv_mode == DvMode::ToHdr10
-}
-
 #[cfg(test)]
 mod tests {
     use super::verifier;
     use super::{
         DvMode, EncodingParams, HdrType, KeepReason, SourceIdentity, VideoMetadata, flush_to_disk,
         hdr10_plus_keep_reason, is_yuv420_within_10_bit, keep_source_reason, picture_keep_reason,
-        skips_vmaf,
     };
     use crate::analyzer::picture::{Crop, FieldTreatment, PictureFilter};
     use crate::config::VideoConfig;
@@ -1102,7 +1096,7 @@ mod tests {
             Vec::new(),
         );
         assert_eq!(params.dv_mode, DvMode::ToHdr10);
-        assert!(skips_vmaf(&params));
+        assert!(params.needs_dv_tonemap());
     }
 
     #[test]

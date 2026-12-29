@@ -1,6 +1,6 @@
 use crate::config::AppConfig;
 use crate::disc::{DiscDrive, DiscSource, DiscTitle};
-use crate::queue::{EncodingJob, JobStatus, QueueState};
+use crate::queue::{EncodingJob, QueueState};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -115,17 +115,6 @@ impl DaemonQueue {
     }
 }
 
-impl Default for DaemonQueue {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-/// Whether a job status is terminal (will never change again).
-pub fn is_terminal(status: &JobStatus) -> bool {
-    status.is_terminal()
-}
-
 /// One `run_worker` invocation. Worker messages carry an index into the
 /// session's job batch; `job_ids` maps them back to stable queue ids.
 pub struct EncodeSession {
@@ -193,7 +182,7 @@ pub struct DaemonState {
     /// Cancel flag of the running probe. The prober installs a fresh one for
     /// each file it starts.
     pub analysis_cancel: Arc<AtomicBool>,
-    /// Whether the web server listens outside loopback; fixed at startup.
+    /// Whether the HTTP server listens outside loopback; fixed at startup.
     pub bound_publicly: bool,
     /// What this `FFmpeg` build can do, as checked at startup.
     pub deps: Capabilities,
@@ -216,6 +205,8 @@ pub struct Capabilities {
     pub opus: bool,
     /// The configured encoder is in this build.
     pub encoder: bool,
+    /// Which experimental outputs a sample encode produced.
+    pub codecs: crate::config::CodecSupport,
 }
 
 impl Default for Capabilities {
@@ -225,6 +216,7 @@ impl Default for Capabilities {
             vmaf: true,
             opus: true,
             encoder: true,
+            codecs: crate::config::CodecSupport::default(),
         }
     }
 }
@@ -250,6 +242,45 @@ impl DaemonState {
             shutting_down: Arc::new(AtomicBool::new(false)),
             analysis_cancel: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// Set an encoder for `codec` and act as if every experimental output worked.
+    #[cfg(test)]
+    pub fn use_codec(&mut self, codec: crate::config::VideoCodec) {
+        self.config.encoder = crate::config::Encoder::ALL
+            .into_iter()
+            .find(|encoder| encoder.codec() == codec)
+            .unwrap();
+        for (codec, container) in crate::config::CodecSupport::OUTPUTS {
+            let status = crate::config::ProbeStatus::Available;
+            self.deps.codecs.set(codec, container, status);
+        }
+    }
+
+    /// The codec of the encoder in the settings.
+    pub fn live_codec(&self) -> crate::config::VideoCodec {
+        self.config.encoder.codec()
+    }
+
+    /// What stops an output in `codec` and `container`: the probe has not
+    /// finished or did not produce one.
+    pub fn output_refusal(
+        &self,
+        codec: crate::config::VideoCodec,
+        container: &str,
+    ) -> Option<String> {
+        use crate::config::ProbeStatus;
+        use crate::i18n::{Msg, t};
+        let refusal = match self.deps.codecs.status(codec, container) {
+            ProbeStatus::Available => return None,
+            ProbeStatus::Checking => Msg::ErrCodecChecking,
+            _ => Msg::ErrCodecUnavailable,
+        };
+        Some(
+            t(self.config.language, refusal)
+                .replace("{codec}", codec.label(self.config.language))
+                .replace("{container}", &container.to_uppercase()),
+        )
     }
 
     /// Whether the job with this id belongs to the currently running session.
@@ -357,7 +388,7 @@ mod tests {
     fn moving_a_ready_job_keeps_its_id_attached() {
         let mut q = queue_with(2);
         for job in &mut q.state.jobs {
-            job.status = JobStatus::Ready;
+            job.status = crate::queue::JobStatus::Ready;
         }
 
         assert!(q.move_ready_up(2));

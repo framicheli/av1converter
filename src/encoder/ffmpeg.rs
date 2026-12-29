@@ -1,5 +1,7 @@
+use crate::analyzer::ffprobe::parse_timestamp_secs;
 use crate::encoder::command_builder::{EncodingParams, build_ffmpeg_args};
 use crate::i18n::{Msg, t};
+use crate::utils::child::pid_alive;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -26,8 +28,6 @@ fn partial_output_path(output: &str, tag: &str) -> String {
     };
     parent.join(name).to_string_lossy().into_owned()
 }
-
-pub(crate) use crate::utils::child::pid_alive;
 
 /// Scratch files left next to `output` by an encode that never finished, as
 /// produced by [`partial_output_path`]. The match is by shape — both halves of
@@ -89,21 +89,15 @@ fn path_occupied(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok()
 }
 
-/// Progress callback type
 pub type ProgressCallback = Box<dyn FnMut(f64) + Send>;
 
-/// Encoding result
 #[derive(Debug)]
 pub enum EncodeResult {
-    /// Encoding completed successfully
     Success,
-    /// Encoding was cancelled
     Cancelled,
-    /// Encoding failed
     Error(String),
 }
 
-/// Encode a video file using `FFmpeg`
 #[allow(clippy::too_many_lines)]
 pub fn encode_video(
     params: &EncodingParams,
@@ -140,9 +134,8 @@ pub fn encode_video(
     };
     let mut encode_params = params.clone();
     encode_params.output.clone_from(&partial);
-    let args = build_ffmpeg_args(&encode_params);
+    let mut args = build_ffmpeg_args(&encode_params);
 
-    // Create progress file
     let progress_file = match crate::utils::scratch_path(&format!("av1c_progress_{tag}.txt")) {
         Ok(path) => path,
         Err(e) => {
@@ -156,7 +149,6 @@ pub fn encode_video(
     }
 
     // Insert progress args after -nostdin
-    let mut args = args;
     args.insert(2, "-progress".to_string());
     args.insert(3, progress_file.to_string_lossy().to_string());
 
@@ -178,7 +170,6 @@ pub fn encode_video(
         }
     };
 
-    // Start FFmpeg
     let mut ffmpeg = Command::new("ffmpeg");
     ffmpeg
         .args(&args)
@@ -205,7 +196,7 @@ pub fn encode_video(
             cancel_flag,
             &partial,
             &stderr_path,
-            params.remux_only.then(|| params.input.clone()).as_ref(),
+            params.remux_only.then_some(params.input.as_str()),
             params.lang,
         )
     }))
@@ -215,9 +206,20 @@ pub fn encode_video(
         EncodeResult::Error("encode panicked".to_string())
     });
 
-    // Cleanup
     let _ = std::fs::remove_file(&progress_file);
     let _ = std::fs::remove_file(&stderr_path);
+
+    if matches!(result, EncodeResult::Success)
+        && params.encoder == crate::config::Encoder::SvtAv2
+        && !validate_av2_mp4(&partial, params, duration, cancel_flag)
+    {
+        let _ = std::fs::remove_file(&partial);
+        return if cancel_flag.load(Ordering::Acquire) {
+            EncodeResult::Cancelled
+        } else {
+            EncodeResult::Error(t(params.lang, Msg::ErrAv2Movie).to_string())
+        };
+    }
 
     // A cancel that wins the race against a successful ffmpeg exit is reported
     // as Cancelled and leaves no finished output behind.
@@ -241,6 +243,129 @@ pub fn encode_video(
     }
 
     result
+}
+
+/// Check the movie before publication, including every selected audio stream.
+fn validate_av2_mp4(
+    partial: &str,
+    params: &EncodingParams,
+    duration: f64,
+    cancel: &AtomicBool,
+) -> bool {
+    use crate::analyzer::ffprobe::run_command;
+    let probe = |path: &str| {
+        let mut command = Command::new("ffprobe");
+        command.args([
+            "-v",
+            "error",
+            "-show_entries",
+            "format=format_name:stream=codec_type,codec_name,duration,nb_frames,start_time\
+             :stream_tags=DURATION",
+            "-of",
+            "json",
+            "-i",
+            path,
+        ]);
+        let result = run_command(&mut command, cancel, Duration::from_secs(30)).ok()?;
+        if !result.status.success() {
+            return None;
+        }
+        serde_json::from_slice::<serde_json::Value>(&result.stdout).ok()
+    };
+    let Some(movie) = probe(partial) else {
+        return false;
+    };
+    let mut audio = Vec::new();
+    if !params.tracks.audio.is_empty() {
+        let Some(source) = probe(&params.input) else {
+            return false;
+        };
+        let Some(streams) = source["streams"].as_array() else {
+            return false;
+        };
+        let tracks: Vec<_> = streams
+            .iter()
+            .filter(|s| s["codec_type"] == "audio")
+            .collect();
+        for plan in &params.tracks.audio {
+            let Some(stream) = tracks.get(plan.source_index) else {
+                return false;
+            };
+            audio.push(stream_seconds(stream));
+        }
+    }
+    if !av2_streams_match(
+        &movie,
+        duration,
+        &audio,
+        params.subtitle_codecs.iter().flatten().count(),
+    ) {
+        return false;
+    }
+    let mut decode = Command::new("ffmpeg");
+    decode.args([
+        "-nostdin",
+        "-v",
+        "error",
+        "-xerror",
+        "-abort_on",
+        "empty_output_stream",
+        "-i",
+        partial,
+        "-map",
+        "0:V:0",
+        "-map",
+        "0:a?",
+        "-f",
+        "null",
+        "-",
+    ]);
+    run_command(&mut decode, cancel, Duration::MAX).is_ok_and(|output| output.status.success())
+}
+
+fn stream_seconds(stream: &serde_json::Value) -> Option<f64> {
+    let number = |key: &str| stream[key].as_str()?.parse::<f64>().ok();
+    number("duration")
+        .or_else(|| {
+            let end = parse_timestamp_secs(stream["tags"]["DURATION"].as_str()?)?;
+            Some(end - number("start_time").unwrap_or(0.0))
+        })
+        .filter(|secs| secs.is_finite() && *secs > 0.0)
+}
+
+fn av2_streams_match(
+    info: &serde_json::Value,
+    duration: f64,
+    audio: &[Option<f64>],
+    subtitles: usize,
+) -> bool {
+    let Some(streams) = info["streams"].as_array() else {
+        return false;
+    };
+    let count = |kind: &str| streams.iter().filter(|s| s["codec_type"] == kind).count();
+    let populated = |s: &serde_json::Value| {
+        s["nb_frames"]
+            .as_str()
+            .and_then(|n| n.parse::<u64>().ok())
+            .is_some_and(|n| n > 0)
+    };
+    let complete = |s: &serde_json::Value, expected: f64| {
+        populated(s) && stream_seconds(s).is_some_and(|secs| shortfall(expected, secs).is_none())
+    };
+    info["format"]["format_name"]
+        .as_str()
+        .is_some_and(|f| f.split(',').any(|name| name == "mp4"))
+        && count("video") == 1
+        && count("audio") == audio.len()
+        && count("subtitle") == subtitles
+        && streams.iter().any(|s| {
+            s["codec_type"] == "video" && s["codec_name"] == "av2" && complete(s, duration)
+        })
+        && streams
+            .iter()
+            .filter(|s| s["codec_type"] == "audio")
+            .zip(audio)
+            .all(|(s, expected)| complete(s, expected.unwrap_or_default()))
 }
 
 /// Move `partial` onto `output` without ever replacing an existing file.
@@ -271,7 +396,7 @@ fn publish_partial(partial: &str, output: &str, lang: crate::i18n::Language) -> 
                     }
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    Err(t(crate::i18n::Language::English, Msg::ErrOutputAppeared).to_string())
+                    Err(t(lang, Msg::ErrOutputAppeared).to_string())
                 }
                 Err(e) => Err(format!("Failed to move the encoded file into place: {e}")),
             }
@@ -280,7 +405,6 @@ fn publish_partial(partial: &str, output: &str, lang: crate::i18n::Language) -> 
 }
 
 /// Run the encoding loop with progress updates
-///
 #[allow(clippy::too_many_arguments)]
 fn run_encode_loop(
     child: &mut Child,
@@ -291,7 +415,7 @@ fn run_encode_loop(
     cancel_flag: &AtomicBool,
     output: &str,
     stderr_path: &Path,
-    remux_input: Option<&String>,
+    remux_input: Option<&str>,
     lang: crate::i18n::Language,
 ) -> EncodeResult {
     // For remux jobs, estimate the final output size from the source file size.
@@ -301,7 +425,6 @@ fn run_encode_loop(
         .filter(|&len| len > 0);
 
     loop {
-        // Check cancellation
         if cancel_flag.load(Ordering::Acquire) {
             crate::utils::child::kill_and_wait(child);
             let _ = std::fs::remove_file(output);
@@ -343,7 +466,6 @@ fn run_encode_loop(
             }
         }
 
-        // Check if FFmpeg finished
         match child.try_wait() {
             Ok(Some(status)) => {
                 crate::utils::child::ChildGuard::unregister(child.id());
@@ -496,19 +618,7 @@ fn parse_progress_time_secs(line: &str) -> Option<f64> {
 }
 
 fn parse_out_time_secs(line: &str) -> Option<f64> {
-    let value = line.strip_prefix("out_time=")?.trim();
-    let mut parts = value.split(':');
-
-    let hours = parts.next()?.parse::<f64>().ok()?;
-    let minutes = parts.next()?.parse::<f64>().ok()?;
-    let seconds = parts.next()?.parse::<f64>().ok()?;
-
-    if parts.next().is_some() {
-        return None;
-    }
-
-    let total = hours * 3600.0 + minutes * 60.0 + seconds;
-    (total > 0.0).then_some(total)
+    parse_timestamp_secs(line.strip_prefix("out_time=")?).filter(|secs| *secs > 0.0)
 }
 
 #[cfg(test)]
@@ -518,6 +628,30 @@ mod tests {
         partial_output_path, publish_partial, read_file_tail, shortfall,
     };
     use std::path::Path;
+
+    #[test]
+    fn av2_invalid_movie_never_passes_the_stream_check() {
+        use serde_json::json;
+        let movie = json!({"format":{"format_name":"mov,mp4"},"streams":[
+            {"codec_type":"video","codec_name":"av2","duration":"4","nb_frames":"96"},
+            {"codec_type":"audio","duration":"7","nb_frames":"302"},
+            {"codec_type":"subtitle"}]});
+        let valid = |info: &serde_json::Value| super::av2_streams_match(info, 4.0, &[Some(7.0)], 1);
+        assert!(valid(&movie));
+        for (path, wrong) in [
+            ("/format/format_name", "matroska"),
+            ("/streams/0/codec_name", "av1"),
+            ("/streams/0/duration", "1"),
+            ("/streams/1/nb_frames", "0"),
+            ("/streams/1/duration", "3"),
+            ("/streams/1/codec_type", "data"),
+            ("/streams/2/codec_type", "data"),
+        ] {
+            let mut bad = movie.clone();
+            *bad.pointer_mut(path).unwrap() = json!(wrong);
+            assert!(!valid(&bad), "{path}");
+        }
+    }
 
     #[test]
     fn publishing_never_overwrites_an_existing_output() {
@@ -553,6 +687,30 @@ mod tests {
         .unwrap();
         assert_eq!(std::fs::read(&output).unwrap(), b"encoded");
         assert!(!partial.exists());
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A missing partial makes the hard link fail, which takes the copy path.
+    #[test]
+    fn the_copy_fallback_reports_an_existing_output_in_the_interface_language() {
+        let dir = std::env::temp_dir().join(format!("av1c_publish_lang_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let output = dir.join("out.mkv");
+        std::fs::write(&output, b"someone else's file").unwrap();
+
+        let lang = crate::i18n::Language::Italian;
+        let result = publish_partial(
+            dir.join("missing.mkv").to_str().unwrap(),
+            output.to_str().unwrap(),
+            lang,
+        );
+        assert_eq!(
+            result,
+            Err(crate::i18n::t(lang, crate::i18n::Msg::ErrOutputAppeared).to_string())
+        );
+        assert_eq!(std::fs::read(&output).unwrap(), b"someone else's file");
 
         let _ = std::fs::remove_dir_all(dir);
     }

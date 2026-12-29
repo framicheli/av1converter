@@ -12,18 +12,18 @@ mod ui;
 mod utils;
 mod verifier;
 
-use app::{App, ConfirmAction, Screen, TrackFocus};
+use app::{App, ConfirmAction, Screen, TrackFocus, settings::save_config};
 use crossterm::{
     cursor::Show,
     event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
     execute,
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
-use ratatui::{Terminal, backend::CrosstermBackend, widgets::Clear};
+use ratatui::{Terminal, backend::CrosstermBackend};
 use std::io::{self, IsTerminal, Write};
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::i18n::{Msg, t};
 
@@ -31,10 +31,10 @@ const USAGE: &str = "\
 Usage: av1converter [OPTION]
 
   (no option)          start the interactive TUI
-  --start              start the web-UI daemon in the background (Unix; must be enabled in Settings)
+  --start              start the daemon in the background without opening the TUI
   --start-foreground   start the daemon in the foreground, logging to stdout
-  --restart            stop the daemon gracefully, then start it again (Unix)
-  --stop               stop the background daemon (Unix)
+  --restart            stop the daemon gracefully, then start it again
+  --stop               stop the background daemon
   --status             show whether the daemon is running
   --install-service    start the daemon at login (Linux/macOS)
   --uninstall-service  stop starting the daemon at login
@@ -153,90 +153,80 @@ fn edit_distance(a: &str, b: &str) -> usize {
     prev[b.len()]
 }
 
-/// Headless daemon entry: refuses to start unless enabled in the config or if
-/// an instance is already running. In background mode the process re-execs
-/// itself detached and the parent only reports the outcome.
-fn run_daemon_entry(foreground: bool) -> io::Result<()> {
-    let mut config = config::AppConfig::load();
-    let lang = config.language;
-    if !config.daemon.enabled {
-        eprintln!("{}", t(lang, Msg::DaemonDisabledError));
-        std::process::exit(1);
+/// Opening the TUI is not consent to expose a listener or resume disabled work.
+fn check_implicit_start(
+    config: &config::AppConfig,
+    legacy_enabled: Option<bool>,
+    queue: &std::path::Path,
+) -> Result<(), String> {
+    if config.daemon.binds_publicly() {
+        return Err(t(config.language, Msg::DaemonManualLan).to_owned());
     }
-    if let Some(pid) = daemon::lifecycle::running_pid() {
-        eprintln!("{} (PID {pid})", t(lang, Msg::DaemonAlreadyRunning));
-        std::process::exit(1);
+    if legacy_enabled == Some(false)
+        && [queue, &queue.with_extension("json.bak")]
+            .iter()
+            .any(|path| !matches!(path.try_exists(), Ok(false)))
+    {
+        return Err(t(config.language, Msg::DaemonLegacyConsent).to_owned());
+    }
+    Ok(())
+}
+
+/// The launcher and the owner both check permission before any writes.
+fn daemon_config(implicit: bool) -> Result<(config::AppConfig, bool), String> {
+    let (config, legacy) = config::AppConfig::load_for_daemon()?;
+    let lang = config.language;
+    if implicit {
+        check_implicit_start(&config, legacy, &daemon::lifecycle::queue_file())?;
     }
     if let Some(pid) = daemon::lifecycle::tui_encoding_pid() {
-        eprintln!(
-            "{}",
-            t(lang, Msg::DaemonRefusedTuiEncoding).replace("{pid}", &pid.to_string())
-        );
-        std::process::exit(1);
+        return Err(t(lang, Msg::DaemonRefusedTuiEncoding).replace("{pid}", &pid.to_string()));
     }
-
     if config.daemon.refuses_public_bind() {
-        eprintln!("{}", t(lang, Msg::DaemonPublicHttpRefused));
-        std::process::exit(1);
+        return Err(t(lang, Msg::DaemonPublicHttpRefused).to_owned());
     }
-    if config.daemon.binds_publicly() && config.daemon.browse_root.trim().is_empty() {
-        eprintln!("{}", t(lang, Msg::BrowseRootRequired));
+    config.resolved_browse_root()?;
+    Ok((config, legacy.is_some()))
+}
+
+/// The launcher only reads config. The owner checks it again under the PID lock.
+fn run_daemon_entry(foreground: bool) -> io::Result<()> {
+    if foreground {
+        let _pid_guard = daemon::lifecycle::write_pid_file()?;
+        let implicit = std::env::var(daemon::lifecycle::IMPLICIT_START).as_deref() == Ok("1");
+        let (mut config, migrate) = daemon_config(implicit).map_err(io::Error::other)?;
+        let _log_guard = utils::init_daemon_logging();
+        if !config::AppConfig::config_path().try_exists()? {
+            config.encoder = config::encoder_detect::detect_encoder();
+        }
+        return daemon::run_daemon(config, migrate).map_err(io::Error::other);
+    }
+    let (config, _) = daemon_config(false).map_err(io::Error::other)?;
+    let lang = config.language;
+    if let Some(pid) = daemon::lifecycle::running_pid() {
+        daemon::lifecycle::wait_for_owner()?;
+        eprintln!("{} (PID {pid})", t(lang, Msg::DaemonAlreadyRunning));
         std::process::exit(1);
     }
     if config.daemon.binds_publicly() {
         eprintln!("{}", t(lang, Msg::DaemonPublicHttp));
     }
-
-    if !foreground {
-        match daemon::lifecycle::spawn_background() {
-            Ok(pid) => {
-                // The child mints a token under the PID lock; pick it up for the URL.
-                let config = config::AppConfig::load();
-                println!("{} (PID {pid})", t(lang, Msg::DaemonStarted));
-                println!("{} {}", t(lang, Msg::DaemonListening), config.daemon.url());
-                println!("{}", t(lang, Msg::DaemonStopHint));
-                return Ok(());
-            }
-            Err(e) => {
-                eprintln!(
-                    "{} {} ({e})",
-                    t(lang, Msg::DaemonStartFailed),
-                    daemon::lifecycle::log_file().display()
-                );
-                std::process::exit(1);
-            }
+    match daemon::lifecycle::spawn_background(false) {
+        Ok((pid, addr)) => {
+            println!("{} (PID {pid})", t(lang, Msg::DaemonStarted));
+            println!("{} http://{addr}", t(lang, Msg::DaemonListening));
+            println!("{}", t(lang, Msg::DaemonStopHint));
+            Ok(())
+        }
+        Err(e) => {
+            eprintln!(
+                "{} {} ({e})",
+                t(lang, Msg::DaemonStartFailed),
+                daemon::lifecycle::log_file().display()
+            );
+            std::process::exit(1);
         }
     }
-
-    let _log_guard = utils::init_daemon_logging();
-    let _pid_guard = daemon::lifecycle::write_pid_file()?;
-    // The API can browse the filesystem, queue encodes and rewrite the
-    // configuration, and a token is minted on first start. The printed URL
-    // carries it, and following it authorises the browser. Minted under the
-    // PID lock, which serialises two concurrent --start processes.
-    if config.daemon.auth_token.len() < 32 {
-        let mut fresh = match load_config_for_save() {
-            Ok(fresh) => fresh,
-            Err(e) => {
-                eprintln!("{e}");
-                std::process::exit(1);
-            }
-        };
-        if fresh.daemon.auth_token.len() < 32 {
-            fresh.daemon.auth_token =
-                config::DaemonConfig::generate_token().map_err(io::Error::other)?;
-            if let Err(e) = fresh.save() {
-                eprintln!("{} ({e})", t(lang, Msg::SaveFailed));
-                std::process::exit(1);
-            }
-            println!("{}", t(lang, Msg::DaemonTokenGeneratedSeeStatus));
-        }
-        config
-            .daemon
-            .auth_token
-            .clone_from(&fresh.daemon.auth_token);
-    }
-    daemon::run_daemon(config).map_err(io::Error::other)
 }
 
 /// `--stop`: signal the background daemon and wait for it to exit.
@@ -246,10 +236,12 @@ fn stop_daemon_entry() {
         println!("{}", t(lang, Msg::DaemonNotRunning));
         return;
     };
+    stop_or_exit(pid, lang);
+}
+
+fn stop_or_exit(pid: u32, lang: i18n::Language) {
     match daemon::lifecycle::stop(pid) {
-        Ok(()) => {
-            println!("{} (PID {pid})", t(lang, Msg::DaemonStopped));
-        }
+        Ok(()) => println!("{} (PID {pid})", t(lang, Msg::DaemonStopped)),
         Err(e) => {
             eprintln!("{} {e}", t(lang, Msg::DaemonStopFailed));
             std::process::exit(1);
@@ -260,30 +252,11 @@ fn stop_daemon_entry() {
 /// `--restart`: stop a running daemon cleanly and start a fresh background
 /// process. Like `--start`, this starts an inactive daemon too.
 fn restart_daemon_entry() -> io::Result<()> {
-    let config = config::AppConfig::load();
+    let (config, _) = daemon_config(false).map_err(io::Error::other)?;
     let lang = config.language;
 
-    if !config.daemon.enabled {
-        eprintln!("{}", t(lang, Msg::DaemonDisabledError));
-        std::process::exit(1);
-    }
-
-    if let Some(pid) = daemon::lifecycle::tui_encoding_pid() {
-        eprintln!(
-            "{}",
-            t(lang, Msg::DaemonRefusedTuiEncoding).replace("{pid}", &pid.to_string())
-        );
-        std::process::exit(1);
-    }
-
     if let Some(pid) = daemon::lifecycle::running_pid() {
-        match daemon::lifecycle::stop(pid) {
-            Ok(()) => println!("{} (PID {pid})", t(lang, Msg::DaemonStopped)),
-            Err(e) => {
-                eprintln!("{} {e}", t(lang, Msg::DaemonStopFailed));
-                std::process::exit(1);
-            }
-        }
+        stop_or_exit(pid, lang);
     }
 
     run_daemon_entry(false)
@@ -291,18 +264,16 @@ fn restart_daemon_entry() -> io::Result<()> {
 
 /// `--status`: report whether the background daemon is running.
 fn daemon_status_entry() {
-    let mut config = config::AppConfig::load_existing();
+    let config = config::AppConfig::load_existing();
     let lang = config.language;
     match daemon::lifecycle::running_pid() {
         Some(pid) => {
-            // The URL names the address the daemon bound, not the one the
-            // config file holds now.
             if let Some(bound) = daemon::lifecycle::running_listen() {
-                config.daemon.bind_address = bound.ip().to_string();
-                config.daemon.port = bound.port();
+                println!("{} (PID {pid})", t(lang, Msg::DaemonRunning));
+                println!("{} http://{bound}", t(lang, Msg::DaemonListening));
+            } else {
+                println!("{} (PID {pid})", t(lang, Msg::DaemonServiceStillStarting));
             }
-            println!("{} (PID {pid})", t(lang, Msg::DaemonRunning));
-            println!("{} {}", t(lang, Msg::DaemonListening), config.daemon.url());
         }
         None => println!("{}", t(lang, Msg::DaemonNotRunning)),
     }
@@ -321,47 +292,6 @@ fn daemon_status_entry() {
     }
 }
 
-/// Mint a token if needed, set `daemon.enabled`, validate, and save. Shared by
-/// `--install-service` and the Settings row. `config` is left untouched when
-/// validation or the save fails.
-fn enable_daemon_config(
-    config: &mut config::AppConfig,
-    previous: &config::AppConfig,
-) -> Result<bool, String> {
-    let mut candidate = config.clone();
-    let mut generated = false;
-    candidate.daemon.enabled = true;
-    if candidate.daemon.auth_token.len() < 32 {
-        candidate.daemon.auth_token = config::DaemonConfig::generate_token()?;
-        generated = true;
-    }
-    validate_and_save_config(&mut candidate, previous)?;
-    *config = candidate;
-    Ok(generated)
-}
-
-/// Load `config.toml` for a command that saves it: an error naming the parse
-/// failure when the file exists but cannot be read.
-fn load_config_for_save() -> Result<config::AppConfig, String> {
-    match config::AppConfig::load_reporting() {
-        (config, None) => Ok(config),
-        (config, Some(error)) => Err(format!(
-            "{} ({})",
-            t(config.language, Msg::ConfigUnreadableRefused),
-            error.lines().next().unwrap_or_default()
-        )),
-    }
-}
-
-/// Load `config.toml`, enable the daemon in it and save it. Returns the saved
-/// configuration and whether a token was generated.
-fn enable_daemon_on_disk() -> Result<(config::AppConfig, bool), String> {
-    let mut config = load_config_for_save()?;
-    let previous = config.clone();
-    let generated = enable_daemon_config(&mut config, &previous)?;
-    Ok((config, generated))
-}
-
 /// `--install-service`: write a user unit/plist and start the daemon now.
 fn install_service_entry() {
     if !daemon::service::supported() {
@@ -369,21 +299,22 @@ fn install_service_entry() {
         eprintln!("{}", t(lang, Msg::DaemonServiceUnsupported));
         std::process::exit(1);
     }
-    let (config, generated) = match enable_daemon_on_disk() {
-        Ok(enabled) => enabled,
+    let (config, _) = match daemon_config(false) {
+        Ok(loaded) => loaded,
         Err(e) => {
             eprintln!("{e}");
             std::process::exit(1);
         }
     };
     let lang = config.language;
-    if generated {
-        println!("{}", t(lang, Msg::DaemonTokenGenerated));
-    }
     match daemon::service::install() {
         Ok(outcome) => {
             println!("{}", t(lang, Msg::DaemonServiceInstalled));
-            println!("{} {}", t(lang, Msg::DaemonListening), config.daemon.url());
+            println!(
+                "{} {}",
+                t(lang, Msg::DaemonListening),
+                daemon::listen_url(&config)
+            );
             if outcome.still_starting {
                 println!("{}", t(lang, Msg::DaemonServiceStillStarting));
             }
@@ -560,80 +491,71 @@ fn uninstall_service_or_exit() {
     }
 }
 
-/// What `main` does for the TUI.
-enum TuiMode {
-    /// No daemon runs: queue and encode in this process.
-    Local,
-    /// Attach to the daemon at this address, starting from its snapshot.
-    Attach(SocketAddr, Box<daemon::client::RemoteSnapshot>),
-    /// Print the message and exit with code 1.
-    Refuse(String),
-}
-
-/// Chooses the TUI mode for a daemon listening on `listen`, probing its
-/// snapshot on the connect address. A rejected token refusal ends with
-/// `load_error`, the config file's load error.
-fn tui_mode(
-    listen: Option<SocketAddr>,
-    probe: impl Fn(SocketAddr) -> Result<daemon::client::RemoteSnapshot, daemon::client::ClientError>,
+/// Authenticate and check the package version before entering raw mode.
+fn first_snapshot(
+    listen: SocketAddr,
+    probe: impl FnOnce(
+        SocketAddr,
+    ) -> Result<daemon::client::RemoteSnapshot, daemon::client::ClientError>,
     lang: i18n::Language,
-    load_error: Option<&str>,
-) -> TuiMode {
+) -> Result<(SocketAddr, Box<daemon::client::RemoteSnapshot>), String> {
     use daemon::client::ClientError;
-
-    let Some(listen) = listen else {
-        return TuiMode::Local;
-    };
     let addr = daemon::client::attach_addr(listen);
     let mismatch = |version: &str| {
-        TuiMode::Refuse(
-            t(lang, Msg::DaemonVersionMismatch)
-                .replace("{daemon}", version)
-                .replace("{tui}", env!("CARGO_PKG_VERSION")),
-        )
+        Err(t(lang, Msg::DaemonVersionMismatch)
+            .replace("{daemon}", version)
+            .replace("{tui}", env!("CARGO_PKG_VERSION")))
     };
     match probe(addr) {
         Ok(snapshot) if snapshot.version == env!("CARGO_PKG_VERSION") => {
-            TuiMode::Attach(addr, Box::new(snapshot))
+            Ok((addr, Box::new(snapshot)))
         }
         Ok(snapshot) => mismatch(&snapshot.version),
         Err(ClientError::Http { status: 404, .. } | ClientError::BadResponse(_)) => mismatch("?"),
         Err(ClientError::Http { status: 401, .. }) => {
-            let rejected = t(lang, Msg::DaemonTokenRejected);
-            TuiMode::Refuse(match load_error {
-                Some(error) => format!("{rejected}\n{} ({error})", t(lang, Msg::ConfigLoadFailed)),
-                None => rejected.to_string(),
-            })
+            Err(t(lang, Msg::DaemonTokenRejected).to_owned())
         }
-        Err(_) => {
-            TuiMode::Refuse(t(lang, Msg::DaemonUnreachable).replace("{addr}", &addr.to_string()))
-        }
+        Err(_) => Err(t(lang, Msg::DaemonUnreachable).replace("{addr}", &addr.to_string())),
     }
 }
 
-/// The running daemon's address and snapshot when the TUI attaches to it;
-/// prints the refusal and exits with code 1 when it refuses.
-fn attach_or_exit(
-    config: &config::AppConfig,
-    load_error: Option<&str>,
-) -> Option<(SocketAddr, Box<daemon::client::RemoteSnapshot>)> {
-    match tui_mode(
-        daemon::lifecycle::running_listen(),
+/// Only a new TUI launch can start a missing daemon.
+fn connect_or_start() -> Result<
+    (
+        config::AppConfig,
+        SocketAddr,
+        Box<daemon::client::RemoteSnapshot>,
+    ),
+    String,
+> {
+    use daemon::lifecycle;
+    let (pid, listen) = if let Some(pid) = lifecycle::running_pid() {
+        (pid, lifecycle::wait_for_owner().map_err(|e| e.to_string())?)
+    } else {
+        let (config, _) = daemon_config(true)?;
+        if !config::AppConfig::config_path().exists() {
+            println!("{}", t(config.language, Msg::DetectingEncoder));
+        }
+        lifecycle::spawn_background(true).map_err(|e| {
+            format!(
+                "{} {} ({e})",
+                t(config.language, Msg::DaemonStartFailed),
+                lifecycle::log_file().display()
+            )
+        })?
+    };
+    let (config, _) = config::AppConfig::load_for_daemon()?;
+    let (addr, first) = first_snapshot(
+        listen,
         |addr| {
             daemon::client::DaemonClient::new(addr, config.daemon.auth_token.clone())
                 .get("/api/snapshot")
                 .and_then(daemon::client::parse_snapshot)
         },
         config.language,
-        load_error,
-    ) {
-        TuiMode::Local => None,
-        TuiMode::Attach(addr, first) => Some((addr, first)),
-        TuiMode::Refuse(message) => {
-            eprintln!("{message}");
-            std::process::exit(1);
-        }
-    }
+    )?;
+    tracing::info!("Attached to daemon PID {pid}, instance {}", first.instance);
+    Ok((config, addr, first))
 }
 
 fn main() -> io::Result<()> {
@@ -699,20 +621,11 @@ fn main() -> io::Result<()> {
         }
     }));
 
-    // First run detects the encoder by test-encoding a frame per candidate,
-    // which takes seconds. It runs before the alternate screen opens.
-    if !config::AppConfig::config_path().exists() {
-        println!(
-            "{}",
-            t(config::AppConfig::default().language, Msg::DetectingEncoder)
-        );
-        let _ = config::AppConfig::load();
-    }
+    let (config, addr, first) = connect_or_start().unwrap_or_else(|message| {
+        eprintln!("{message}");
+        std::process::exit(1);
+    });
 
-    let (config, load_error) = config::AppConfig::load_reporting();
-    let attach = attach_or_exit(&config, load_error.as_deref());
-
-    // Setup terminal
     enable_raw_mode()?;
     let mut stdout = io::stdout();
     if let Err(e) = execute!(stdout, EnterAlternateScreen) {
@@ -728,21 +641,29 @@ fn main() -> io::Result<()> {
         }
     };
 
-    // Create app and run
-    let mut app = create_app(config, attach);
+    let mut app = create_app(config, addr, &first);
     if io::stdout().is_terminal() {
-        spawn_terminal_watch(app.is_attached());
+        spawn_terminal_watch();
     }
     let res = run_app(&mut terminal, &mut app);
-    if res.is_err() {
-        shutdown_after_error(&app);
-    }
     utils::remove_scratch_dir_if_empty();
 
-    // Restore terminal
     let restore = restore_terminal();
+    let lang = app.config.language;
+    if let Err(error) = app.finish_requests(|| println!("{}", t(lang, Msg::FinishingRequests))) {
+        eprintln!("{error}");
+    }
     res?;
-    restore
+    restore?;
+    if let Some(note) = exit_note(&app) {
+        println!("{note}");
+    }
+    Ok(())
+}
+
+/// What to print once the terminal is back: closing the TUI stops no work.
+fn exit_note(app: &App) -> Option<&'static str> {
+    (app.work_active() && !app.daemon_blocked()).then(|| t(app.config.language, Msg::WorkContinues))
 }
 
 /// Interval between checks that the TUI's terminal is still open.
@@ -753,15 +674,10 @@ const TERMINAL_CHECK_INTERVAL: Duration = Duration::from_millis(250);
 const TERMINAL_LOST_EXIT_STATUS: i32 = 129;
 
 /// Starts a thread that ends the process once stdout stops being a terminal.
-/// A local app's tracked ffmpeg/makemkvcon children are killed first; an
-/// attached app leaves the daemon's work running.
-fn spawn_terminal_watch(attached: bool) {
+fn spawn_terminal_watch() {
     std::thread::spawn(move || {
         wait_for_terminal_loss(|| io::stdout().is_terminal(), TERMINAL_CHECK_INTERVAL);
         tracing::info!("Terminal closed, exiting");
-        if !attached {
-            utils::child::kill_all();
-        }
         std::process::exit(TERMINAL_LOST_EXIT_STATUS);
     });
 }
@@ -773,92 +689,15 @@ fn wait_for_terminal_loss(is_terminal: impl Fn() -> bool, interval: Duration) {
     }
 }
 
-/// The app attached to the daemon at `attach`, or a local one.
 fn create_app(
     config: config::AppConfig,
-    attach: Option<(SocketAddr, Box<daemon::client::RemoteSnapshot>)>,
+    addr: SocketAddr,
+    first: &daemon::client::RemoteSnapshot,
 ) -> App {
-    if let Some((addr, first)) = attach {
-        let token = config.daemon.auth_token.clone();
-        let (events_tx, events) = std::sync::mpsc::channel();
-        let requests =
-            daemon::client::spawn(daemon::client::attached_client(addr, token), events_tx);
-        return App::attached(config, app::RemoteSession::new(requests, events), &first);
-    }
-    let mut app = App::new();
-    // Staged rips named by a stopped daemon's queue stay for its next start.
-    let (daemon_queue, unreadable_queue) = queue::state::load(&daemon::lifecycle::queue_file());
-    if let Some(kept) = unreadable_queue {
-        app.set_message(
-            &t(app.config.language, Msg::QueueUnreadable)
-                .replace("{path}", &kept.display().to_string()),
-        );
-    }
-    disc::staging::sweep_orphans(
-        &app.config,
-        &daemon_queue.state.jobs,
-        disc::staging::ACTIVE_RIP_WINDOW,
-    );
-    app
-}
-
-/// Cleanup for an event-loop error, which returns before the quit path runs:
-/// kills tracked children and removes the staging copies of queued rips.
-/// An attached app leaves the daemon's work alone.
-fn shutdown_after_error(app: &App) {
-    run_exit_cleanup(app, error_cleanup(app));
-}
-
-/// Cleanup owed by an exiting app.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ExitCleanup {
-    /// Kill tracked ffmpeg/makemkvcon children.
-    kill_children: bool,
-    /// Remove the staging copies of queued rips.
-    discard_rips: bool,
-}
-
-/// Cleanup after an event-loop error: all of it for a local app, none for an
-/// attached one.
-fn error_cleanup(app: &App) -> ExitCleanup {
-    let local = !app.is_attached();
-    ExitCleanup {
-        kill_children: local,
-        discard_rips: local,
-    }
-}
-
-/// Cleanup for a quitting app, or `None` while a local app still waits for
-/// its work. A local app discards rips and, once `deadline_reached` with work
-/// still running, kills children; an attached app exits with no cleanup.
-fn quit_cleanup(app: &App, deadline_reached: bool) -> Option<ExitCleanup> {
-    if app.is_attached() {
-        return Some(ExitCleanup {
-            kill_children: false,
-            discard_rips: false,
-        });
-    }
-    let idle = !app.encoding_active
-        && app.analysis_receiver.is_none()
-        && app.folder_scan_receiver.is_none()
-        && app.disc_drive_receiver.is_none()
-        && app.disc_receiver.is_none();
-    if !idle && !deadline_reached {
-        return None;
-    }
-    Some(ExitCleanup {
-        kill_children: !idle,
-        discard_rips: true,
-    })
-}
-
-fn run_exit_cleanup(app: &App, cleanup: ExitCleanup) {
-    if cleanup.kill_children {
-        crate::utils::child::kill_all();
-    }
-    if cleanup.discard_rips {
-        app.discard_staged_jobs();
-    }
+    let token = config.daemon.auth_token.clone();
+    let (events_tx, events) = std::sync::mpsc::channel();
+    let requests = daemon::client::spawn(daemon::client::attached_client(addr, token), events_tx);
+    App::attached(config, app::RemoteSession::new(requests, events), first)
 }
 
 /// Best-effort terminal restoration used by setup errors, runtime errors and
@@ -871,42 +710,13 @@ fn restore_terminal() -> io::Result<()> {
 }
 
 fn run_app(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, app: &mut App) -> io::Result<()> {
-    let mut quit_deadline: Option<Instant> = None;
+    let started = std::time::Instant::now();
     loop {
-        app.process_progress_messages();
-        app.process_analysis_messages();
-        app.process_folder_scan();
-        app.process_disc_drive_events();
-        app.process_disc_events();
         app.process_client_events();
         app.tick_message();
+        app.animate(started.elapsed());
 
-        terminal.draw(|f| {
-            f.render_widget(Clear, f.area());
-            if app.should_quit {
-                ui::render_shutting_down(f, app.config.language);
-            } else if ui::terminal_too_small(app.current_screen, f.area()) {
-                ui::render_too_small(f, app.config.language, app.current_screen);
-            } else {
-                match app.current_screen {
-                    Screen::Home => ui::render_home(f, app),
-                    Screen::FileExplorer => ui::render_explorer(f, app),
-                    Screen::FileConfirm => ui::render_file_confirm(f, app),
-                    Screen::DiscDrives => ui::render_disc_drives(f, app),
-                    Screen::DiscTitles => ui::render_disc_titles(f, app),
-                    Screen::TrackConfig => ui::render_track_config(f, app),
-                    Screen::Queue => ui::render_queue(f, app),
-                    Screen::Finish => ui::render_finish(f, app),
-                    Screen::Configuration => ui::render_config_screen(f, app),
-                }
-                if app.dv_dialog.is_some() && app.current_screen == Screen::TrackConfig {
-                    ui::render_dv_dialog(f, app);
-                }
-            }
-            if app.confirm_dialog.is_some() {
-                ui::render_confirm_dialog(f, app);
-            }
-        })?;
+        terminal.draw(|f| ui::render(f, app))?;
 
         if event::poll(Duration::from_millis(100))?
             && let Event::Key(key) = event::read()?
@@ -915,41 +725,25 @@ fn run_app(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, app: &mut App)
             let compact = ui::terminal_too_small(app.current_screen, terminal.size()?.into());
             let control_c =
                 key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c');
-            let allow_esc_cancel = key.code == KeyCode::Esc && app.work_active();
             if !compact
                 || app.confirm_dialog.is_some()
                 || key.code == KeyCode::Char('q')
                 || control_c
-                || allow_esc_cancel
             {
                 let quit_request = control_c
                     || (compact && key.code == KeyCode::Char('q') && app.confirm_dialog.is_none());
                 if quit_request {
-                    if !app.should_quit {
-                        app.request_exit();
-                    }
-                } else if !(app.config_edit_buffer.is_some() && is_shortcut_char(key)) {
+                    app.request_exit();
+                } else if !(app.is_typing() && is_shortcut_char(key)) {
                     handle_key(app, key.code);
                 }
             }
         }
 
         if app.should_quit {
-            let deadline = *quit_deadline.get_or_insert(Instant::now() + Duration::from_secs(10));
-            if try_finish_quit(app, Instant::now() >= deadline) {
-                return Ok(());
-            }
+            return Ok(());
         }
     }
-}
-
-/// Whether a quitting app may exit now; runs its [`quit_cleanup`] when it may.
-fn try_finish_quit(app: &App, deadline_reached: bool) -> bool {
-    let Some(cleanup) = quit_cleanup(app, deadline_reached) else {
-        return false;
-    };
-    run_exit_cleanup(app, cleanup);
-    true
 }
 
 /// A character typed with either Control or Alt held. `AltGr`, which some
@@ -962,6 +756,15 @@ fn is_shortcut_char(key: event::KeyEvent) -> bool {
 
 fn handle_key(app: &mut App, key: KeyCode) {
     if app.should_quit {
+        return;
+    }
+    if app.help_open && app.confirm_dialog.is_none() {
+        if matches!(
+            key,
+            KeyCode::Char('?' | 'q') | KeyCode::Esc | KeyCode::Enter
+        ) {
+            app.help_open = false;
+        }
         return;
     }
     if app.daemon_blocked() && !allowed_while_unreachable(app, key) {
@@ -977,10 +780,14 @@ fn handle_key(app: &mut App, key: KeyCode) {
         return;
     }
 
-    // Global quit shortcut, available on every screen. Suppressed while typing
-    // in a Configuration text field, where 'q' is an ordinary character.
-    if key == KeyCode::Char('q') && app.config_edit_buffer.is_none() {
+    // Global quit shortcut, available on every screen. Suppressed while typing,
+    // when 'q' is an ordinary character.
+    if key == KeyCode::Char('q') && !app.is_typing() {
         app.request_exit();
+        return;
+    }
+    if key == KeyCode::Char('?') && !app.is_typing() {
+        app.help_open = true;
         return;
     }
 
@@ -993,6 +800,58 @@ fn handle_key(app: &mut App, key: KeyCode) {
         Screen::Queue => handle_queue_key(app, key),
         Screen::Finish => handle_finish_key(app, key),
         Screen::Configuration => handle_config_key(app, key),
+        Screen::Dependencies => handle_deps_key(app, key),
+    }
+}
+
+/// Rows that the page keys move in lists without a detail pane.
+const PAGE_ROWS: usize = 10;
+
+/// Where `key` jumps to in a list of `len` rows, if it is a jump key. The page
+/// keys count only when `paged`; elsewhere they scroll the details.
+fn list_jump(key: KeyCode, cursor: usize, len: usize, paged: bool) -> Option<usize> {
+    let last = len.saturating_sub(1);
+    match key {
+        KeyCode::Home => Some(0),
+        KeyCode::End => Some(last),
+        KeyCode::PageUp if paged => Some(cursor.saturating_sub(PAGE_ROWS)),
+        KeyCode::PageDown if paged => Some((cursor + PAGE_ROWS).min(last)),
+        _ => None,
+    }
+}
+
+fn handle_deps_key(app: &mut App, key: KeyCode) {
+    let count = app.deps_report.len();
+    if let Some(row) = list_jump(key, app.deps_selected, count, false) {
+        app.deps_selected = row;
+        return;
+    }
+    match key {
+        KeyCode::Up | KeyCode::Char('k') if app.deps_selected > 0 => app.deps_selected -= 1,
+        KeyCode::Down | KeyCode::Char('j') if app.deps_selected + 1 < count => {
+            app.deps_selected += 1;
+        }
+        KeyCode::Esc => app.current_screen = Screen::Configuration,
+        KeyCode::Char('y') => copy_dep_command(app),
+        _ => {}
+    }
+}
+
+/// Copy the selected dependency's install command.
+fn copy_dep_command(app: &mut App) {
+    let dep = app.deps_report.get(app.deps_selected);
+    if let Some(command) = dep.and_then(|dep| dep.command) {
+        copy_text(app, command, Msg::DepCopied);
+    }
+}
+
+/// Copy `text` and say so with `copied`. When no clipboard utility is
+/// available, the text itself becomes the message so it stays visible.
+fn copy_text(app: &mut App, text: &str, copied: Msg) {
+    if crate::utils::copy_to_clipboard(text) {
+        app.set_timed_success(t(app.config.language, copied), 4);
+    } else {
+        app.set_message(text);
     }
 }
 
@@ -1003,13 +862,16 @@ fn allowed_while_unreachable(app: &App, key: KeyCode) -> bool {
     let local_confirm = matches!(
         app.confirm_dialog,
         Some((
-            ConfirmAction::ExitApp
-                | ConfirmAction::AbandonTrackConfig
-                | ConfirmAction::DiscardConfigChanges,
+            ConfirmAction::ExitApp | ConfirmAction::DiscardConfigChanges,
             _
         ))
     );
     local_confirm
+        || (key == KeyCode::Char('?') && !app.is_typing())
+        // Searching only moves the cursor.
+        || (app.current_screen == Screen::FileExplorer
+            && app.confirm_dialog.is_none()
+            && (key == KeyCode::Char('/') || app.explorer_search.is_some()))
         || matches!(
             key,
             KeyCode::Up
@@ -1018,6 +880,10 @@ fn allowed_while_unreachable(app: &App, key: KeyCode) -> bool {
                 | KeyCode::Right
                 | KeyCode::Tab
                 | KeyCode::BackTab
+                | KeyCode::Home
+                | KeyCode::End
+                | KeyCode::PageUp
+                | KeyCode::PageDown
                 | KeyCode::Esc
                 | KeyCode::Char('q')
         )
@@ -1080,50 +946,24 @@ fn handle_dv_dialog_key(app: &mut App, key: KeyCode) {
 }
 
 fn execute_confirm_action(app: &mut App, action: ConfirmAction) {
-    // The dialog was already taken before this call. Cancel is gated on live
-    // work: a confirm that raced with completion is a no-op, and the missing
-    // dialog is not itself treated as stale.
-    let still_active = match action {
-        ConfirmAction::CancelEncoding => app.encoding_active,
-        ConfirmAction::CancelAnalysis => app.analysis_active(),
-        ConfirmAction::CancelDisc => app.disc_run_active(),
-        _ => true,
-    };
-    if !still_active {
+    // Confirming does nothing once the question no longer applies.
+    if app.cancel_is_stale(action) {
         return;
     }
     match action {
-        ConfirmAction::CancelEncoding => {
-            app.cancel_encoding();
-        }
+        ConfirmAction::CancelEncoding => app.cancel_encoding(),
         ConfirmAction::CancelDisc => app.cancel_disc_operation(),
-        ConfirmAction::ExitApp => {
-            app.cancel_flag
-                .store(true, std::sync::atomic::Ordering::Release);
-            app.analysis_cancel_flag
-                .store(true, std::sync::atomic::Ordering::Release);
-            // Disc worker cancellation.
-            app.disc_cancel_flag
-                .store(true, std::sync::atomic::Ordering::Release);
-            app.folder_scan_cancel_flag
-                .store(true, std::sync::atomic::Ordering::Release);
-            app.should_quit = true;
-        }
-        ConfirmAction::AbandonTrackConfig => {
-            app.cancel_track_config();
-        }
+        ConfirmAction::ExitApp => app.should_quit = true,
         ConfirmAction::DiscardConfigChanges => {
-            app.config = app.saved_config.clone();
+            app.discard_settings();
             app.navigate_to_home();
         }
-        ConfirmAction::CancelAnalysis => {
-            app.cancel_analysis();
-        }
+        ConfirmAction::CancelAnalysis => app.cancel_analysis(),
         ConfirmAction::NewConversion => app.new_conversion(),
         ConfirmAction::RemoveRip(index) => app.remove_job(index),
-        ConfirmAction::ClearFinishedRips => {
-            app.clear_finished();
-        }
+        ConfirmAction::ClearFinishedRips => app.clear_finished(),
+        ConfirmAction::SkipFile(id) => app.skip_job(id),
+        ConfirmAction::ApplyToRemaining(_) => app.apply_track_config_to_remaining(),
     }
 }
 
@@ -1133,7 +973,7 @@ fn handle_home_key(app: &mut App, key: KeyCode) {
         KeyCode::Down | KeyCode::Char('j') if app.home_index + 1 < ui::home::MENU_ITEMS => {
             app.home_index += 1;
         }
-        KeyCode::Esc if !app.queue.jobs.is_empty() => app.navigate_to_queue(),
+        KeyCode::Esc if app.can_return_to_queue() => app.navigate_to_queue(),
         KeyCode::Enter => match app.home_index {
             0 => app.navigate_to_explorer(false, false), // Open video file
             1 => app.navigate_to_explorer(true, false),  // Open folder
@@ -1161,6 +1001,11 @@ fn handle_disc_key(app: &mut App, key: KeyCode) {
         return;
     }
 
+    let (cursor, len) = app.disc_position();
+    if let Some(row) = list_jump(key, cursor, len, false) {
+        app.disc_move_to(row);
+        return;
+    }
     match key {
         KeyCode::Up | KeyCode::Char('k') => app.disc_move_up(),
         KeyCode::Down | KeyCode::Char('j') => app.disc_move_down(),
@@ -1187,6 +1032,24 @@ fn handle_explorer_key(app: &mut App, key: KeyCode) {
         return;
     }
     app.clear_message();
+    if app.explorer_search.is_some() {
+        match key {
+            KeyCode::Esc => app.end_explorer_search(false),
+            KeyCode::Enter => app.end_explorer_search(true),
+            KeyCode::Up => app.step_explorer_search(false),
+            KeyCode::Down => app.step_explorer_search(true),
+            KeyCode::Backspace => app.edit_explorer_search(|text| {
+                text.pop();
+            }),
+            KeyCode::Char(c) => app.edit_explorer_search(|text| text.push(c)),
+            _ => {}
+        }
+        return;
+    }
+    if let Some(row) = list_jump(key, app.explorer_index, app.dir_entries.len(), true) {
+        app.explorer_move_to(row);
+        return;
+    }
 
     match key {
         KeyCode::Esc => {
@@ -1198,6 +1061,8 @@ fn handle_explorer_key(app: &mut App, key: KeyCode) {
                 app.navigate_to_home();
             }
         }
+        KeyCode::Char('/') => app.start_explorer_search(),
+        KeyCode::Char('.') => app.toggle_hidden(),
         KeyCode::Up | KeyCode::Char('k') => app.explorer_move_up(),
         KeyCode::Down | KeyCode::Char('j') => app.explorer_move_down(),
         KeyCode::Enter => match app.selection_mode {
@@ -1227,21 +1092,19 @@ fn handle_explorer_key(app: &mut App, key: KeyCode) {
 }
 
 fn handle_file_confirm_key(app: &mut App, key: KeyCode) {
+    let count = app.queue.jobs.len().saturating_sub(app.batch_start);
+    if let Some(row) = list_jump(key, app.file_confirm_scroll, count, true) {
+        app.file_confirm_scroll = row;
+        return;
+    }
     match key {
         KeyCode::Esc => app.cancel_file_confirm(),
         KeyCode::Enter => app.confirm_queued_files(),
+        KeyCode::Char('x') | KeyCode::Delete => app.remove_reviewed_file(),
         KeyCode::Up | KeyCode::Char('k') if app.file_confirm_scroll > 0 => {
             app.file_confirm_scroll -= 1;
         }
-        KeyCode::Down | KeyCode::Char('j')
-            if app.file_confirm_scroll
-                < app
-                    .queue
-                    .jobs
-                    .len()
-                    .saturating_sub(app.batch_start)
-                    .saturating_sub(1) =>
-        {
+        KeyCode::Down | KeyCode::Char('j') if app.file_confirm_scroll + 1 < count => {
             app.file_confirm_scroll += 1;
         }
         _ => {}
@@ -1271,14 +1134,14 @@ fn handle_track_config_key(app: &mut App, key: KeyCode) {
     }
 
     match key {
-        KeyCode::Char('A') => app.apply_track_config_to_remaining(),
-        KeyCode::Esc => {
-            if app.encoding_active || app.disc_operation_active() || app.is_attached() {
-                app.navigate_to_queue();
-            } else {
-                app.confirm_dialog = Some((ConfirmAction::AbandonTrackConfig, false));
+        KeyCode::Char('A') => {
+            if let Some(id) = app.open_job_id()
+                && !app.other_waiting_jobs().is_empty()
+            {
+                app.confirm_dialog = Some((ConfirmAction::ApplyToRemaining(id), false));
             }
         }
+        KeyCode::Esc => app.navigate_to_queue(),
         KeyCode::Left | KeyCode::Char('h') => app.step_track_config_job(false),
         KeyCode::Right | KeyCode::Char('l') => app.step_track_config_job(true),
         KeyCode::Tab => {
@@ -1378,50 +1241,51 @@ fn handle_track_config_key(app: &mut App, key: KeyCode) {
                 }
             }
         }
-        KeyCode::Char('r' | 'R') => {
+        KeyCode::Char('r' | 'R') if !app.configures_experimental() => {
             let output_config = app.saved_config.output.clone();
+            let live = app.session.live_codec;
             if let Some(job) = app.current_config_job_mut() {
                 job.remux_only = !job.remux_only;
-                job.generate_output_path(&output_config);
+                job.generate_output_path(&output_config, live);
             }
             crate::queue::make_output_paths_unique(&mut app.queue.jobs);
             // Switching a DV job from remux to encode needs a DV decision
             app.maybe_open_dv_dialog();
         }
-        KeyCode::Char('d' | 'D') => app.reopen_dv_dialog(),
+        KeyCode::Char('d' | 'D') if !app.configures_experimental() => app.reopen_dv_dialog(),
         KeyCode::Enter => app.confirm_track_config(),
         _ => {}
     }
 }
 
 fn handle_queue_key(app: &mut App, key: KeyCode) {
+    if let Some(row) = list_jump(key, app.queue_cursor, app.queue.jobs.len(), false) {
+        app.queue_cursor = row;
+        app.detail_scroll = 0;
+        return;
+    }
     match key {
-        KeyCode::Esc if app.disc_state == app::DiscState::Cancelling => {}
-        KeyCode::Esc if app.disc_operation_active() => {
+        KeyCode::Char('D') if app.can_cancel_disc() => {
             app.confirm_dialog = Some((ConfirmAction::CancelDisc, false));
         }
-        KeyCode::Esc | KeyCode::Char('A') if app.analysis_active() => {
+        KeyCode::Char('A') if app.analysis_active() => {
             app.confirm_dialog = Some((ConfirmAction::CancelAnalysis, false));
         }
-        KeyCode::Esc | KeyCode::Char('E') if app.encoding_active => {
+        KeyCode::Char('E') if app.encoding_active => {
             app.confirm_dialog = Some((ConfirmAction::CancelEncoding, false));
         }
+        KeyCode::Char('S') => {
+            if let Some(id) = app.encoding_id() {
+                app.confirm_dialog = Some((ConfirmAction::SkipFile(id), false));
+            }
+        }
+        KeyCode::Char('r') if app.can_retry(app.queue_cursor) => app.retry_jobs(false),
+        KeyCode::Char('R') if app.can_retry_all() => app.retry_jobs(true),
         KeyCode::Esc | KeyCode::Char('a') => app.navigate_to_home(),
         KeyCode::Up | KeyCode::Char('k') => app.queue_move_cursor(false),
         KeyCode::Down | KeyCode::Char('j') => app.queue_move_cursor(true),
         KeyCode::Char('K') => app.queue_move_selected_up(),
-        KeyCode::Char('C') if app.can_clear_finished() => {
-            if app
-                .queue
-                .jobs
-                .iter()
-                .any(|job| job.temporary && job.status.is_terminal())
-            {
-                app.confirm_dialog = Some((ConfirmAction::ClearFinishedRips, false));
-            } else {
-                app.clear_finished();
-            }
-        }
+        KeyCode::Char('C') if app.can_clear_finished() => app.request_clear_finished(),
         KeyCode::Char('x') | KeyCode::Delete if app.can_remove_job(app.queue_cursor) => {
             if app.queue.jobs[app.queue_cursor].temporary {
                 app.confirm_dialog = Some((ConfirmAction::RemoveRip(app.queue_cursor), false));
@@ -1435,18 +1299,30 @@ fn handle_queue_key(app: &mut App, key: KeyCode) {
         // tracks; Enter opens it.
         KeyCode::Enter if app.has_jobs_awaiting_config() => app.configure_next_job(),
         KeyCode::Char('t') if app.is_track_configurable(app.queue_cursor) => {
-            app.configure_next_job();
+            app.navigate_to_track_config(app.queue_cursor);
         }
-        KeyCode::Enter if !app.work_active() => {
-            app.navigate_to_finish();
-        }
+        KeyCode::Enter => app.navigate_to_finish(),
         _ => {}
     }
 }
 
 fn handle_finish_key(app: &mut App, key: KeyCode) {
+    if let Some(row) = list_jump(key, app.finish_cursor, app.queue.jobs.len(), false) {
+        app.finish_cursor = row;
+        app.detail_scroll = 0;
+        return;
+    }
     match key {
         KeyCode::Esc => app.navigate_to_queue(),
+        KeyCode::Char('r') if app.can_retry(app.finish_cursor) => app.retry_jobs(false),
+        KeyCode::Char('R') if app.can_retry_all() => app.retry_jobs(true),
+        KeyCode::Char('y') => {
+            let job = app.queue.jobs.get(app.finish_cursor);
+            let path = job.and_then(|job| job.finished_output());
+            if let Some(path) = path.map(|path| path.to_string_lossy().into_owned()) {
+                copy_text(app, &path, Msg::PathCopied);
+            }
+        }
         KeyCode::Up | KeyCode::Char('k') => app.finish_move_cursor(false),
         KeyCode::Down | KeyCode::Char('j') => app.finish_move_cursor(true),
         KeyCode::PageUp => app.detail_scroll = app.detail_scroll.saturating_sub(1),
@@ -1490,10 +1366,14 @@ fn handle_config_key(app: &mut App, key: KeyCode) {
     }
 
     let config_item_count = ui::config_screen::visible_config_items(&app.config).len();
+    if let Some(row) = list_jump(key, app.config_selected, config_item_count, false) {
+        app.config_selected = row;
+        return;
+    }
 
     match key {
         KeyCode::Left | KeyCode::Right | KeyCode::Char('h' | 'l' | 'b') | KeyCode::Enter
-            if host_row_locked(app, app.config_selected) => {}
+            if app.daemon_blocked() || host_row_locked(app) => {}
         KeyCode::Esc => {
             if app.config_is_dirty() {
                 app.confirm_dialog = Some((ConfirmAction::DiscardConfigChanges, false));
@@ -1514,36 +1394,37 @@ fn handle_config_key(app: &mut App, key: KeyCode) {
             adjust_config_value(app, app.config_selected, true);
         }
         KeyCode::Enter => {
-            use crate::ui::config_screen::{ConfigItemKind, visible_config_items};
-            if visible_config_items(&app.config)
-                .get(app.config_selected)
-                .is_some_and(|item| item.kind == ConfigItemKind::Text)
-            {
+            use crate::ui::config_screen::{ConfigItemKind, selected_config_item};
+            if selected_config_item(app).is_some_and(|item| {
+                matches!(item.kind, ConfigItemKind::Text | ConfigItemKind::Numeric)
+            }) {
                 start_config_edit(app);
             }
         }
+        KeyCode::Tab | KeyCode::BackTab => {
+            let forward = key == KeyCode::Tab;
+            app.config_selected =
+                ui::config_screen::adjacent_section(&app.config, app.config_selected, forward);
+        }
+        KeyCode::Char('d') => app.navigate_to_dependencies(),
         KeyCode::Char('s') => save_config(app),
         KeyCode::Char('b') => browse_config_folder(app),
         _ => {}
     }
 }
 
-/// Whether the Configuration row at `index` is a host setting the attached
+/// Whether the selected Configuration row is a host setting the attached
 /// daemon keeps read-only for this app.
-fn host_row_locked(app: &App, index: usize) -> bool {
+fn host_row_locked(app: &App) -> bool {
     app.host_settings_read_only()
-        && ui::config_screen::visible_config_items(&app.config)
-            .get(index)
+        && ui::config_screen::selected_config_item(app)
             .is_some_and(|item| ui::config_screen::is_host_field(item.field))
 }
 
 /// Open the folder explorer for the selected path setting.
 fn browse_config_folder(app: &mut App) {
-    use crate::ui::config_screen::{ConfigField, visible_config_items};
-    let Some(item) = visible_config_items(&app.config)
-        .get(app.config_selected)
-        .copied()
-    else {
+    use crate::ui::config_screen::{ConfigField, selected_config_item};
+    let Some(item) = selected_config_item(app) else {
         return;
     };
     let start = match item.field {
@@ -1555,93 +1436,10 @@ fn browse_config_folder(app: &mut App) {
     app.browse_for_setting(start.as_deref());
 }
 
-/// Normalize, validate, sanitize, and persist `config`. `previous` is the
-/// last saved state, used to detect changed host paths.
-fn validate_and_save_config(
-    config: &mut config::AppConfig,
-    previous: &config::AppConfig,
-) -> Result<(), String> {
-    let lang = config.language;
-    config.normalize_changed_host_paths(previous)?;
-    config.validate_settings()?;
-    config.sanitize();
-    // An output directory unchanged since the screen opened does not block the
-    // save; `save_config` warns when it no longer exists.
-    let output_changed = config.output.same_directory != previous.output.same_directory
-        || config.output.output_directory != previous.output.output_directory;
-    if !config.output.same_directory
-        && output_changed
-        && !config
-            .output
-            .output_directory
-            .as_deref()
-            .is_some_and(|path| std::path::Path::new(path).is_dir())
-    {
-        return Err(t(lang, Msg::OutputDirectoryInvalid).to_string());
-    }
-    config.save().map_err(|error| {
-        tracing::warn!("Failed to save config: {error:?}");
-        error.to_string()
-    })
-}
-
-/// Validate and persist the configuration screen values. While attached, the
-/// daemon validates and saves them; a blank auth token is left out.
-fn save_config(app: &mut App) {
-    if app.is_attached() {
-        let mut body = serde_json::to_value(&app.config).unwrap_or_default();
-        if app.config.daemon.auth_token.trim().is_empty()
-            && let Some(daemon) = body.get_mut("daemon").and_then(|d| d.as_object_mut())
-        {
-            daemon.remove("auth_token");
-        }
-        app.send_to_daemon(daemon::client::ClientRequest::SettingsSet(body));
-        return;
-    }
-    let lang = app.config.language;
-    let previous = app.saved_config.clone();
-    let queued: Vec<(std::path::PathBuf, Option<std::path::PathBuf>, bool)> = app
-        .queue
-        .jobs
-        .iter()
-        .filter(|job| !job.status.is_terminal())
-        .map(|job| (job.path.clone(), job.output_path.clone(), job.temporary))
-        .collect();
-    if let Some(error) =
-        config::queue_conflict(&previous, &app.config, &queued, daemon::api::within_root)
-    {
-        app.set_timed_error(&format!("{}: {error}", t(lang, Msg::SaveFailed)), 6);
-        return;
-    }
-    if let Err(error) = validate_and_save_config(&mut app.config, &previous) {
-        app.set_timed_error(&format!("{}: {error}", t(lang, Msg::SaveFailed)), 3);
-    } else {
-        app.saved_config = app.config.clone();
-        app.encoder_deps =
-            utils::DependencyStatus::encoder_available(app.config.encoder.ffmpeg_name());
-        let output_directory_missing = app
-            .config
-            .output
-            .output_directory
-            .as_deref()
-            .is_some_and(|dir| !dir.is_empty() && !std::path::Path::new(dir).is_dir());
-        if output_directory_missing {
-            app.set_timed_error(t(lang, Msg::OutputDirectoryMissing), 6);
-        } else if !app.encoder_deps {
-            app.set_timed_message(t(lang, Msg::EncoderUnavailable), 6);
-        } else {
-            app.set_timed_success(t(lang, Msg::SavedExclaim), 3);
-        }
-    }
-}
-
 /// Begin editing the currently selected text-editable config field.
 fn start_config_edit(app: &mut App) {
-    use crate::ui::config_screen::{ConfigField, visible_config_items};
-    let Some(item) = visible_config_items(&app.config)
-        .get(app.config_selected)
-        .copied()
-    else {
+    use crate::ui::config_screen::{ConfigField, selected_config_item};
+    let Some(item) = selected_config_item(app) else {
         return;
     };
     let buffer = match item.field {
@@ -1667,6 +1465,9 @@ fn start_config_edit(app: &mut App) {
             .staging_directory
             .clone()
             .unwrap_or_default(),
+        field if ui::config_screen::number_range(field).is_some() => {
+            ui::config_screen::get_config_value(&app.config, field, &app.appearance)
+        }
         _ => return,
     };
     app.config_edit_cursor = buffer.chars().count();
@@ -1675,14 +1476,11 @@ fn start_config_edit(app: &mut App) {
 
 /// Write the edit buffer back to the appropriate config field.
 fn commit_config_edit(app: &mut App) {
-    use crate::ui::config_screen::{ConfigField, visible_config_items};
+    use crate::ui::config_screen::{ConfigField, selected_config_item};
     let Some(buf) = app.config_edit_buffer.clone() else {
         return;
     };
-    let Some(item) = visible_config_items(&app.config)
-        .get(app.config_selected)
-        .copied()
-    else {
+    let Some(item) = selected_config_item(app) else {
         return;
     };
     let value = buf.trim().to_string();
@@ -1697,7 +1495,6 @@ fn commit_config_edit(app: &mut App) {
         ConfigField::SubtitleLanguages => {
             app.config.tracks.preferred_subtitle_languages = parse_lang_list(&value);
         }
-        // Validated network fields.
         ConfigField::DaemonBindAddress => {
             if value.parse::<std::net::IpAddr>().is_err() {
                 app.set_timed_error(t(app.config.language, Msg::InvalidAddress), 5);
@@ -1706,15 +1503,11 @@ fn commit_config_edit(app: &mut App) {
             app.config.daemon.bind_address = value;
         }
         ConfigField::DaemonPort => {
-            let Ok(port) = value.parse::<u16>() else {
+            let Ok(port) = value.parse::<std::num::NonZeroU16>() else {
                 app.set_timed_error(t(app.config.language, Msg::InvalidPort), 5);
                 return;
             };
-            if port == 0 {
-                app.set_timed_error(t(app.config.language, Msg::InvalidPort), 5);
-                return;
-            }
-            app.config.daemon.port = port;
+            app.config.daemon.port = port.get();
         }
         // An empty browse root turns confinement off; an empty token is
         // regenerated when the daemon starts.
@@ -1728,10 +1521,56 @@ fn commit_config_edit(app: &mut App) {
         ConfigField::DiscStagingDirectory => {
             app.config.disc.staging_directory = (!value.is_empty()).then_some(value);
         }
-        _ => {}
+        field => {
+            if let Some((min, max)) = ui::config_screen::number_range(field)
+                && !set_typed_number(&mut app.config, field, &value, min..=max)
+            {
+                let message = if field == ConfigField::VmafThreshold {
+                    Msg::InvalidNumber
+                } else {
+                    Msg::InvalidWholeNumber
+                };
+                let message = t(app.config.language, message)
+                    .replace("{min}", &min.to_string())
+                    .replace("{max}", &max.to_string());
+                app.set_timed_error(&message, 5);
+                return;
+            }
+        }
     }
     app.config_edit_buffer = None;
     app.config_edit_cursor = 0;
+}
+
+/// Store the number typed for `field` if it is within `range`. Only the VMAF
+/// threshold takes decimals, after a point or a comma.
+fn set_typed_number(
+    config: &mut config::AppConfig,
+    field: ui::config_screen::ConfigField,
+    text: &str,
+    range: std::ops::RangeInclusive<u16>,
+) -> bool {
+    use crate::ui::config_screen::ConfigField;
+    if field == ConfigField::VmafThreshold {
+        let range = f64::from(*range.start())..=f64::from(*range.end());
+        let typed = text.replace(',', ".").parse::<f64>().ok();
+        // `-0` equals zero, so the range alone would accept it.
+        let Some(value) = typed.filter(|v| range.contains(v) && v.is_sign_positive()) else {
+            return false;
+        };
+        config.quality.vmaf_threshold = value;
+        return true;
+    }
+    let typed = text.parse().ok();
+    let Some(value) = typed.filter(|value| range.contains(value)) else {
+        return false;
+    };
+    if field == ConfigField::OpusBitratePerChannel {
+        config.audio.opus_bitrate_per_channel = value;
+    } else if let (Some(setting), Ok(value)) = (small_number_mut(config, field), value.try_into()) {
+        *setting = value;
+    }
+    true
 }
 
 fn config_byte_index(value: &str, cursor: usize) -> usize {
@@ -1782,54 +1621,12 @@ fn parse_lang_list(s: &str) -> Vec<String> {
         .collect()
 }
 
-/// Flip login autostart. Enabling saves the live config first, including a
-/// port just typed in Settings, and sets `daemon.enabled`. While attached,
-/// the daemon does both, and nothing is sent while it is unreachable.
-fn apply_autostart(app: &mut App, enable: bool) {
-    if app.is_attached() {
-        if !app.daemon_blocked() {
-            app.send_to_daemon(daemon::client::ClientRequest::ServiceSet(
-                serde_json::json!({"enabled": enable}),
-            ));
-        }
-        return;
-    }
-    let lang = app.config.language;
-    if !daemon::service::supported() {
-        app.set_timed_message(t(lang, Msg::DaemonServiceUnsupported), 5);
-        return;
-    }
-    if enable {
-        let previous = app.saved_config.clone();
-        if let Err(e) = enable_daemon_config(&mut app.config, &previous) {
-            app.set_timed_error(&format!("{}: {e}", t(lang, Msg::SaveFailed)), 5);
-            return;
-        }
-        app.saved_config = app.config.clone();
-        match daemon::service::install() {
-            Ok(outcome) => {
-                let mut msg = t(lang, Msg::DaemonServiceInstalled).to_string();
-                if outcome.still_starting {
-                    msg.push(' ');
-                    msg.push_str(t(lang, Msg::DaemonServiceStillStarting));
-                }
-                if outcome.linger_hint {
-                    msg.push(' ');
-                    msg.push_str(t(lang, Msg::DaemonServiceLingerHint));
-                }
-                app.set_timed_success(&msg, 8);
-            }
-            Err(e) => {
-                app.set_timed_error(&format!("{} {e}", t(lang, Msg::DaemonServiceFailed)), 5);
-            }
-        }
-    } else {
-        match daemon::service::uninstall_keep_running() {
-            Ok(()) => app.set_timed_success(t(lang, Msg::DaemonServiceUninstalled), 3),
-            Err(e) => {
-                app.set_timed_error(&format!("{} {e}", t(lang, Msg::DaemonServiceFailed)), 5);
-            }
-        }
+/// Login autostart is independent of opening the TUI.
+fn apply_autostart(app: &App, enable: bool) {
+    if !app.daemon_blocked() && !app.host_settings_read_only() {
+        app.send_to_daemon(daemon::client::ClientRequest::ServiceSet(
+            serde_json::json!({"enabled": enable}),
+        ));
     }
 }
 
@@ -1844,36 +1641,34 @@ fn adjust_config_value(app: &mut App, index: usize, increase: bool) {
         return;
     };
 
+    let (min, max) = ui::config_screen::number_range(field).unwrap_or_default();
     match field {
+        ConfigField::Theme => {
+            app.preview_appearance(|draft| draft.theme = draft.theme.cycle(increase));
+        }
+        ConfigField::Icons => {
+            app.preview_appearance(|draft| draft.icons = draft.icons.cycle(increase));
+        }
+        ConfigField::Borders => {
+            app.preview_appearance(|draft| draft.borders = draft.borders.toggle());
+        }
+        ConfigField::Motion => app.preview_appearance(|draft| draft.motion = !draft.motion),
         ConfigField::Language => {
-            app.config.language = if increase {
-                app.config.language.next()
-            } else {
-                app.config.language.prev()
-            };
+            app.config.language = app.config.language.cycle(increase);
         }
         ConfigField::Encoder => {
-            use crate::config::Encoder;
-            let encoders = [Encoder::SvtAv1, Encoder::Nvenc, Encoder::Qsv, Encoder::Amf];
+            let encoders = config::Encoder::ALL;
             let current = encoders
                 .iter()
                 .position(|e| *e == app.config.encoder)
                 .unwrap_or(0);
-            let next = if increase {
-                (current + 1) % encoders.len()
-            } else {
-                (current + encoders.len() - 1) % encoders.len()
-            };
-            app.config.encoder = encoders[next];
-            let count = ui::config_screen::visible_config_items(&app.config).len();
-            if app.config_selected >= count {
-                app.config_selected = count.saturating_sub(1);
-            }
+            app.config.encoder = utils::cycle(&encoders, current, increase);
+            app.clamp_settings_cursor();
         }
         ConfigField::VmafThreshold => {
             let delta = if increase { 1.0 } else { -1.0 };
             app.config.quality.vmaf_threshold =
-                (app.config.quality.vmaf_threshold + delta).clamp(0.0, 100.0);
+                (app.config.quality.vmaf_threshold + delta).clamp(min.into(), max.into());
         }
         ConfigField::VmafEnabled => {
             app.config.quality.vmaf_enabled = !app.config.quality.vmaf_enabled;
@@ -1883,19 +1678,18 @@ fn adjust_config_value(app: &mut App, index: usize, increase: bool) {
                 !app.config.quality.delete_source_on_success;
         }
         ConfigField::CrfMode => {
-            app.config.quality.crf_mode = if increase {
-                app.config.quality.crf_mode.next()
-            } else {
-                app.config.quality.crf_mode.prev()
-            };
+            app.config.quality.crf_mode = app.config.quality.crf_mode.cycle(increase);
         }
-        ConfigField::SvtPreset => {
-            if increase {
-                app.config.performance.svt_preset =
-                    app.config.performance.svt_preset.saturating_add(1).min(13);
-            } else {
-                app.config.performance.svt_preset =
-                    app.config.performance.svt_preset.saturating_sub(1);
+        ConfigField::SvtPreset
+        | ConfigField::VvcQp
+        | ConfigField::VvcPreset
+        | ConfigField::Preset(..) => {
+            if let Some(value) = small_number_mut(&mut app.config, field) {
+                if !increase {
+                    *value = value.saturating_sub(1);
+                } else if u16::from(*value) < max {
+                    *value += 1;
+                }
             }
         }
         ConfigField::NvencPreset => {
@@ -1904,12 +1698,8 @@ fn adjust_config_value(app: &mut App, index: usize, increase: bool) {
                 .iter()
                 .position(|p| *p == app.config.performance.nvenc_preset)
                 .unwrap_or(3); // default to p4 index
-            let next = if increase {
-                (current + 1) % presets.len()
-            } else {
-                (current + presets.len() - 1) % presets.len()
-            };
-            app.config.performance.nvenc_preset = presets[next].to_string();
+            app.config.performance.nvenc_preset =
+                utils::cycle(&presets, current, increase).to_string();
         }
         ConfigField::QualityPreset => cycle_quality_preset(app, increase),
         ConfigField::OutputContainer => {
@@ -1918,18 +1708,10 @@ fn adjust_config_value(app: &mut App, index: usize, increase: bool) {
                 .iter()
                 .position(|c| *c == app.config.output.container)
                 .unwrap_or(0);
-            let next = if increase {
-                (current + 1) % containers.len()
-            } else {
-                (current + containers.len() - 1) % containers.len()
-            };
-            app.config.output.container = containers[next].to_string();
+            app.config.output.container = utils::cycle(&containers, current, increase).to_string();
         }
         ConfigField::SameDirectory => {
             app.config.output.same_directory = !app.config.output.same_directory;
-        }
-        ConfigField::DaemonEnabled => {
-            app.config.daemon.enabled = !app.config.daemon.enabled;
         }
         ConfigField::DaemonAllowInsecureLan => {
             app.config.daemon.allow_insecure_lan = !app.config.daemon.allow_insecure_lan;
@@ -1941,22 +1723,16 @@ fn adjust_config_value(app: &mut App, index: usize, increase: bool) {
             apply_autostart(app, !daemon::service::installed());
         }
         ConfigField::AudioDefaultMode => {
-            app.config.audio.default_mode = if increase {
-                app.config.audio.default_mode.next()
-            } else {
-                app.config.audio.default_mode.prev()
-            };
+            app.config.audio.default_mode = app.config.audio.default_mode.cycle(increase);
         }
         ConfigField::OpusBitratePerChannel => {
-            use crate::config::AudioConfig;
             let current = app.config.audio.opus_bitrate_per_channel;
             let next = if increase {
                 current.saturating_add(8)
             } else {
                 current.saturating_sub(8)
             };
-            app.config.audio.opus_bitrate_per_channel =
-                next.clamp(AudioConfig::MIN_PER_CHANNEL, AudioConfig::MAX_PER_CHANNEL);
+            app.config.audio.opus_bitrate_per_channel = next.clamp(min, max);
         }
         ConfigField::SkipAlreadyOpus => {
             app.config.audio.skip_already_opus = !app.config.audio.skip_already_opus;
@@ -1982,10 +1758,6 @@ fn adjust_config_value(app: &mut App, index: usize, increase: bool) {
         ConfigField::SelectAllFallback => {
             app.config.tracks.select_all_fallback = !app.config.tracks.select_all_fallback;
         }
-        ConfigField::Preset(tier, metric) => {
-            let preset = preset_for_tier_mut(&mut app.config.presets, tier);
-            adjust_preset_value(preset, metric, increase);
-        }
         // Text fields are edited via Enter, not ← →
         ConfigField::OutputSuffix
         | ConfigField::OutputDirectory
@@ -2002,23 +1774,19 @@ fn adjust_config_value(app: &mut App, index: usize, increase: bool) {
 
 /// Cycle the overall quality preset and apply its per-tier values.
 ///
-/// `Low`/`Medium`/`High` overwrite the per-tier presets; `Custom` keeps the
-/// user's own values. Toggling visibility of the RF rows can shrink the list,
-/// and the selection index is clamped afterward.
+/// `Low`/`Medium`/`High` overwrite the per-tier presets; `Custom` brings back
+/// the values it had when it was last left. Toggling visibility of the RF rows
+/// can shrink the list, and the selection index is clamped afterward.
 fn cycle_quality_preset(app: &mut App, increase: bool) {
-    let next = if increase {
-        app.config.quality_preset.next()
-    } else {
-        app.config.quality_preset.prev()
-    };
+    if app.config.quality_preset == config::QualityPreset::Custom {
+        app.custom_presets = Some(app.config.presets.clone());
+    }
+    let next = app.config.quality_preset.cycle(increase);
     app.config.quality_preset = next;
-    if let Some(presets) = next.presets() {
+    if let Some(presets) = next.presets().or_else(|| app.custom_presets.take()) {
         app.config.presets = presets;
     }
-    let count = ui::config_screen::visible_config_items(&app.config).len();
-    if app.config_selected >= count {
-        app.config_selected = count.saturating_sub(1);
-    }
+    app.clamp_settings_cursor();
 }
 
 /// Select the mutable preset for a resolution tier.
@@ -2039,24 +1807,28 @@ fn preset_for_tier_mut(
     }
 }
 
-fn adjust_preset_value(
-    preset: &mut config::EncodingPreset,
-    metric: ui::config_screen::PresetMetric,
-    increase: bool,
-) {
-    use crate::ui::config_screen::PresetMetric;
-    let (value, maximum) = match metric {
-        PresetMetric::Crf => (&mut preset.crf, config::Encoder::SvtAv1.max_quality()),
-        PresetMetric::FilmGrain => (&mut preset.film_grain, 50),
-        PresetMetric::NvencCq => (&mut preset.nvenc_cq, config::Encoder::Nvenc.max_quality()),
-        PresetMetric::QsvQuality => (&mut preset.qsv_quality, config::Encoder::Qsv.max_quality()),
-        PresetMetric::AmfQuality => (&mut preset.amf_quality, config::Encoder::Amf.max_quality()),
+/// The one-byte number behind `field`: an encoder's own setting or a per-tier
+/// value.
+fn small_number_mut(
+    config: &mut config::AppConfig,
+    field: ui::config_screen::ConfigField,
+) -> Option<&mut u8> {
+    use crate::ui::config_screen::{ConfigField, PresetMetric};
+    let (tier, metric) = match field {
+        ConfigField::SvtPreset => return Some(&mut config.performance.svt_preset),
+        ConfigField::VvcQp => return Some(&mut config.vvc.qp),
+        ConfigField::VvcPreset => return Some(&mut config.vvc.preset),
+        ConfigField::Preset(tier, metric) => (tier, metric),
+        _ => return None,
     };
-    if increase {
-        *value = value.saturating_add(1).min(maximum);
-    } else {
-        *value = value.saturating_sub(1);
-    }
+    let preset = preset_for_tier_mut(&mut config.presets, tier);
+    Some(match metric {
+        PresetMetric::Crf => &mut preset.crf,
+        PresetMetric::FilmGrain => &mut preset.film_grain,
+        PresetMetric::NvencCq => &mut preset.nvenc_cq,
+        PresetMetric::QsvQuality => &mut preset.qsv_quality,
+        PresetMetric::AmfQuality => &mut preset.amf_quality,
+    })
 }
 
 #[cfg(test)]
@@ -2094,10 +1866,72 @@ mod tests {
         events.send(daemon::client::ClientEvent::Reachable).unwrap();
         app.process_client_events();
 
-        let app::Backend::Remote(remote) = &app.backend else {
-            panic!("not attached");
-        };
+        let remote = &app.session;
         assert!(remote.reachable);
+    }
+
+    #[test]
+    fn cycling_the_quality_preset_brings_custom_values_back() {
+        for forward in [true, false] {
+            let mut app = app::tests::empty_app();
+            app.config.quality_preset = config::QualityPreset::Custom;
+            app.config.presets.uhd.crf = 41;
+            let custom = app.config.presets.clone();
+            for _ in 0..3 {
+                cycle_quality_preset(&mut app, forward);
+                assert_ne!(app.config.presets, custom);
+            }
+            cycle_quality_preset(&mut app, forward);
+            assert_eq!(app.config.quality_preset, config::QualityPreset::Custom);
+            assert_eq!(app.config.presets, custom);
+        }
+    }
+
+    #[test]
+    fn custom_values_set_aside_before_a_save_survive_a_later_discard() {
+        use daemon::client::{ClientEvent, RequestKind};
+        let (mut app, _sent, events) = app::tests::attached_app();
+        app.config.quality_preset = config::QualityPreset::Custom;
+        app.config.presets.uhd.crf = 41;
+        let custom = app.config.presets.clone();
+        cycle_quality_preset(&mut app, false);
+        save_config(&mut app);
+        events
+            .send(ClientEvent::Reply {
+                request: RequestKind::SettingsSet,
+                result: Ok(serde_json::to_value(&app.config).unwrap()),
+            })
+            .unwrap();
+        app.process_client_events();
+        assert_eq!(app.saved_config.quality_preset, config::QualityPreset::High);
+
+        // Values changed since that save go; the ones it set aside stay.
+        cycle_quality_preset(&mut app, true);
+        app.config.presets.uhd.crf = 30;
+        cycle_quality_preset(&mut app, true);
+        app.discard_settings();
+        cycle_quality_preset(&mut app, true);
+
+        assert_eq!(app.config.quality_preset, config::QualityPreset::Custom);
+        assert_eq!(app.config.presets, custom);
+    }
+
+    #[test]
+    fn discarded_custom_values_do_not_come_back() {
+        let mut app = app::tests::empty_app();
+        app.config.quality_preset = config::QualityPreset::High;
+        app.config.presets = config::EncodingPresetsConfig::high();
+        app.saved_config = app.config.clone();
+        cycle_quality_preset(&mut app, true);
+        assert_eq!(app.config.quality_preset, config::QualityPreset::Custom);
+        app.config.presets.uhd.crf = 41;
+        cycle_quality_preset(&mut app, true);
+
+        app.discard_settings();
+        cycle_quality_preset(&mut app, true);
+
+        assert_eq!(app.config.quality_preset, config::QualityPreset::Custom);
+        assert_eq!(app.config.presets, config::EncodingPresetsConfig::high());
     }
 
     /// An attached app on the Queue with two Ready jobs.
@@ -2112,6 +1946,22 @@ mod tests {
             job.status = crate::queue::JobStatus::Ready;
         }
         (app, sent, events)
+    }
+
+    #[test]
+    fn queue_enter_skips_ready_jobs_but_t_edits_them() {
+        let (mut app, _, _) = attached_on_ready_queue();
+        app.encoding_active = false;
+        app.queue.jobs[1].status = crate::queue::JobStatus::AwaitingConfig;
+        handle_key(&mut app, KeyCode::Enter);
+        assert_eq!(app.current_screen, Screen::TrackConfig);
+        assert_eq!(app.queue.config_job_index, 1);
+
+        app.navigate_to_queue();
+        handle_key(&mut app, KeyCode::Up);
+        handle_key(&mut app, KeyCode::Char('t'));
+        assert_eq!(app.current_screen, Screen::TrackConfig);
+        assert_eq!(app.queue.config_job_index, 0);
     }
 
     #[test]
@@ -2211,9 +2061,7 @@ mod tests {
             job.status = crate::queue::JobStatus::Ready;
         }
         app.queue_cursor = 1;
-        let app::Backend::Remote(remote) = &app.backend else {
-            panic!("not attached");
-        };
+        let remote = &app.session;
         let id = remote.ids[1];
         events
             .send(daemon::client::ClientEvent::Unreachable("refused".into()))
@@ -2257,16 +2105,73 @@ mod tests {
     }
 
     #[test]
+    fn theme_preview_is_local_until_saved_and_can_be_discarded() {
+        use config::appearance::Appearance;
+        use ui::{config_screen::ConfigField, theme::Theme};
+        let (mut app, sent, _events) = read_only_attached_app();
+        let (other, _, _) = app::tests::attached_app();
+        let config = app.config.clone();
+        let jobs = app.session.ids.clone();
+        let initial = app.palette;
+        select_config_row(&mut app, ConfigField::Theme);
+        handle_key(&mut app, KeyCode::Char('h'));
+        assert_eq!(app.appearance.theme, Theme::TerminalDefault);
+        handle_key(&mut app, KeyCode::Char('l'));
+        assert!(!app.config_is_dirty());
+        handle_key(&mut app, KeyCode::Right);
+        assert_eq!(app.appearance.theme, Theme::CatppuccinMocha);
+        assert!(app.config_is_dirty());
+        assert!(!Appearance::path().exists());
+        handle_key(&mut app, KeyCode::Char('d'));
+        assert_eq!(app.current_screen, Screen::Dependencies);
+        handle_key(&mut app, KeyCode::Esc);
+        assert_eq!(app.current_screen, Screen::Configuration);
+        handle_key(&mut app, KeyCode::Esc);
+        assert!(matches!(
+            app.confirm_dialog,
+            Some((ConfirmAction::DiscardConfigChanges, false))
+        ));
+        handle_key(&mut app, KeyCode::Char('n'));
+        assert_eq!(app.appearance.theme, Theme::CatppuccinMocha);
+        handle_key(&mut app, KeyCode::Char('s'));
+        assert!(!app.config_is_dirty());
+        assert_eq!(Appearance::load().unwrap().theme, Theme::CatppuccinMocha);
+        assert_eq!(other.appearance.theme, Theme::TokyoNight);
+        assert_eq!(other.palette, initial);
+        let (reopened, _, _) = app::tests::attached_app();
+        assert_eq!(reopened.appearance.theme, Theme::CatppuccinMocha);
+        assert_eq!(reopened.palette, app.palette);
+        handle_key(&mut app, KeyCode::Left);
+        app.encoding_active = true;
+        handle_key(&mut app, KeyCode::Char('q'));
+        assert!(matches!(
+            app.confirm_dialog,
+            Some((ConfirmAction::ExitApp, false))
+        ));
+        handle_key(&mut app, KeyCode::Esc);
+        handle_key(&mut app, KeyCode::Esc);
+        handle_key(&mut app, KeyCode::Char('y'));
+        assert_eq!(app.current_screen, Screen::Home);
+        assert_eq!(app.appearance.theme, Theme::CatppuccinMocha);
+        assert_eq!(app.palette, reopened.palette);
+        assert!(!app.config_is_dirty());
+        assert_eq!(app.config, config);
+        assert_eq!(app.session.ids, jobs);
+        assert!(matches!(
+            sent.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Empty)
+        ));
+    }
+
+    #[test]
     fn host_rows_are_read_only_for_a_remote_attach() {
         use ui::config_screen::ConfigField;
         let (mut app, sent, _events) = read_only_attached_app();
         let port = app.config.daemon.port;
-        let enabled = app.config.daemon.enabled;
 
         select_config_row(&mut app, ConfigField::DaemonPort);
         handle_key(&mut app, KeyCode::Enter);
         assert!(app.config_edit_buffer.is_none());
-        select_config_row(&mut app, ConfigField::DaemonEnabled);
         handle_key(&mut app, KeyCode::Right);
         select_config_row(&mut app, ConfigField::DiscStagingDirectory);
         handle_key(&mut app, KeyCode::Char('b'));
@@ -2275,7 +2180,6 @@ mod tests {
         assert_eq!(app.current_screen, Screen::Configuration);
         assert!(app.config_edit_buffer.is_none());
         assert_eq!(app.config.daemon.port, port);
-        assert_eq!(app.config.daemon.enabled, enabled);
         assert!(sent.try_recv().is_err());
 
         let language = app.config.language;
@@ -2291,12 +2195,12 @@ mod tests {
     fn host_rows_stay_editable_for_a_local_attach() {
         let (mut app, _sent, _events) = app::tests::attached_app();
         app.current_screen = Screen::Configuration;
-        let enabled = app.config.daemon.enabled;
-
-        select_config_row(&mut app, ui::config_screen::ConfigField::DaemonEnabled);
-        handle_key(&mut app, KeyCode::Right);
-
-        assert_eq!(app.config.daemon.enabled, !enabled);
+        select_config_row(&mut app, ui::config_screen::ConfigField::DaemonPort);
+        handle_key(&mut app, KeyCode::Enter);
+        assert!(app.config_edit_buffer.is_some());
+        app.config_edit_buffer = Some("9234".to_owned());
+        handle_key(&mut app, KeyCode::Enter);
+        assert_eq!(app.config.daemon.port, 9234);
     }
 
     #[test]
@@ -2375,10 +2279,10 @@ mod tests {
 
     #[test]
     fn autostart_while_attached_asks_the_daemon() {
-        let (mut app, sent, _events) = app::tests::attached_app();
+        let (app, sent, _events) = app::tests::attached_app();
 
-        apply_autostart(&mut app, true);
-        apply_autostart(&mut app, false);
+        apply_autostart(&app, true);
+        apply_autostart(&app, false);
 
         assert_eq!(
             sent.try_iter().collect::<Vec<_>>(),
@@ -2398,7 +2302,7 @@ mod tests {
             .unwrap();
         app.process_client_events();
 
-        apply_autostart(&mut app, true);
+        apply_autostart(&app, true);
 
         assert!(sent.try_recv().is_err());
     }
@@ -2418,7 +2322,7 @@ mod tests {
 
     #[test]
     fn quitting_while_attached_does_not_ask_or_kill() {
-        let (mut app, _sent, _events) = app::tests::attached_app();
+        let (mut app, sent, _events) = app::tests::attached_app();
         app.encoding_active = true;
         app.navigate_to_queue();
 
@@ -2426,13 +2330,7 @@ mod tests {
 
         assert!(app.confirm_dialog.is_none());
         assert!(app.should_quit);
-        let none = ExitCleanup {
-            kill_children: false,
-            discard_rips: false,
-        };
-        assert_eq!(quit_cleanup(&app, false), Some(none));
-        assert_eq!(quit_cleanup(&app, true), Some(none));
-        assert_eq!(error_cleanup(&app), none);
+        assert!(sent.try_recv().is_err());
     }
 
     #[test]
@@ -2449,51 +2347,15 @@ mod tests {
     }
 
     #[test]
-    fn quitting_an_idle_attached_app_still_asks() {
-        let (mut app, _sent, _events) = app::tests::attached_app();
-        for job in &mut app.queue.jobs {
-            job.status = crate::queue::JobStatus::Done;
-        }
-
-        handle_key(&mut app, KeyCode::Char('q'));
-
-        assert!(matches!(
-            app.confirm_dialog,
-            Some((ConfirmAction::ExitApp, false))
-        ));
-        assert!(!app.should_quit);
-    }
-
-    #[test]
-    fn a_local_quit_cleans_up_after_its_work() {
-        let mut app = App::new();
-        let all = ExitCleanup {
-            kill_children: true,
-            discard_rips: true,
-        };
-        assert_eq!(
-            quit_cleanup(&app, false),
-            Some(ExitCleanup {
-                kill_children: false,
-                discard_rips: true,
-            })
-        );
-        assert_eq!(error_cleanup(&app), all);
-
-        app.encoding_active = true;
-
-        assert_eq!(quit_cleanup(&app, false), None);
-        assert_eq!(quit_cleanup(&app, true), Some(all));
-    }
-
-    #[test]
     fn an_unreachable_daemon_still_answers_the_exit_confirmation() {
         let (mut app, sent, events) = app::tests::attached_app();
         events
             .send(daemon::client::ClientEvent::Unreachable("refused".into()))
             .unwrap();
         app.process_client_events();
+        app.config.output.suffix = "_x".into();
         handle_key(&mut app, KeyCode::Char('q'));
+        assert!(!app.should_quit);
 
         handle_key(&mut app, KeyCode::Char('y'));
 
@@ -2524,30 +2386,18 @@ mod tests {
     }
 
     #[test]
-    fn quitting_locally_still_asks() {
-        let mut app = App::new();
-
-        handle_key(&mut app, KeyCode::Char('q'));
-
-        assert!(matches!(
-            app.confirm_dialog,
-            Some((ConfirmAction::ExitApp, false))
-        ));
-        assert!(!app.should_quit);
-    }
-
-    #[test]
     fn quitting_while_attached_keeps_the_daemon_rips() {
         let root = std::env::temp_dir().join(format!("av1c-attached-quit-{}", std::process::id()));
         let file = disc::staging::staged_rip(&root, u32::MAX);
         let (mut app, _sent, _events) = app::tests::attached_app();
         app.config.disc.staging_directory = Some(root.to_string_lossy().into_owned());
+        app.saved_config = app.config.clone();
         app.queue.jobs[0].path.clone_from(&file);
         app.queue.jobs[0].temporary = true;
-        app.should_quit = true;
-
-        assert!(try_finish_quit(&app, true));
-        shutdown_after_error(&app);
+        app.encoding_active = true;
+        app.request_exit();
+        assert!(app.should_quit);
+        drop(app);
 
         assert!(file.exists());
         let _ = std::fs::remove_dir_all(root);
@@ -2555,7 +2405,7 @@ mod tests {
 
     #[test]
     fn the_home_cursor_stops_on_the_last_menu_entry() {
-        let mut app = App::new();
+        let mut app = app::tests::empty_app();
         for _ in 0..ui::home::MENU_ITEMS + 2 {
             handle_home_key(&mut app, KeyCode::Down);
         }
@@ -2642,30 +2492,14 @@ mod tests {
         assert!(!err.contains("Did you mean"), "{err}");
     }
 
-    /// A missing output directory blocks a save only when the save changes it.
     #[test]
-    fn an_unchanged_missing_output_directory_does_not_block_saving() {
-        let mut config = config::AppConfig::default();
-        config.output.same_directory = false;
-        config.output.output_directory = Some(
-            std::env::temp_dir()
-                .join(format!("av1c_missing_output_{}", std::process::id()))
-                .to_string_lossy()
-                .into_owned(),
-        );
-        let previous = config.clone();
-        assert!(validate_and_save_config(&mut config.clone(), &previous).is_ok());
-        assert!(validate_and_save_config(&mut config, &config::AppConfig::default()).is_err());
-    }
-
-    #[test]
-    fn enabling_the_daemon_refuses_an_unreadable_config_and_leaves_it_alone() {
+    fn starting_the_daemon_refuses_an_unreadable_config_and_leaves_it_alone() {
         let path = config::AppConfig::config_path();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let corrupt = b"[daemon\nenabled = tru\n";
         std::fs::write(&path, corrupt).unwrap();
 
-        let error = enable_daemon_on_disk().unwrap_err();
+        let error = config::AppConfig::load_for_daemon().unwrap_err();
 
         assert!(
             error.starts_with(t(
@@ -2677,42 +2511,39 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), corrupt);
         assert!(!path.with_extension("toml.bak").exists());
 
-        // A readable file is enabled and saved.
         std::fs::remove_file(&path).unwrap();
-        let (saved, generated) = enable_daemon_on_disk().unwrap();
-        assert!(saved.daemon.enabled);
-        assert!(generated);
-        assert!(config::AppConfig::load_existing().daemon.enabled);
+        assert_eq!(
+            config::AppConfig::load_for_daemon().unwrap(),
+            (config::AppConfig::default(), None)
+        );
+        assert!(!path.exists());
     }
 
     #[test]
-    fn enabling_the_daemon_with_an_invalid_browse_root_saves_nothing() {
-        let on_disk = || std::fs::read(config::AppConfig::config_path()).ok();
-        let mut config = config::AppConfig::load();
-        config.daemon.enabled = false;
-        let previous = config.clone();
-        let before = on_disk();
-        assert!(before.is_some());
+    fn starting_the_daemon_with_an_invalid_browse_root_saves_nothing() {
+        let on_disk = || std::fs::read(config::AppConfig::config_path()).unwrap();
+        let mut config = config::AppConfig::default();
         let missing = std::env::temp_dir()
             .join(format!("av1c_no_such_root_{}", std::process::id()))
             .to_string_lossy()
             .into_owned();
         config.daemon.browse_root.clone_from(&missing);
 
-        let result = enable_daemon_config(&mut config, &previous);
+        config.save().unwrap();
+        let before = on_disk();
+        let result = config.resolved_browse_root();
 
         assert_eq!(
             result,
             Err(t(config.language, Msg::BrowseRootInvalid).to_string())
         );
         assert_eq!(on_disk(), before);
-        assert!(!config.daemon.enabled);
         assert_eq!(config.daemon.browse_root, missing);
     }
 
     #[test]
     fn config_editor_changes_unicode_at_character_boundaries() {
-        let mut app = App::new();
+        let mut app = app::tests::empty_app();
         app.config_edit_buffer = Some("åb".to_string());
         app.config_edit_cursor = 1;
 
@@ -2728,7 +2559,7 @@ mod tests {
     fn invalid_daemon_port_stays_in_the_editor() {
         use crate::ui::config_screen::{ConfigField, visible_config_items};
 
-        let mut app = App::new();
+        let mut app = app::tests::empty_app();
         let original = app.config.daemon.port;
         app.config_selected = visible_config_items(&app.config)
             .iter()
@@ -2744,13 +2575,330 @@ mod tests {
         assert_eq!(app.message_kind, app::MessageKind::Error);
     }
 
+    /// Settings with custom SVT-AV1 values and the cursor on `field`.
+    fn settings_on(field: ui::config_screen::ConfigField) -> App {
+        use ui::config_screen::{ConfigField, PresetMetric};
+        let mut app = app::tests::empty_app();
+        app.clear_message();
+        app.current_screen = Screen::Configuration;
+        app.config.quality_preset = config::QualityPreset::Custom;
+        app.config.encoder = match field {
+            ConfigField::Preset(_, PresetMetric::NvencCq) => config::Encoder::Nvenc,
+            ConfigField::Preset(_, PresetMetric::QsvQuality) => config::Encoder::Qsv,
+            ConfigField::Preset(_, PresetMetric::AmfQuality) => config::Encoder::Amf,
+            ConfigField::VvcQp | ConfigField::VvcPreset => config::Encoder::Vvenc,
+            _ => config::Encoder::SvtAv1,
+        };
+        select_config_row(&mut app, field);
+        app
+    }
+
+    /// Opens the editor, replaces its text with `text` and presses Enter.
+    fn type_value(app: &mut App, text: &str) {
+        handle_key(app, KeyCode::Enter);
+        for _ in 0..app.config_edit_cursor {
+            handle_key(app, KeyCode::Backspace);
+        }
+        for character in text.chars() {
+            handle_key(app, KeyCode::Char(character));
+        }
+        handle_key(app, KeyCode::Enter);
+    }
+
+    #[test]
+    fn a_typed_threshold_accepts_a_decimal_point_or_comma() {
+        for text in ["93.25", "93,25", " 93.25 "] {
+            let mut app = settings_on(ui::config_screen::ConfigField::VmafThreshold);
+            type_value(&mut app, text);
+            assert_eq!(app.config_edit_buffer, None, "{text}");
+            assert!((app.config.quality.vmaf_threshold - 93.25).abs() < f64::EPSILON);
+            // The editor starts from the current value.
+            handle_key(&mut app, KeyCode::Enter);
+            assert_eq!(app.config_edit_buffer.as_deref(), Some("93.25"));
+        }
+    }
+
+    #[test]
+    fn an_invalid_number_stays_in_the_editor() {
+        use ui::config_screen::{ConfigField, PresetMetric, PresetTier};
+        let crf = ConfigField::Preset(PresetTier::Uhd, PresetMetric::Crf);
+        for (field, texts, max) in [
+            (
+                ConfigField::VmafThreshold,
+                &["", "NaN", "inf", "-1", "-0", "-0.0", "100.5", "9.3.2"][..],
+                "100",
+            ),
+            (ConfigField::SvtPreset, &["", "14", "4.5", "-1"], "13"),
+            (ConfigField::VvcQp, &["64", "-1"], "63"),
+            (ConfigField::VvcPreset, &["5"], "4"),
+            (ConfigField::OpusBitratePerChannel, &["15", "257"], "256"),
+            (crf, &["64", "300", "99999"], "63"),
+        ] {
+            for text in texts {
+                let mut app = settings_on(field);
+                let before = app.config.clone();
+                type_value(&mut app, text);
+                assert_eq!(app.config, before, "{text}");
+                assert_eq!(app.config_edit_buffer.as_deref(), Some(*text));
+                assert_eq!(app.message_kind, app::MessageKind::Error);
+                let message = app.message.clone().unwrap();
+                assert!(message.contains(max), "{message}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_rejected_number_says_when_it_must_be_whole() {
+        use ui::config_screen::ConfigField;
+        for lang in crate::i18n::Language::ALL {
+            for (field, text, expected, range) in [
+                (
+                    ConfigField::SvtPreset,
+                    "4.5",
+                    Msg::InvalidWholeNumber,
+                    ["0", "13"],
+                ),
+                (
+                    ConfigField::VmafThreshold,
+                    "101",
+                    Msg::InvalidNumber,
+                    ["0", "100"],
+                ),
+            ] {
+                let mut app = settings_on(field);
+                app.config.language = lang;
+                type_value(&mut app, text);
+                let expected = t(lang, expected)
+                    .replace("{min}", range[0])
+                    .replace("{max}", range[1]);
+                assert_eq!(app.message.as_deref(), Some(expected.as_str()), "{lang:?}");
+            }
+            assert_ne!(
+                t(lang, Msg::InvalidWholeNumber),
+                t(lang, Msg::InvalidNumber)
+            );
+        }
+    }
+
+    #[test]
+    fn typed_numbers_reach_both_ends_of_their_range() {
+        type Read = fn(&config::AppConfig) -> u16;
+        use ui::config_screen::{ConfigField, PresetMetric, PresetTier};
+        let preset = |metric| ConfigField::Preset(PresetTier::UhdHdr, metric);
+        let quality = |encoder: config::Encoder| u16::from(encoder.max_quality());
+        let cases: [(ConfigField, u16, u16, Read); 7] = [
+            (ConfigField::SvtPreset, 0, 13, |config| {
+                config.performance.svt_preset.into()
+            }),
+            (ConfigField::OpusBitratePerChannel, 16, 256, |config| {
+                config.audio.opus_bitrate_per_channel
+            }),
+            (
+                preset(PresetMetric::Crf),
+                0,
+                quality(config::Encoder::SvtAv1),
+                |config| config.presets.uhd_hdr.crf.into(),
+            ),
+            (preset(PresetMetric::FilmGrain), 0, 50, |config| {
+                config.presets.uhd_hdr.film_grain.into()
+            }),
+            (
+                preset(PresetMetric::NvencCq),
+                0,
+                quality(config::Encoder::Nvenc),
+                |config| config.presets.uhd_hdr.nvenc_cq.into(),
+            ),
+            (
+                preset(PresetMetric::QsvQuality),
+                0,
+                quality(config::Encoder::Qsv),
+                |config| config.presets.uhd_hdr.qsv_quality.into(),
+            ),
+            (
+                preset(PresetMetric::AmfQuality),
+                0,
+                quality(config::Encoder::Amf),
+                |config| config.presets.uhd_hdr.amf_quality.into(),
+            ),
+        ];
+        for (field, min, max, read) in cases {
+            let mut app = settings_on(field);
+            for value in [min, max, min + 1] {
+                type_value(&mut app, &value.to_string());
+                assert_eq!(app.config_edit_buffer, None, "{field:?} {value}");
+                assert_eq!(read(&app.config), value, "{field:?}");
+            }
+            // The arrows stop at the same ends.
+            for (value, key) in [(min, KeyCode::Left), (max, KeyCode::Right)] {
+                type_value(&mut app, &value.to_string());
+                handle_key(&mut app, key);
+                assert_eq!(read(&app.config), value, "{field:?}");
+            }
+        }
+        let mut app = settings_on(ConfigField::VmafThreshold);
+        for (text, value) in [("0", 0.0), ("100", 100.0)] {
+            type_value(&mut app, text);
+            assert!((app.config.quality.vmaf_threshold - value).abs() < f64::EPSILON);
+        }
+    }
+
+    #[test]
+    fn changing_the_encoder_keeps_every_encoders_values() {
+        use ui::config_screen::ConfigField;
+        let mut app = settings_on(ConfigField::Encoder);
+        app.config.performance.svt_preset = 2;
+        app.config.performance.nvenc_preset = "p6".into();
+        let uhd = &mut app.config.presets.uhd;
+        uhd.crf = 41;
+        uhd.film_grain = 7;
+        uhd.nvenc_cq = 33;
+        uhd.qsv_quality = 17;
+        uhd.amf_quality = 19;
+        let before = app.config.clone();
+        for _ in config::Encoder::ALL {
+            handle_key(&mut app, KeyCode::Right);
+            assert_eq!(app.config.presets, before.presets);
+            assert_eq!(app.config.performance, before.performance);
+        }
+        assert_eq!(app.config, before, "back at the first encoder");
+    }
+
+    #[test]
+    fn a_late_save_reply_leaves_the_row_being_typed_in_place() {
+        use ui::config_screen::{ConfigField, PresetMetric, PresetTier, selected_config_item};
+        let (mut app, _sent, events) = app::tests::attached_app();
+        app.current_screen = Screen::Configuration;
+        app.config.quality_preset = config::QualityPreset::Custom;
+        app.saved_config.clone_from(&app.config);
+        select_config_row(&mut app, ConfigField::Encoder);
+        handle_key(&mut app, KeyCode::Right);
+        let submitted = app.config.clone();
+        handle_key(&mut app, KeyCode::Char('s'));
+        app.discard_settings();
+        let grain = ConfigField::Preset(PresetTier::Sd, PresetMetric::FilmGrain);
+        select_config_row(&mut app, grain);
+        handle_key(&mut app, KeyCode::Enter);
+
+        events
+            .send(daemon::client::ClientEvent::Reply {
+                request: daemon::client::RequestKind::SettingsSet,
+                result: Ok(serde_json::to_value(&submitted).unwrap()),
+            })
+            .unwrap();
+        app.process_client_events();
+
+        assert_eq!(selected_config_item(&app).unwrap().field, grain);
+        assert_eq!(app.config_edit_buffer.as_deref(), Some("0"));
+        for key in [KeyCode::Backspace, KeyCode::Char('9'), KeyCode::Enter] {
+            handle_key(&mut app, key);
+        }
+        assert_eq!(app.config.presets.sd.film_grain, 9);
+        assert_eq!(
+            app.config.presets.hd.nvenc_cq,
+            submitted.presets.hd.nvenc_cq
+        );
+        // The daemon stored the other encoder, so this draft is unsaved.
+        assert_eq!(app.saved_config, submitted);
+        assert!(app.config_is_dirty());
+    }
+
+    #[test]
+    fn tab_visits_every_section_once_and_wraps() {
+        use ui::config_screen::{ConfigField, visible_config_items};
+        for encoder in [config::Encoder::SvtAv1, config::Encoder::Qsv] {
+            let mut app = settings_on(ConfigField::Language);
+            app.config.encoder = encoder;
+            let mut firsts = vec![
+                ConfigField::Language,
+                ConfigField::Theme,
+                ConfigField::SvtPreset,
+                ConfigField::QualityPreset,
+                match encoder {
+                    config::Encoder::Qsv => ConfigField::Preset(
+                        ui::config_screen::PresetTier::Sd,
+                        ui::config_screen::PresetMetric::QsvQuality,
+                    ),
+                    _ => ConfigField::Preset(
+                        ui::config_screen::PresetTier::Sd,
+                        ui::config_screen::PresetMetric::Crf,
+                    ),
+                },
+                ConfigField::OutputSuffix,
+                ConfigField::AudioLanguages,
+                ConfigField::AudioDefaultMode,
+                ConfigField::VideoCrop,
+                ConfigField::DaemonBindAddress,
+                ConfigField::DiscMakemkvconPath,
+            ];
+            if encoder == config::Encoder::Qsv {
+                firsts.retain(|field| *field != ConfigField::SvtPreset);
+            }
+            let field = |app: &App| visible_config_items(&app.config)[app.config_selected].field;
+            let mut seen = Vec::new();
+            for _ in 0..firsts.len() {
+                seen.push(field(&app));
+                handle_key(&mut app, KeyCode::Tab);
+            }
+            assert_eq!(seen, firsts);
+            assert_eq!(app.config_selected, 0);
+            for expected in firsts.iter().rev() {
+                handle_key(&mut app, KeyCode::BackTab);
+                assert_eq!(field(&app), *expected);
+            }
+        }
+    }
+
+    #[test]
+    fn shift_tab_from_mid_section_goes_to_the_previous_one() {
+        use ui::config_screen::{ConfigField, visible_config_items};
+        let mut app = settings_on(ConfigField::VmafThreshold);
+        handle_key(&mut app, KeyCode::BackTab);
+        let selected = visible_config_items(&app.config)[app.config_selected].field;
+        assert_eq!(selected, ConfigField::SvtPreset);
+    }
+
+    #[test]
+    fn section_keys_work_while_the_daemon_is_unreachable() {
+        use ui::config_screen::{ConfigField, visible_config_items};
+        let mut app = settings_on(ConfigField::VmafThreshold);
+        app.session.reachable = false;
+        let start = app.config_selected;
+        let last = visible_config_items(&app.config).len() - 1;
+        for key in [KeyCode::Tab, KeyCode::BackTab] {
+            app.config_selected = start;
+            handle_key(&mut app, key);
+            assert_ne!(app.config_selected, start, "{key:?}");
+        }
+        handle_key(&mut app, KeyCode::End);
+        assert_eq!(app.config_selected, last);
+        handle_key(&mut app, KeyCode::Home);
+        assert_eq!(app.config_selected, 0);
+        // A number cannot be opened for editing meanwhile.
+        app.config_selected = start;
+        handle_key(&mut app, KeyCode::Enter);
+        assert_eq!(app.config_edit_buffer, None);
+    }
+
+    #[test]
+    fn tab_is_ignored_while_editing() {
+        let mut app = settings_on(ui::config_screen::ConfigField::OutputSuffix);
+        handle_key(&mut app, KeyCode::Enter);
+        let (row, text) = (app.config_selected, app.config_edit_buffer.clone());
+        assert!(text.is_some());
+        for key in [KeyCode::Tab, KeyCode::BackTab] {
+            handle_key(&mut app, key);
+            assert_eq!(app.config_selected, row);
+            assert_eq!(app.config_edit_buffer, text);
+        }
+    }
+
     /// ← → cycles the output container through the supported set, wrapping
     /// at both ends.
     #[test]
     fn output_container_cycles_through_supported_containers() {
         use crate::ui::config_screen::{ConfigField, visible_config_items};
 
-        let mut app = App::new();
+        let mut app = app::tests::empty_app();
         app.config.output.container = "mkv".to_string();
         let index = visible_config_items(&app.config)
             .iter()
@@ -2789,7 +2937,7 @@ mod tests {
 
     #[test]
     fn confirm_arrows_select_the_button_in_their_direction() {
-        let mut app = App::new();
+        let mut app = app::tests::empty_app();
         app.confirm_dialog = Some((ConfirmAction::ExitApp, false));
 
         handle_confirm_dialog_key(&mut app, KeyCode::Left);
@@ -2799,40 +2947,38 @@ mod tests {
     }
 
     #[test]
-    fn confirming_cancel_encoding_sets_the_cancel_flag() {
-        let mut app = App::new();
+    fn confirming_cancel_encoding_sends_a_cancel_request() {
+        let (mut app, sent, _) = app::tests::attached_app();
         app.encoding_active = true;
-        app.cancel_flag
-            .store(false, std::sync::atomic::Ordering::Release);
-        // Dialog was already taken (as handle_confirm_dialog_key does).
         execute_confirm_action(&mut app, ConfirmAction::CancelEncoding);
-        assert!(app.cancel_flag.load(std::sync::atomic::Ordering::Acquire));
+        assert_eq!(
+            sent.try_iter().collect::<Vec<_>>(),
+            vec![daemon::client::ClientRequest::Cancel]
+        );
     }
 
     #[test]
     fn confirming_cancel_encoding_is_a_noop_when_idle() {
-        let mut app = App::new();
-        app.encoding_active = false;
-        app.cancel_flag
-            .store(false, std::sync::atomic::Ordering::Release);
+        let (mut app, sent, _) = app::tests::attached_app();
         execute_confirm_action(&mut app, ConfirmAction::CancelEncoding);
-        assert!(!app.cancel_flag.load(std::sync::atomic::Ordering::Acquire));
+        assert!(sent.try_recv().is_err());
     }
 
     #[test]
     fn confirm_yes_cancels_encoding_after_dialog_take() {
-        let mut app = App::new();
+        let (mut app, sent, _) = app::tests::attached_app();
         app.encoding_active = true;
-        app.cancel_flag
-            .store(false, std::sync::atomic::Ordering::Release);
         app.confirm_dialog = Some((ConfirmAction::CancelEncoding, true));
         handle_confirm_dialog_key(&mut app, KeyCode::Char('y'));
         assert!(app.confirm_dialog.is_none());
-        assert!(app.cancel_flag.load(std::sync::atomic::Ordering::Acquire));
+        assert_eq!(
+            sent.try_iter().collect::<Vec<_>>(),
+            vec![daemon::client::ClientRequest::Cancel]
+        );
     }
 
     fn app_on_track_config_of_an_encoding_dv_job() -> App {
-        let mut app = App::new();
+        let mut app = app::tests::empty_app();
         app.saved_config.encoder = crate::config::Encoder::SvtAv1;
         let mut job = crate::queue::EncodingJob::new(PathBuf::from("dv.mkv"));
         job.metadata = Some(crate::analyzer::VideoMetadata {
@@ -2858,21 +3004,37 @@ mod tests {
         app
     }
 
-    /// The TUI refuses a settings save that would strand queued rips, the
-    /// same way the daemon does.
     #[test]
     fn saving_settings_is_refused_while_a_rip_needs_them() {
-        let mut app = App::new();
+        let (mut app, sent, events) = app::tests::attached_app();
         app.config.disc.staging_directory = Some("/scratch".to_string());
         app.saved_config = app.config.clone();
         let mut rip = crate::queue::EncodingJob::new(PathBuf::from("/scratch/rip-a1/DISC_t00.mkv"));
         rip.status = crate::queue::JobStatus::Ready;
         rip.temporary = true;
         app.queue.jobs.push(rip);
-        app.config.disc.staging_directory = Some("/elsewhere".to_string());
+        app.config.disc.staging_directory =
+            Some(std::env::temp_dir().to_string_lossy().into_owned());
 
         save_config(&mut app);
-
+        let daemon::client::ClientRequest::SettingsSet(body) = sent.try_recv().unwrap() else {
+            panic!("expected a settings request");
+        };
+        let mut state = daemon::state::DaemonState::new(app.saved_config.clone());
+        state.queue.push(app.queue.jobs.last().unwrap().clone());
+        let shared = std::sync::Arc::new(std::sync::Mutex::new(state));
+        let (status, response) = daemon::api::settings_post(&shared, &body, true);
+        assert_eq!(status, 409, "{response}");
+        events
+            .send(daemon::client::ClientEvent::Reply {
+                request: daemon::client::RequestKind::SettingsSet,
+                result: Err(ClientError::Http {
+                    status,
+                    error: response["error"].as_str().unwrap().to_string(),
+                }),
+            })
+            .unwrap();
+        app.process_client_events();
         assert_eq!(
             app.saved_config.disc.staging_directory,
             Some("/scratch".to_string())
@@ -2888,7 +3050,7 @@ mod tests {
     /// unsaved edits on the Settings screen do.
     #[test]
     fn the_remux_key_names_the_output_from_the_saved_settings() {
-        let mut app = App::new();
+        let mut app = app::tests::empty_app();
         app.saved_config.output.same_directory = false;
         app.saved_config.output.output_directory = Some("/saved".to_string());
         app.saved_config.output.container = "mkv".to_string();
@@ -2942,46 +3104,321 @@ mod tests {
     }
 
     #[test]
-    fn each_kind_of_running_work_has_its_own_cancel_key_on_the_queue() {
-        let mut app = App::new();
-        app.current_screen = Screen::Queue;
-        let (_disc_tx, disc_rx) = std::sync::mpsc::channel();
-        app.disc_receiver = Some(disc_rx);
-        let (_analysis_tx, analysis_rx) = std::sync::mpsc::channel();
-        app.analysis_receiver = Some(analysis_rx);
-        app.encoding_active = true;
+    fn esc_leaves_the_queue_without_cancelling() {
+        for work in ["rip", "analysis", "encode"] {
+            let (mut app, sent, _events) = attached_on_ready_queue();
+            match work {
+                "rip" => app.session.disc_active = true,
+                "analysis" => app.queue.jobs[0].status = crate::queue::JobStatus::Analyzing,
+                _ => app.encoding_active = true,
+            }
+            assert!(app.work_active(), "{work}");
 
-        handle_queue_key(&mut app, KeyCode::Esc);
-        assert!(matches!(
-            app.confirm_dialog.take(),
-            Some((ConfirmAction::CancelDisc, false))
-        ));
-        handle_queue_key(&mut app, KeyCode::Char('A'));
-        assert!(matches!(
-            app.confirm_dialog.take(),
-            Some((ConfirmAction::CancelAnalysis, false))
-        ));
-        handle_queue_key(&mut app, KeyCode::Char('E'));
-        assert!(matches!(
-            app.confirm_dialog.take(),
-            Some((ConfirmAction::CancelEncoding, false))
-        ));
+            handle_key(&mut app, KeyCode::Esc);
+
+            assert_eq!(app.current_screen, Screen::Home, "{work}");
+            assert!(app.confirm_dialog.is_none(), "{work}");
+            assert!(sent.try_recv().is_err(), "{work}");
+        }
+    }
+
+    #[test]
+    fn each_kind_of_work_has_its_own_cancel_key() {
+        use crate::queue::JobStatus::{Analyzing, Ready};
+        let (mut app, _sent, _events) = attached_on_ready_queue();
+        for key in ['D', 'A', 'E'] {
+            handle_key(&mut app, KeyCode::Char(key));
+            assert_eq!(app.confirm_dialog, None, "{key} while idle");
+        }
+        app.session.disc_active = true;
+        app.queue.jobs[0].status = Analyzing;
+        app.encoding_active = true;
+        for (key, action) in [
+            ('D', ConfirmAction::CancelDisc),
+            ('A', ConfirmAction::CancelAnalysis),
+            ('E', ConfirmAction::CancelEncoding),
+        ] {
+            handle_key(&mut app, KeyCode::Char(key));
+            assert_eq!(app.confirm_dialog.take(), Some((action, false)));
+        }
+        app.queue.jobs[0].status = Ready;
+        app.disc_state = app::DiscState::Cancelling;
+        handle_key(&mut app, KeyCode::Char('D'));
+        assert_eq!(app.confirm_dialog, None);
+    }
+
+    #[test]
+    fn home_and_end_reach_both_ends_of_every_list() {
+        let cursor = |app: &App| match app.current_screen {
+            Screen::FileExplorer => app.explorer_index,
+            Screen::FileConfirm => app.file_confirm_scroll,
+            Screen::DiscDrives => app.disc_drive_cursor,
+            Screen::DiscTitles => app.disc_cursor,
+            Screen::Queue => app.queue_cursor,
+            Screen::Finish => app.finish_cursor,
+            _ => app.deps_selected,
+        };
+        for (screen, last) in [
+            (Screen::FileExplorer, 24),
+            (Screen::FileConfirm, 24),
+            // The row for a disc backup on disk is always last.
+            (Screen::DiscDrives, 0),
+            (Screen::DiscTitles, 4),
+            (Screen::Queue, 24),
+            (Screen::Finish, 24),
+            (Screen::Dependencies, 2),
+        ] {
+            let mut app = long_lists();
+            app.current_screen = screen;
+            handle_key(&mut app, KeyCode::End);
+            assert_eq!(cursor(&app), last, "{screen:?}");
+            app.detail_scroll = 3;
+            handle_key(&mut app, KeyCode::Home);
+            assert_eq!(cursor(&app), 0, "{screen:?}");
+            if matches!(screen, Screen::Queue | Screen::Finish | Screen::DiscTitles) {
+                assert_eq!(app.detail_scroll, 0, "{screen:?}");
+            }
+
+            app.queue.jobs.clear();
+            app.dir_entries.clear();
+            app.disc_titles.clear();
+            app.deps_report.clear();
+            handle_key(&mut app, KeyCode::End);
+            assert_eq!(cursor(&app), 0, "{screen:?} when empty");
+        }
+    }
+
+    #[test]
+    fn page_keys_move_ten_rows_and_stop_at_the_ends() {
+        for screen in [Screen::FileExplorer, Screen::FileConfirm] {
+            let mut app = long_lists();
+            app.current_screen = screen;
+            for (key, expected) in [
+                (KeyCode::PageDown, 10),
+                (KeyCode::PageDown, 20),
+                (KeyCode::PageDown, 24),
+                (KeyCode::PageUp, 14),
+                (KeyCode::PageUp, 4),
+                (KeyCode::PageUp, 0),
+            ] {
+                handle_key(&mut app, key);
+                let cursor = match screen {
+                    Screen::FileExplorer => app.explorer_index,
+                    _ => app.file_confirm_scroll,
+                };
+                assert_eq!(cursor, expected, "{screen:?} {key:?}");
+            }
+        }
+    }
+
+    /// 25 files in the browser and the queue, 5 disc titles, 3 dependencies.
+    fn long_lists() -> App {
+        let mut app = app::tests::empty_app();
+        let paths = (0..25).map(|n| PathBuf::from(format!("/m/{n}.mkv")));
+        app.queue.jobs = paths
+            .clone()
+            .map(|path| {
+                let mut job = crate::queue::EncodingJob::new(path);
+                job.status = crate::queue::JobStatus::Done;
+                job
+            })
+            .collect();
+        app.dir_entries = paths
+            .map(|path| app::Entry {
+                path,
+                is_dir: false,
+                size: None,
+            })
+            .collect();
+        app.batch_start = 0;
+        app.disc_state = app::DiscState::Ready;
+        app.disc_titles = (0..5)
+            .map(|id| disc::DiscTitle {
+                id,
+                name: format!("t{id}"),
+                duration: Duration::from_mins(1),
+                size_bytes: 1,
+                chapters: 1,
+                tracks: Vec::new(),
+            })
+            .collect();
+        app.deps_report = vec![
+            utils::DependencyReport {
+                key: "ffmpeg",
+                installed: true,
+                command: None,
+            };
+            3
+        ];
+        app
+    }
+
+    #[test]
+    fn settings_cannot_be_changed_while_the_daemon_is_unreachable() {
+        use crate::ui::config_screen::ConfigField;
+        use daemon::client::ClientEvent;
+        let (mut app, _sent, events) = app::tests::attached_app();
+        app.navigate_to_configuration();
+        let before = (app.config.clone(), app.appearance.clone());
+        events
+            .send(ClientEvent::Unreachable("refused".into()))
+            .unwrap();
+        app.process_client_events();
+        for field in [ConfigField::Encoder, ConfigField::Theme] {
+            select_config_row(&mut app, field);
+            for key in [KeyCode::Left, KeyCode::Right] {
+                handle_key(&mut app, key);
+                assert_eq!((app.config.clone(), app.appearance.clone()), before);
+            }
+            let keys = ui::help::screen_keys(&app);
+            assert!(!keys.contains(&("←→", Msg::Adjust)), "{field:?}");
+        }
+        let row = app.config_selected;
+        handle_key(&mut app, KeyCode::Down);
+        assert_eq!(app.config_selected, row + 1);
+
+        events.send(ClientEvent::Reachable).unwrap();
+        app.process_client_events();
+        select_config_row(&mut app, ConfigField::Encoder);
+        handle_key(&mut app, KeyCode::Right);
+        assert_ne!(app.config.encoder, before.0.encoder);
+    }
+
+    #[test]
+    fn help_opens_and_closes_without_side_effects() {
+        for close in [
+            KeyCode::Char('?'),
+            KeyCode::Esc,
+            KeyCode::Char('q'),
+            KeyCode::Enter,
+        ] {
+            for reachable in [true, false] {
+                let (mut app, sent, _events) = attached_on_ready_queue();
+                app.session.reachable = reachable;
+                app.queue_cursor = 1;
+                handle_key(&mut app, KeyCode::Char('?'));
+                assert!(app.help_open);
+                handle_key(&mut app, KeyCode::Up);
+                handle_key(&mut app, KeyCode::Char('x'));
+                handle_key(&mut app, close);
+                assert!(!app.help_open, "{close:?}");
+                assert_eq!(app.current_screen, Screen::Queue);
+                assert_eq!(app.queue_cursor, 1);
+                assert!(!app.should_quit);
+                assert_eq!(app.confirm_dialog, None);
+                assert!(sent.try_recv().is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn a_question_mark_can_be_typed_in_a_text_field() {
+        use crate::ui::config_screen::ConfigField;
+        let mut app = app::tests::empty_app();
+        app.navigate_to_configuration();
+        select_config_row(&mut app, ConfigField::OutputSuffix);
+        app.config.output.suffix = "a".into();
+        handle_key(&mut app, KeyCode::Enter);
+        handle_key(&mut app, KeyCode::Char('?'));
+        assert_eq!(app.config_edit_buffer.as_deref(), Some("a?"));
+        assert!(!app.help_open);
+    }
+
+    #[test]
+    fn a_confirmation_over_help_gets_the_keys() {
+        let (mut app, _sent, _events) = attached_on_ready_queue();
+        handle_key(&mut app, KeyCode::Char('?'));
+        app.confirm_dialog = Some((ConfirmAction::ExitApp, false));
+        handle_key(&mut app, KeyCode::Esc);
+        assert_eq!(app.confirm_dialog, None);
+        assert!(app.help_open);
+    }
+
+    #[test]
+    fn quitting_asks_only_when_something_would_be_lost() {
+        type Setup = fn(&mut App);
+        let cases: [(&str, Setup, bool); 6] = [
+            ("nothing to lose", |_| {}, false),
+            (
+                "unsaved settings",
+                |app| app.config.output.suffix = "_x".into(),
+                true,
+            ),
+            (
+                "a setting being typed",
+                |app| {
+                    app.current_screen = Screen::Configuration;
+                    app.config_edit_buffer = Some("_x".into());
+                },
+                true,
+            ),
+            (
+                "files in review",
+                |app| {
+                    app.current_screen = Screen::FileConfirm;
+                    app.session.pending = vec![app.queue.jobs[0].clone()];
+                },
+                true,
+            ),
+            (
+                "open track changes",
+                |app| {
+                    app.navigate_to_track_config(0);
+                    app.queue.jobs[0].track_selection.audio_indices = vec![3];
+                },
+                true,
+            ),
+            (
+                "track changes set aside",
+                |app| {
+                    app.navigate_to_track_config(0);
+                    app.queue.jobs[0].track_selection.audio_indices = vec![3];
+                    app.navigate_to_queue();
+                },
+                true,
+            ),
+        ];
+        for (name, setup, asks) in cases {
+            for working in [false, true] {
+                let (mut app, _sent, _events) = attached_on_ready_queue();
+                setup(&mut app);
+                if working {
+                    app.session.disc_active = true;
+                }
+                app.request_exit();
+                assert_eq!(app.should_quit, !asks, "{name}, working: {working}");
+                let dialog = asks.then_some((ConfirmAction::ExitApp, false));
+                assert_eq!(app.confirm_dialog, dialog, "{name}, working: {working}");
+            }
+        }
+    }
+
+    #[test]
+    fn quitting_during_work_says_that_it_continues() {
+        let (mut app, _sent, _events) = attached_on_ready_queue();
+        assert_eq!(exit_note(&app), None);
+        app.encoding_active = true;
+        assert_eq!(
+            exit_note(&app),
+            Some(t(app.config.language, Msg::WorkContinues))
+        );
+        app.session.reachable = false;
+        assert_eq!(exit_note(&app), None);
     }
 
     #[test]
     fn cancelling_the_encode_leaves_a_running_rip_alone() {
-        let mut app = App::new();
-        let (_disc_tx, disc_rx) = std::sync::mpsc::channel();
-        app.disc_receiver = Some(disc_rx);
+        let (mut app, sent, _) = app::tests::attached_app();
+        app.session.disc_active = true;
         app.encoding_active = true;
 
         execute_confirm_action(&mut app, ConfirmAction::CancelEncoding);
 
-        assert!(app.cancel_flag.load(std::sync::atomic::Ordering::Acquire));
-        assert!(
-            !app.disc_cancel_flag
-                .load(std::sync::atomic::Ordering::Acquire)
+        assert_eq!(
+            sent.try_iter().collect::<Vec<_>>(),
+            vec![daemon::client::ClientRequest::Cancel]
         );
+        assert!(app.disc_operation_active());
     }
 
     #[test]
@@ -2990,7 +3427,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("av1c-browse-setting-{}", std::process::id()));
         let picked = root.join("picked");
         std::fs::create_dir_all(&picked).unwrap();
-        let mut app = App::new();
+        let (mut app, _, events) = app::tests::attached_app();
         app.current_screen = Screen::Configuration;
         app.config.output.same_directory = false;
         app.config.output.output_directory = Some(root.to_string_lossy().into_owned());
@@ -3009,6 +3446,16 @@ mod tests {
         assert_eq!(app.config_edit_buffer, None);
 
         handle_config_key(&mut app, KeyCode::Char('b'));
+        // One reply for each time the browser was opened.
+        for _ in 0..2 {
+            events
+                .send(daemon::client::ClientEvent::Reply {
+                    request: daemon::client::RequestKind::Browse,
+                    result: Ok(serde_json::json!({"path": root, "dirs": [{"name": "picked"}]})),
+                })
+                .unwrap();
+        }
+        app.process_client_events();
         app.explorer_index = app
             .dir_entries
             .iter()
@@ -3033,33 +3480,20 @@ mod tests {
         snapshot
     }
 
-    fn never_probed(_: SocketAddr) -> Result<daemon::client::RemoteSnapshot, ClientError> {
-        panic!("probed without a running daemon")
-    }
-
-    fn refusal(mode: TuiMode) -> String {
+    fn refusal(mode: Result<(SocketAddr, Box<daemon::client::RemoteSnapshot>), String>) -> String {
         match mode {
-            TuiMode::Refuse(message) => message,
-            TuiMode::Local => panic!("ran locally"),
-            TuiMode::Attach(addr, _) => panic!("attached to {addr}"),
+            Err(message) => message,
+            Ok((addr, _)) => panic!("attached to {addr}"),
         }
     }
 
     const LISTEN: &str = "0.0.0.0:7777";
 
     #[test]
-    fn no_daemon_runs_locally() {
-        assert!(matches!(
-            tui_mode(None, never_probed, i18n::Language::English, None),
-            TuiMode::Local
-        ));
-    }
-
-    #[test]
     fn a_matching_daemon_attaches() {
         let probed = std::cell::Cell::new(None);
-        let mode = tui_mode(
-            Some(LISTEN.parse().unwrap()),
+        let mode = first_snapshot(
+            LISTEN.parse().unwrap(),
             |addr| {
                 probed.set(Some(addr));
                 let mut snapshot = snapshot_with_version(env!("CARGO_PKG_VERSION"));
@@ -3067,11 +3501,10 @@ mod tests {
                 Ok(snapshot)
             },
             i18n::Language::English,
-            None,
         );
         let loopback: SocketAddr = "127.0.0.1:7777".parse().unwrap();
         assert_eq!(probed.get(), Some(loopback));
-        let TuiMode::Attach(addr, first) = mode else {
+        let Ok((addr, first)) = mode else {
             panic!("did not attach");
         };
         assert_eq!(addr, loopback);
@@ -3080,11 +3513,10 @@ mod tests {
 
     #[test]
     fn a_different_version_refuses_naming_both() {
-        let message = refusal(tui_mode(
-            Some(LISTEN.parse().unwrap()),
+        let message = refusal(first_snapshot(
+            LISTEN.parse().unwrap(),
             |_| Ok(snapshot_with_version("0.0.1-old")),
             i18n::Language::English,
-            None,
         ));
         assert_eq!(
             message,
@@ -3098,11 +3530,10 @@ mod tests {
     #[test]
     fn every_language_names_both_versions_and_the_address() {
         for lang in i18n::Language::ALL {
-            let mismatch = refusal(tui_mode(
-                Some(LISTEN.parse().unwrap()),
+            let mismatch = refusal(first_snapshot(
+                LISTEN.parse().unwrap(),
                 |_| Ok(snapshot_with_version("0.0.1-old")),
                 lang,
-                None,
             ));
             assert!(mismatch.contains("0.0.1-old"), "{lang:?}: {mismatch}");
             assert!(
@@ -3111,11 +3542,10 @@ mod tests {
             );
             assert!(mismatch.contains("--restart"), "{lang:?}: {mismatch}");
             assert!(!mismatch.contains('{'), "{lang:?}: {mismatch}");
-            let unreachable = refusal(tui_mode(
-                Some(LISTEN.parse().unwrap()),
+            let unreachable = refusal(first_snapshot(
+                LISTEN.parse().unwrap(),
                 |_| Err(ClientError::Unreachable("refused".to_string())),
                 lang,
-                None,
             ));
             assert!(
                 unreachable.contains("127.0.0.1:7777"),
@@ -3127,8 +3557,8 @@ mod tests {
 
     #[test]
     fn a_daemon_without_snapshot_refuses() {
-        let message = refusal(tui_mode(
-            Some(LISTEN.parse().unwrap()),
+        let message = refusal(first_snapshot(
+            LISTEN.parse().unwrap(),
             |_| {
                 Err(ClientError::Http {
                     status: 404,
@@ -3136,7 +3566,6 @@ mod tests {
                 })
             },
             i18n::Language::English,
-            None,
         ));
         assert_eq!(
             message,
@@ -3149,11 +3578,10 @@ mod tests {
 
     #[test]
     fn an_unparseable_snapshot_refuses_as_a_version_mismatch() {
-        let message = refusal(tui_mode(
-            Some(LISTEN.parse().unwrap()),
+        let message = refusal(first_snapshot(
+            LISTEN.parse().unwrap(),
             |_| Err(ClientError::BadResponse("missing field `tag`".to_string())),
             i18n::Language::English,
-            None,
         ));
         assert!(
             message.starts_with("The running daemon is version ?,"),
@@ -3163,13 +3591,12 @@ mod tests {
 
     #[test]
     fn an_unanswering_daemon_refuses_instead_of_running_locally() {
-        let mode = tui_mode(
-            Some(LISTEN.parse().unwrap()),
+        let mode = first_snapshot(
+            LISTEN.parse().unwrap(),
             |_| Err(ClientError::Unreachable("connection refused".to_string())),
             i18n::Language::English,
-            None,
         );
-        assert!(matches!(&mode, TuiMode::Refuse(_)));
+        assert!(mode.is_err());
         assert_eq!(
             refusal(mode),
             "The daemon is running but not answering on 127.0.0.1:7777."
@@ -3184,29 +3611,14 @@ mod tests {
                 error: "unauthorized".to_string(),
             })
         };
-        let message = refusal(tui_mode(
-            Some(LISTEN.parse().unwrap()),
+        let message = refusal(first_snapshot(
+            LISTEN.parse().unwrap(),
             |_| rejected(),
             i18n::Language::English,
-            None,
         ));
         assert_eq!(
             message,
             "The daemon rejected this TUI's access token. Check `daemon.auth_token` in config.toml."
-        );
-
-        let message = refusal(tui_mode(
-            Some(LISTEN.parse().unwrap()),
-            |_| rejected(),
-            i18n::Language::English,
-            Some("expected `=` at line 3"),
-        ));
-        assert_eq!(
-            message,
-            format!(
-                "The daemon rejected this TUI's access token. Check `daemon.auth_token` in config.toml.\n{} (expected `=` at line 3)",
-                t(i18n::Language::English, Msg::ConfigLoadFailed)
-            )
         );
     }
 }

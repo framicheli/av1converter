@@ -249,13 +249,7 @@ impl DiscError {
 /// [`INSTALL_PATHS`]. A binary that is nowhere reports
 /// [`DiscError::NotInstalled`].
 pub fn find_makemkvcon(config: &AppConfig) -> Result<PathBuf, DiscError> {
-    if let Some(configured) = config
-        .disc
-        .makemkvcon_path
-        .as_deref()
-        .map(str::trim)
-        .filter(|path| !path.is_empty())
-    {
+    if let Some(configured) = crate::utils::non_blank(config.disc.makemkvcon_path.as_deref()) {
         let path = PathBuf::from(configured);
         return if path.is_file() {
             Ok(path)

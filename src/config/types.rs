@@ -26,16 +26,8 @@ impl QualityPreset {
         QualityPreset::Custom,
     ];
 
-    /// The next preset in [`QualityPreset::ALL`], wrapping around.
-    pub fn next(self) -> Self {
-        let i = Self::ALL.iter().position(|&p| p == self).unwrap_or(0);
-        Self::ALL[(i + 1) % Self::ALL.len()]
-    }
-
-    /// The previous preset in [`QualityPreset::ALL`], wrapping around.
-    pub fn prev(self) -> Self {
-        let i = Self::ALL.iter().position(|&p| p == self).unwrap_or(0);
-        Self::ALL[(i + Self::ALL.len() - 1) % Self::ALL.len()]
+    pub fn cycle(self, forward: bool) -> Self {
+        crate::utils::cycle(&Self::ALL, self as usize, forward)
     }
 
     /// The per-tier encoding presets for this quality level, or `None` for
@@ -68,20 +60,11 @@ impl CrfMode {
     /// All modes, in display/cycle order.
     pub const ALL: [CrfMode; 2] = [CrfMode::Fixed, CrfMode::Auto];
 
-    /// The next mode in [`CrfMode::ALL`], wrapping around.
-    pub fn next(self) -> Self {
-        let i = Self::ALL.iter().position(|&m| m == self).unwrap_or(0);
-        Self::ALL[(i + 1) % Self::ALL.len()]
-    }
-
-    /// The previous mode in [`CrfMode::ALL`], wrapping around.
-    pub fn prev(self) -> Self {
-        let i = Self::ALL.iter().position(|&m| m == self).unwrap_or(0);
-        Self::ALL[(i + Self::ALL.len() - 1) % Self::ALL.len()]
+    pub fn cycle(self, forward: bool) -> Self {
+        crate::utils::cycle(&Self::ALL, self as usize, forward)
     }
 }
 
-/// Quality configuration
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct QualityConfig {
@@ -90,10 +73,8 @@ pub struct QualityConfig {
     /// Whether to run VMAF after encoding
     pub vmaf_enabled: bool,
     /// Delete source file after encoding when VMAF score meets threshold
-    #[serde(default)]
     pub delete_source_on_success: bool,
     /// How each encode's CRF is chosen
-    #[serde(default)]
     pub crf_mode: CrfMode,
 }
 
@@ -115,13 +96,11 @@ impl Default for QualityConfig {
     }
 }
 
-/// Performance configuration
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PerformanceConfig {
     /// SVT-AV1 preset (0-13, lower = slower/better)
     pub svt_preset: u8,
-    /// NVENC preset name
     pub nvenc_preset: String,
 }
 
@@ -139,6 +118,27 @@ impl Default for PerformanceConfig {
             svt_preset: 4,
             nvenc_preset: "p4".to_string(),
         }
+    }
+}
+
+/// Fixed quality and speed of the experimental H.266 encoder. Quality presets
+/// do not change them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VvcConfig {
+    /// Quantizer (0-63, lower = better quality)
+    pub qp: u8,
+    /// `VVenC` preset (0-4, lower = faster)
+    pub preset: u8,
+}
+
+impl VvcConfig {
+    pub const MAX_PRESET: u8 = 4;
+}
+
+impl Default for VvcConfig {
+    fn default() -> Self {
+        Self { qp: 24, preset: 2 }
     }
 }
 
@@ -160,7 +160,7 @@ pub struct EncodingPreset {
 impl EncodingPreset {
     /// Shift every quality value by `delta` (a higher value means lower quality
     /// and smaller files). Film grain synthesis is left untouched.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    #[allow(clippy::cast_sign_loss)]
     fn shifted(&self, delta: i16) -> EncodingPreset {
         // Clamped to 0..=63 before the cast to u8.
         let adj = |v: u8| -> u8 { (i16::from(v) + delta).clamp(0, 63) as u8 };
@@ -243,26 +243,6 @@ impl From<PartialPresets> for EncodingPresetsConfig {
     }
 }
 
-fn default_full_hd_dv() -> EncodingPreset {
-    EncodingPreset {
-        crf: 20,
-        film_grain: 3,
-        nvenc_cq: 21,
-        qsv_quality: 20,
-        amf_quality: 21,
-    }
-}
-
-fn default_uhd_dv() -> EncodingPreset {
-    EncodingPreset {
-        crf: 20,
-        film_grain: 4,
-        nvenc_cq: 20,
-        qsv_quality: 20,
-        amf_quality: 20,
-    }
-}
-
 impl EncodingPresetsConfig {
     /// Balanced presets — identical to the built-in defaults.
     pub fn medium() -> Self {
@@ -338,7 +318,13 @@ impl Default for EncodingPresetsConfig {
                 qsv_quality: 23,
                 amf_quality: 23,
             },
-            full_hd_dv: default_full_hd_dv(),
+            full_hd_dv: EncodingPreset {
+                crf: 20,
+                film_grain: 3,
+                nvenc_cq: 21,
+                qsv_quality: 20,
+                amf_quality: 21,
+            },
             uhd: EncodingPreset {
                 crf: 23,
                 film_grain: 4,
@@ -353,16 +339,20 @@ impl Default for EncodingPresetsConfig {
                 qsv_quality: 22,
                 amf_quality: 22,
             },
-            uhd_dv: default_uhd_dv(),
+            uhd_dv: EncodingPreset {
+                crf: 20,
+                film_grain: 4,
+                nvenc_cq: 20,
+                qsv_quality: 20,
+                amf_quality: 20,
+            },
         }
     }
 }
 
-/// Output configuration
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OutputConfig {
-    /// Output file suffix
     pub suffix: String,
     /// Output container format, one of [`OutputConfig::CONTAINERS`]
     pub container: String,
@@ -384,12 +374,26 @@ impl OutputConfig {
             .into_iter()
             .find(|container| container.eq_ignore_ascii_case(name))
     }
+
+    /// These settings as they name an output in `codec`. A custom suffix is
+    /// kept; AV2 is always written to MP4.
+    #[must_use]
+    pub fn for_codec(&self, codec: super::VideoCodec) -> Self {
+        let mut output = self.clone();
+        if output.suffix == super::VideoCodec::Av1.default_suffix() {
+            output.suffix = codec.default_suffix().to_string();
+        }
+        if codec == super::VideoCodec::Av2 {
+            output.container = "mp4".to_string();
+        }
+        output
+    }
 }
 
 impl Default for OutputConfig {
     fn default() -> Self {
         Self {
-            suffix: "_av1".to_string(),
+            suffix: super::VideoCodec::Av1.default_suffix().to_string(),
             container: "mkv".to_string(),
             same_directory: true,
             output_directory: None,
@@ -397,32 +401,25 @@ impl Default for OutputConfig {
     }
 }
 
-/// Daemon / web UI configuration
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DaemonConfig {
-    /// Whether `--start` is allowed to start the daemon
-    pub enabled: bool,
-    /// Bind address for the web server. Defaults to loopback; reaching the
-    /// network is opt-in.
+    /// Bind address for the daemon's HTTP server. Defaults to loopback;
+    /// reaching the network is opt-in.
     pub bind_address: String,
-    /// TCP port for the web server
+    /// TCP port for the daemon's HTTP server
     pub port: u16,
-    /// Directory the web file browser is confined to. Empty means the whole
+    /// Directory the file browser is confined to. Empty means the whole
     /// filesystem.
-    #[serde(default)]
     pub browse_root: String,
     /// Shared secret required by the `/api` endpoints. Values shorter than 32
     /// bytes are replaced with a generated token when the daemon starts.
-    #[serde(default)]
     pub auth_token: String,
     /// Explicit opt-in to bind off-loopback over plain HTTP. Without it the
     /// daemon refuses a public bind address.
-    #[serde(default)]
     pub allow_insecure_lan: bool,
-    /// Treats every web request as remote, which makes the `[daemon]` and
-    /// `[disc]` settings and autostart read-only in every browser.
-    #[serde(default)]
+    /// Treats every request as remote, which makes the `[daemon]` and
+    /// `[disc]` settings and autostart read-only in every remote client.
     pub behind_proxy: bool,
 }
 
@@ -434,41 +431,6 @@ impl DaemonConfig {
         )
     }
 
-    /// The URL to open the web UI with, carrying the access token when one is
-    /// set, which authorises the browser that follows the link.
-    ///
-    /// A wildcard bind is shown as loopback: `http://0.0.0.0:8399/` is an
-    /// address to listen on, not one a browser can open.
-    pub fn url(&self) -> String {
-        let host = match self.bind_address.parse::<std::net::IpAddr>() {
-            Ok(ip) if ip.is_unspecified() && ip.is_ipv4() => "127.0.0.1".to_string(),
-            Ok(ip) if ip.is_unspecified() => "[::1]".to_string(),
-            Ok(ip) => std::net::SocketAddr::new(ip, self.port)
-                .to_string()
-                .rsplit_once(':')
-                .map_or_else(|| self.bind_address.clone(), |(host, _)| host.to_string()),
-            Err(_) => self.bind_address.clone(),
-        };
-        let authority = format!("{host}:{}", self.port);
-        if self.auth_token.is_empty() {
-            format!("http://{authority}/")
-        } else {
-            let token = self
-                .auth_token
-                .bytes()
-                .fold(String::new(), |mut out, byte| {
-                    use std::fmt::Write;
-                    if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
-                        out.push(char::from(byte));
-                    } else {
-                        let _ = write!(out, "%{byte:02X}");
-                    }
-                    out
-                });
-            format!("http://{authority}/#token={token}")
-        }
-    }
-
     /// A fresh 128-bit access token, hex encoded.
     pub fn generate_token() -> Result<String, String> {
         crate::utils::random_hex(16)
@@ -476,10 +438,9 @@ impl DaemonConfig {
 
     /// Bind addresses that expose the daemon beyond this machine.
     pub fn binds_publicly(&self) -> bool {
-        match self.bind_address.parse::<std::net::IpAddr>() {
-            Ok(ip) => !ip.is_loopback(),
-            Err(_) => false,
-        }
+        self.bind_address
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| !ip.is_loopback())
     }
 
     /// Public bind without the explicit insecure-LAN opt-in.
@@ -491,7 +452,6 @@ impl DaemonConfig {
 impl Default for DaemonConfig {
     fn default() -> Self {
         Self {
-            enabled: false,
             bind_address: "127.0.0.1".to_string(),
             port: 8399,
             browse_root: String::new(),
@@ -502,17 +462,15 @@ impl Default for DaemonConfig {
     }
 }
 
-/// Disc ripping configuration
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct DiscConfig {
     /// Path to `makemkvcon`. Unset resolves through `PATH` and then the
     /// platform's install location.
-    #[serde(default)]
     pub makemkvcon_path: Option<String>,
     /// Where ripped titles are staged until their encode finishes. A Blu-ray
     /// title needs 100 GB or more. Unset stages under the system temp
     /// directory.
-    #[serde(default)]
     pub staging_directory: Option<String>,
 }
 
@@ -532,16 +490,8 @@ impl AudioMode {
     /// All modes, in display/cycle order.
     pub const ALL: [AudioMode; 2] = [AudioMode::Copy, AudioMode::Opus];
 
-    /// The next mode in [`AudioMode::ALL`], wrapping around.
-    pub fn next(self) -> Self {
-        let i = Self::ALL.iter().position(|&m| m == self).unwrap_or(0);
-        Self::ALL[(i + 1) % Self::ALL.len()]
-    }
-
-    /// The previous mode in [`AudioMode::ALL`], wrapping around.
-    pub fn prev(self) -> Self {
-        let i = Self::ALL.iter().position(|&m| m == self).unwrap_or(0);
-        Self::ALL[(i + Self::ALL.len() - 1) % Self::ALL.len()]
+    pub fn cycle(self, forward: bool) -> Self {
+        crate::utils::cycle(&Self::ALL, self as usize, forward)
     }
 }
 
@@ -568,7 +518,6 @@ pub struct VideoConfig {
     pub delete_hdr10plus_source: bool,
 }
 
-/// Audio transcoding configuration
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AudioConfig {
@@ -603,13 +552,10 @@ impl Default for AudioConfig {
     }
 }
 
-/// Track selection preset configuration
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TrackPresetConfig {
-    /// Preferred audio languages
     pub preferred_audio_languages: Vec<String>,
-    /// Preferred subtitle languages
     pub preferred_subtitle_languages: Vec<String>,
     /// Whether to auto-select all tracks when no preference matches
     pub select_all_fallback: bool,

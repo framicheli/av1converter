@@ -1,7 +1,6 @@
 //! Unpredictable bytes from the operating system.
 
 /// A hex string of `bytes` random bytes.
-///
 pub fn random_hex(bytes: usize) -> Result<String, String> {
     let mut buf = vec![0u8; bytes];
     getrandom::fill(&mut buf).map_err(|e| format!("OS random source failed: {e}"))?;

@@ -11,8 +11,8 @@ Source1: LICENSE
 Requires: ffmpeg
 
 %description
-AV1Converter provides an interactive terminal UI and a local web UI for
-managing FFmpeg encoding, track selection, and quality verification.
+AV1Converter provides an interactive terminal UI for managing FFmpeg
+encoding, track selection, and quality verification.
 
 %install
 install -Dpm 0755 %{SOURCE0} %{buildroot}%{_bindir}/av1converter

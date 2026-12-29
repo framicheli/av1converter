@@ -1,6 +1,6 @@
 use crate::analyzer::picture::PictureFilter;
 use crate::analyzer::{DvMode, VideoMetadata};
-use crate::config::AppConfig;
+use crate::config::{AppConfig, VideoCodec};
 use crate::encoder::{self, FullEncodeResult, KeepReason, PipelineHooks};
 use crate::i18n::{Msg, t};
 use crate::queue::SourceIdentity;
@@ -34,8 +34,8 @@ pub enum WorkerMessage {
     /// Source file was deleted after successful encoding
     SourceDeleted(usize),
     /// Source file was kept: VMAF mean and/or min was below the threshold
-    /// (index, mean, min)
-    SourceKeptLowVmaf(usize, f64, f64),
+    /// (index, mean)
+    SourceKeptLowVmaf(usize, f64),
     /// Source file was kept although VMAF met the threshold
     SourceKept(usize, KeepReason),
     /// The crop and deinterlace the encode applies, sent before it starts
@@ -64,6 +64,8 @@ pub struct WorkerJob {
     pub subtitle_codecs: Vec<Option<&'static str>>,
     /// Whether the source was ripped from a disc.
     pub disc_rip: bool,
+    /// The codec the job was confirmed for.
+    pub codec: VideoCodec,
 }
 
 /// The span every line about job `index` carries: its queue id and its file.
@@ -71,8 +73,7 @@ pub fn job_span(id: impl std::fmt::Display, file: &std::path::Path) -> tracing::
     tracing::info_span!("job", id = %id, file = %file.display())
 }
 
-/// Run the encoding worker in a separate thread
-#[allow(clippy::too_many_lines)]
+/// Run `jobs` one after another, reporting through `tx`.
 pub fn run_worker(
     jobs: Vec<WorkerJob>,
     config: &AppConfig,
@@ -87,8 +88,6 @@ pub fn run_worker(
         let _span = job_span(job.index, &job.input).entered();
         let _ = tx.send(WorkerMessage::Progress(job.index, 0.0));
 
-        let idx = job.index;
-
         // The pipeline takes `&str` paths; a non-UTF-8 path is reported as a
         // job error.
         let (Some(input_str), Some(output_str)) = (job.input.to_str(), job.output.to_str()) else {
@@ -99,16 +98,13 @@ pub fn run_worker(
             ));
             continue;
         };
-        let input_str = input_str.to_string();
-        let output_str = output_str.to_string();
-
-        let hooks = job_hooks(tx, idx);
+        let hooks = job_hooks(tx, job.index);
 
         // A pipeline panic becomes a per-job error and the session continues.
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             encoder::run_encoding_pipeline(
-                &input_str,
-                &output_str,
+                input_str,
+                output_str,
                 &job.source_identity,
                 &job.metadata,
                 job.tracks,
@@ -116,6 +112,7 @@ pub fn run_worker(
                 job.remux_only,
                 job.subtitle_codecs,
                 job.disc_rip,
+                job.codec,
                 config,
                 hooks,
                 cancel_flag.as_ref(),
@@ -230,7 +227,7 @@ fn report_low_vmaf(
     deletion_enabled: bool,
 ) {
     if deletion_enabled {
-        let _ = tx.send(WorkerMessage::SourceKeptLowVmaf(index, mean, min));
+        let _ = tx.send(WorkerMessage::SourceKeptLowVmaf(index, mean));
     }
     let _ = tx.send(WorkerMessage::QualityWarning(index, mean, min, threshold));
 }
@@ -356,7 +353,7 @@ mod tests {
 
         // With deletion off, only the warning is sent.
         let (carry_on, messages) = report(FullEncodeResult::QualityWarning {
-            vmaf: vmaf.clone(),
+            vmaf,
             threshold: 98.0,
         });
         assert!(carry_on);
@@ -406,7 +403,7 @@ mod tests {
         assert_eq!(messages.len(), 3);
         assert!(matches!(
             messages[0],
-            WorkerMessage::SourceKeptLowVmaf(3, 96.0, 80.0)
+            WorkerMessage::SourceKeptLowVmaf(3, 96.0)
         ));
         assert!(matches!(
             messages[1],

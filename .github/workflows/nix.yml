@@ -1,0 +1,59 @@
+name: Nix
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      lock: ${{ steps.update.outputs.lock }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - name: Refresh nixpkgs
+        id: update
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          nix flake update nixpkgs
+          if ! git diff --quiet -- flake.lock; then
+            echo "lock=$(base64 -w0 flake.lock)" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build and verify the packaged version
+        if: github.event_name == 'pull_request' || steps.update.outputs.lock != ''
+        run: |
+          nix build --no-write-lock-file --no-update-lock-file
+          version=$(awk -F'"' '/^version = / {print $2; exit}' Cargo.toml)
+          test "$(result/bin/av1converter --version)" = "av1converter $version"
+
+  propose:
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && needs.build.outputs.lock != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - name: Restore the tested lockfile
+        env:
+          LOCK: ${{ needs.build.outputs.lock }}
+        run: printf '%s' "$LOCK" | base64 --decode > flake.lock
+      - uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
+        with:
+          branch: automation/update-nixpkgs
+          base: main
+          add-paths: flake.lock
+          commit-message: 'fix: refresh pinned Nix packages (flake.lock)'
+          title: 'Refresh pinned Nix packages'
+          body: 'The Nix build passed and the binary version matched Cargo.toml.'

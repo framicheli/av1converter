@@ -1,25 +1,29 @@
 pub mod common;
 pub mod config_screen;
 mod confirm_dialog;
+mod dashboard;
 mod disc;
 mod dv_dialog;
 mod explorer;
 mod file_confirm;
 mod finish;
+pub mod help;
 pub mod home;
+pub mod icons;
 mod queue;
+pub mod theme;
 mod track_config;
 
-pub use config_screen::render_config_screen;
-pub use confirm_dialog::render_confirm_dialog;
-pub use disc::{render_disc_drives, render_disc_titles};
-pub use dv_dialog::render_dv_dialog;
-pub use explorer::render_explorer;
-pub use file_confirm::render_file_confirm;
-pub use finish::render_finish;
-pub use home::render_home;
-pub use queue::render_queue;
-pub use track_config::render_track_config;
+use config_screen::{render_config_screen, render_deps_screen};
+use confirm_dialog::render_confirm_dialog;
+use disc::{render_disc_drives, render_disc_titles};
+use dv_dialog::render_dv_dialog;
+use explorer::render_explorer;
+use file_confirm::render_file_confirm;
+use finish::render_finish;
+use home::render_home;
+use queue::render_queue;
+use track_config::render_track_config;
 
 pub fn terminal_too_small(screen: crate::app::Screen, area: ratatui::layout::Rect) -> bool {
     let (width, height) = min_size(screen);
@@ -35,54 +39,70 @@ fn min_size(screen: crate::app::Screen) -> (u16, u16) {
     }
 }
 
-pub fn render_too_small(
-    f: &mut ratatui::Frame,
-    lang: crate::i18n::Language,
-    screen: crate::app::Screen,
-) {
-    use ratatui::layout::Alignment;
-    use ratatui::style::{Color, Style};
-    use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
+/// Draw the entire frame, including margins and overlays, with one client palette.
+pub fn render(f: &mut ratatui::Frame, app: &mut crate::app::App) {
+    use crate::app::Screen;
 
-    let (w, h) = min_size(screen);
-    let message = crate::i18n::t(lang, crate::i18n::Msg::TerminalTooSmall)
+    f.render_widget(ratatui::widgets::Clear, f.area());
+    app.palette.paint_canvas(f);
+    if terminal_too_small(app.current_screen, f.area()) {
+        render_too_small(f, app);
+    } else {
+        match app.current_screen {
+            Screen::Home => render_home(f, app),
+            Screen::FileExplorer => render_explorer(f, app),
+            Screen::FileConfirm => render_file_confirm(f, app),
+            Screen::DiscDrives => render_disc_drives(f, app),
+            Screen::DiscTitles => render_disc_titles(f, app),
+            Screen::TrackConfig => render_track_config(f, app),
+            Screen::Queue => render_queue(f, app),
+            Screen::Finish => render_finish(f, app),
+            Screen::Configuration => render_config_screen(f, app),
+            Screen::Dependencies => render_deps_screen(f, app),
+        }
+        if app.dv_dialog.is_some() && app.current_screen == Screen::TrackConfig {
+            render_dv_dialog(f, app);
+        }
+    }
+    if app.help_open && !terminal_too_small(app.current_screen, f.area()) {
+        help::render_help(f, app);
+    }
+    if app.confirm_dialog.is_some() {
+        render_confirm_dialog(f, app);
+    }
+    if app.palette.icons == icons::Icons::Ascii {
+        icons::use_ascii_decoration(f.buffer_mut());
+    }
+}
+
+fn render_too_small(f: &mut ratatui::Frame, app: &crate::app::App) {
+    use ratatui::layout::Alignment;
+    use ratatui::style::Style;
+    use ratatui::widgets::{Paragraph, Wrap};
+
+    let (w, h) = min_size(app.current_screen);
+    let message = crate::i18n::t(app.config.language, crate::i18n::Msg::TerminalTooSmall)
         .replace("{w}", &w.to_string())
         .replace("{h}", &h.to_string());
     let message = Paragraph::new(message)
         .alignment(Alignment::Center)
-        .style(Style::default().fg(Color::Yellow))
+        .style(Style::default().fg(app.palette.warning))
         .wrap(Wrap { trim: true })
-        .block(Block::default().borders(Borders::ALL));
+        .block(app.palette.block(false));
     f.render_widget(message, f.area());
 }
 
-pub fn render_shutting_down(f: &mut ratatui::Frame, lang: crate::i18n::Language) {
-    use ratatui::layout::Alignment;
-    use ratatui::style::{Color, Modifier, Style};
-    use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
-
-    f.render_widget(
-        Paragraph::new(crate::i18n::t(lang, crate::i18n::Msg::ShuttingDown))
-            .alignment(Alignment::Center)
-            .style(
-                Style::default()
-                    .fg(Color::Yellow)
-                    .add_modifier(Modifier::BOLD),
-            )
-            .wrap(Wrap { trim: true })
-            .block(Block::default().borders(Borders::ALL)),
-        f.area(),
-    );
-}
+#[cfg(test)]
+mod workflow_tests;
 
 #[cfg(test)]
 mod tests {
     use super::{
         render_confirm_dialog, render_disc_drives, render_dv_dialog, render_explorer, render_queue,
-        render_shutting_down, render_track_config, terminal_too_small,
+        render_track_config, terminal_too_small,
     };
     use crate::analyzer::{HdrType, VideoMetadata};
-    use crate::app::{App, ConfirmAction, Entry, MessageKind, Screen, SelectionMode};
+    use crate::app::{ConfirmAction, Entry, MessageKind, Screen, SelectionMode};
     use crate::i18n::{Msg, t};
     use crate::queue::{EncodingJob, JobStatus};
     use ratatui::{Terminal, backend::TestBackend, layout::Rect};
@@ -97,6 +117,214 @@ mod tests {
             .iter()
             .map(ratatui::buffer::Cell::symbol)
             .collect()
+    }
+
+    #[test]
+    fn every_screen_and_overlay_uses_only_the_current_palette() {
+        use super::theme::{ColorDepth, Theme};
+        let mut app = crate::app::tests::empty_app();
+        let mut job = EncodingJob::new("film.mkv".into());
+        job.status = JobStatus::AwaitingConfig;
+        app.queue.jobs.push(job);
+        app.set_message("Synthetic connection warning");
+        app.message_kind = MessageKind::Error;
+        for screen in [
+            Screen::Home,
+            Screen::FileExplorer,
+            Screen::FileConfirm,
+            Screen::DiscDrives,
+            Screen::DiscTitles,
+            Screen::TrackConfig,
+            Screen::Queue,
+            Screen::Finish,
+            Screen::Configuration,
+            Screen::Dependencies,
+        ] {
+            app.current_screen = screen;
+            app.queue.jobs[0].status = match screen {
+                Screen::Queue => JobStatus::Encoding { progress: 50.0 },
+                Screen::Finish => JobStatus::DoneWithVmaf { score: 93.0 },
+                _ => JobStatus::AwaitingConfig,
+            };
+            let (width, height) = super::min_size(screen);
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            for theme in Theme::ALL {
+                let p = theme.palette(ColorDepth::TrueColor);
+                app.palette = p;
+                let colors = [
+                    p.canvas, p.panel, p.border, p.text, p.muted, p.accent, p.info, p.success,
+                    p.warning, p.caution, p.danger,
+                ];
+                // Exercise each base screen, its modal, then the resize path.
+                for layer in 0..4 {
+                    app.help_open = layer == 3;
+                    app.dv_dialog = (layer == 1 && screen == Screen::TrackConfig).then_some(0);
+                    app.confirm_dialog = (layer == 1 && screen != Screen::TrackConfig)
+                        .then_some((ConfirmAction::ExitApp, false));
+                    let w = if layer == 2 { width - 1 } else { width };
+                    terminal.backend_mut().resize(w, height);
+                    terminal.draw(|f| super::render(f, &mut app)).unwrap();
+                    let buf = terminal.backend().buffer();
+                    assert_eq!(buf.area.width, w);
+                    assert!(
+                        buf.content().iter().any(|cell| cell.symbol() != " "),
+                        "{screen:?}"
+                    );
+                    for cell in buf.content() {
+                        assert!(
+                            colors.contains(&cell.fg) && colors.contains(&cell.bg),
+                            "{screen:?} {theme:?} layer {layer}: {cell:?}"
+                        );
+                    }
+                    if layer == 0 && screen == Screen::Queue {
+                        assert!(
+                            buf.content()
+                                .iter()
+                                .any(|cell| cell.symbol() == "█" && cell.fg == p.success)
+                        );
+                        assert!(
+                            buf.content()
+                                .iter()
+                                .any(|cell| cell.symbol() == "S" && cell.fg == p.danger)
+                        );
+                    }
+                    if layer == 2 {
+                        assert_eq!(buf[(0, 0)].fg, p.border);
+                        assert!(
+                            buf.content()
+                                .iter()
+                                .any(|cell| cell.fg == p.warning && cell.symbol() != " ")
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn closing_a_dialog_repaints_one_client_without_recoloring_another() {
+        use super::theme::{ColorDepth, Theme};
+        use ratatui::style::{Color, Modifier};
+        let mut first = crate::app::tests::empty_app();
+        let mut second = crate::app::tests::empty_app();
+        first.navigate_to_home();
+        second.navigate_to_home();
+        let mut a = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        let mut b = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        second.palette = Theme::Nord.palette(ColorDepth::TrueColor);
+        b.draw(|f| super::render(f, &mut second)).unwrap();
+        let original = b.backend().buffer().clone();
+        first.confirm_dialog = Some((ConfirmAction::ExitApp, false));
+        for theme in [Theme::CatppuccinMocha, Theme::CatppuccinLatte] {
+            first.palette = theme.palette(ColorDepth::TrueColor);
+            a.draw(|f| super::render(f, &mut first)).unwrap();
+            let buf = a.backend().buffer();
+            assert_eq!(buf[(0, 0)].bg, first.palette.canvas);
+            assert_eq!(buf[(40, 12)].bg, first.palette.panel);
+            assert!(
+                buf.content()
+                    .iter()
+                    .any(|cell| cell.bg == first.palette.success)
+            );
+        }
+        first.confirm_dialog = None;
+        first.palette = Theme::Monochrome.palette(ColorDepth::TrueColor);
+        a.draw(|f| super::render(f, &mut first)).unwrap();
+        let cells = a.backend().buffer().content();
+        assert!(
+            cells
+                .iter()
+                .all(|cell| cell.fg == Color::Reset && cell.bg == Color::Reset)
+        );
+        assert!(
+            cells
+                .iter()
+                .any(|cell| cell.symbol() == ">" && cell.modifier.contains(Modifier::REVERSED))
+        );
+        b.draw(|f| super::render(f, &mut second)).unwrap();
+        assert_eq!(b.backend().buffer(), &original);
+    }
+
+    #[test]
+    fn home_opens_settings_and_escape_returns_without_changes() {
+        use crossterm::event::KeyCode;
+
+        let (mut app, _sent, _events) = crate::app::tests::attached_app();
+        app.navigate_to_home();
+        let lang = app.config.language;
+        let home = rendered(50, 18, |f| super::render_home(f, &app));
+        for action in [
+            Msg::HomeOpenFile,
+            Msg::HomeOpenFolder,
+            Msg::HomeOpenFolderRecursive,
+            Msg::HomeRipDisc,
+            Msg::Configuration,
+            Msg::Quit,
+        ] {
+            assert!(home.contains(t(lang, action)), "{home}");
+        }
+        for _ in 0..4 {
+            crate::handle_key(&mut app, KeyCode::Down);
+        }
+        crate::handle_key(&mut app, KeyCode::Enter);
+        assert_eq!(app.current_screen, Screen::Configuration);
+        let settings = rendered(80, 24, |f| super::render_config_screen(f, &mut app));
+        for label in [Msg::CfgLanguage, Msg::Save, Msg::Back] {
+            assert!(settings.contains(t(lang, label)), "{settings}");
+        }
+        crate::handle_key(&mut app, KeyCode::Esc);
+        assert_eq!(app.current_screen, Screen::Home);
+        assert!(app.confirm_dialog.is_none());
+    }
+
+    #[test]
+    fn removing_a_rip_warns_about_deletion_and_defaults_to_no() {
+        use crossterm::event::KeyCode;
+
+        let (mut app, sent, _events) = crate::app::tests::attached_app();
+        let mut job = EncodingJob::new("disc_t01.mkv".into());
+        job.temporary = true;
+        job.status = JobStatus::Ready;
+        app.queue.jobs = vec![job];
+        app.session.ids = vec![1];
+        app.navigate_to_queue();
+        let queue = rendered(60, 21, |f| render_queue(f, &mut app));
+        assert!(queue.contains("disc_t01.mkv"));
+        assert!(queue.contains(t(app.config.language, Msg::StatusReady)));
+
+        crate::handle_key(&mut app, KeyCode::Delete);
+        assert!(matches!(
+            app.confirm_dialog,
+            Some((ConfirmAction::RemoveRip(0), false))
+        ));
+        let dialog = rendered(80, 24, |f| {
+            render_queue(f, &mut app);
+            render_confirm_dialog(f, &app);
+        });
+        for label in [Msg::RemoveRipPrompt, Msg::Yes, Msg::No] {
+            assert!(dialog.contains(t(app.config.language, label)), "{dialog}");
+        }
+        crate::handle_key(&mut app, KeyCode::Enter);
+        assert!(app.confirm_dialog.is_none());
+        assert_eq!(app.queue.jobs.len(), 1);
+        assert!(matches!(
+            sent.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Empty)
+        ));
+    }
+
+    #[test]
+    fn home_returns_to_an_active_rip_before_the_first_job_arrives() {
+        let mut app = crate::app::tests::empty_app();
+        let esc = crossterm::event::KeyCode::Esc;
+        crate::handle_key(&mut app, esc);
+        assert_eq!(app.current_screen, Screen::Home);
+        assert!(!rendered(100, 30, |f| super::render_home(f, &app)).contains("Esc"));
+
+        app.session.disc_active = true;
+        assert!(rendered(100, 30, |f| super::render_home(f, &app)).contains("Esc"));
+        crate::handle_key(&mut app, esc);
+        assert_eq!(app.current_screen, Screen::Queue);
     }
 
     #[test]
@@ -136,6 +364,33 @@ mod tests {
     }
 
     #[test]
+    fn queue_offers_continue_only_when_finish_can_open() {
+        let mut app = crate::app::tests::empty_app();
+        app.navigate_to_queue();
+        let label = t(app.config.language, Msg::Continue);
+        let enter = crossterm::event::KeyCode::Enter;
+        for status in [None, Some(JobStatus::Ready), Some(JobStatus::Done)] {
+            let finished = matches!(status, Some(JobStatus::Done));
+            if let Some(status) = status {
+                let mut job = EncodingJob::new("movie.mkv".into());
+                job.status = status;
+                app.queue.jobs = vec![job];
+            }
+            let queue = rendered(120, 30, |f| super::render_queue(f, &mut app));
+            assert_eq!(queue.contains(label), finished);
+            crate::handle_key(&mut app, enter);
+            assert_eq!(
+                app.current_screen,
+                if finished {
+                    Screen::Finish
+                } else {
+                    Screen::Queue
+                }
+            );
+        }
+    }
+
+    #[test]
     fn compact_terminals_get_the_resize_screen() {
         assert!(terminal_too_small(Screen::Home, Rect::new(0, 0, 40, 14)));
         assert!(!terminal_too_small(Screen::Home, Rect::new(0, 0, 50, 18)));
@@ -147,7 +402,7 @@ mod tests {
 
     #[test]
     fn compact_confirmation_keeps_yes_and_no_visible() {
-        let mut app = App::new();
+        let mut app = crate::app::tests::empty_app();
         app.confirm_dialog = Some((ConfirmAction::ExitApp, false));
 
         let screen = rendered(20, 5, |frame| render_confirm_dialog(frame, &app));
@@ -159,17 +414,17 @@ mod tests {
 
     #[test]
     fn a_short_terminal_still_shows_the_confirmation_prompt() {
-        let mut app = App::new();
+        let mut app = crate::app::tests::empty_app();
         app.confirm_dialog = Some((ConfirmAction::ExitApp, false));
 
         let screen = rendered(60, 16, |frame| render_confirm_dialog(frame, &app));
 
-        assert!(screen.contains("Are you sure you want to exit?"));
+        assert!(screen.contains("Files or track choices you have not"));
     }
 
     #[test]
     fn profile_five_warning_fits_the_supported_terminal() {
-        let mut app = App::new();
+        let mut app = crate::app::tests::empty_app();
         let mut job = EncodingJob::new("profile5.mkv".into());
         job.metadata = Some(VideoMetadata {
             width: 3840,
@@ -195,7 +450,7 @@ mod tests {
 
     #[test]
     fn a_long_notice_leaves_room_for_both_track_lists() {
-        let mut app = App::new();
+        let mut app = crate::app::tests::empty_app();
         let mut job = EncodingJob::new("movie.mkv".into());
         job.status = JobStatus::AwaitingConfig;
         job.audio_tracks = vec![crate::tracks::AudioTrack {
@@ -228,7 +483,7 @@ mod tests {
 
     #[test]
     fn drive_discovery_errors_are_visible_on_the_drive_screen() {
-        let mut app = App::new();
+        let mut app = crate::app::tests::empty_app();
         app.message = Some("drive permission denied".to_string());
         app.message_kind = MessageKind::Error;
 
@@ -239,7 +494,7 @@ mod tests {
 
     #[test]
     fn disc_images_have_a_scan_action_in_the_explorer() {
-        let mut app = App::new();
+        let mut app = crate::app::tests::empty_app();
         app.selection_mode = SelectionMode::DiscFolder;
         app.dir_entries = vec![Entry {
             path: "movie.iso".into(),
@@ -254,7 +509,7 @@ mod tests {
 
     #[test]
     fn a_recursive_folder_choice_says_so_in_the_explorer_title() {
-        let mut app = App::new();
+        let mut app = crate::app::tests::empty_app();
         app.selection_mode = SelectionMode::FolderRecursive;
 
         let screen = rendered(80, 24, |frame| render_explorer(frame, &mut app));
@@ -264,7 +519,7 @@ mod tests {
 
     #[test]
     fn analysis_progress_excludes_pending_rips() {
-        let mut app = App::new();
+        let mut app = crate::app::tests::empty_app();
         let mut ripping = EncodingJob::new("ripping.mkv".into());
         ripping.status = JobStatus::Ripping { progress: 50.0 };
         let mut analyzing = EncodingJob::new("analyzing.mkv".into());
@@ -272,10 +527,8 @@ mod tests {
         let mut analyzed = EncodingJob::new("analyzed.mkv".into());
         analyzed.status = JobStatus::AwaitingConfig;
         app.queue.jobs = vec![ripping, analyzing, analyzed];
-        let (_tx, rx) = std::sync::mpsc::channel();
-        app.analysis_receiver = Some(rx);
-        let (_disc_tx, disc_rx) = std::sync::mpsc::channel();
-        app.disc_receiver = Some(disc_rx);
+        app.session.ids = vec![1, 2, 3];
+        app.session.disc_active = true;
 
         let screen = rendered(120, 24, |frame| render_queue(frame, &mut app));
 
@@ -285,10 +538,9 @@ mod tests {
 
     #[test]
     fn the_queue_help_offers_cancelling_the_encode_during_a_rip() {
-        let mut app = App::new();
+        let mut app = crate::app::tests::empty_app();
         app.queue.jobs = vec![EncodingJob::new("a.mkv".into())];
-        let (_disc_tx, disc_rx) = std::sync::mpsc::channel();
-        app.disc_receiver = Some(disc_rx);
+        app.session.disc_active = true;
         app.encoding_active = true;
 
         let screen = rendered(160, 24, |frame| render_queue(frame, &mut app));
@@ -299,7 +551,7 @@ mod tests {
 
     #[test]
     fn a_message_reaches_the_queue_screen() {
-        let mut app = App::new();
+        let mut app = crate::app::tests::empty_app();
         app.queue.jobs = vec![EncodingJob::new("a.mkv".into())];
         app.set_timed_success("Removed 2 finished", 4);
 
@@ -310,12 +562,34 @@ mod tests {
     }
 
     #[test]
-    fn shutdown_replaces_the_previous_screen() {
-        let screen = rendered(40, 10, |frame| {
-            render_shutting_down(frame, crate::i18n::Language::English);
-        });
+    fn the_dependencies_screen_lists_status_and_command() {
+        let mut app = crate::app::tests::empty_app();
+        app.deps_report = vec![
+            crate::utils::DependencyReport {
+                key: "ffmpeg",
+                installed: true,
+                command: Some("brew install ffmpeg"),
+            },
+            crate::utils::DependencyReport {
+                key: "libvmaf",
+                installed: false,
+                command: Some("brew install ffmpeg"),
+            },
+            crate::utils::DependencyReport {
+                key: "makemkv",
+                installed: false,
+                command: None,
+            },
+        ];
 
-        assert!(screen.contains("Shutting down"));
+        let screen = rendered(100, 24, |frame| super::render_deps_screen(frame, &mut app));
+
+        let lang = app.config.language;
+        assert!(screen.contains(t(lang, Msg::DepsTitle)));
+        assert!(screen.contains(t(lang, Msg::DepInstalled)));
+        assert!(screen.contains(t(lang, Msg::DepMissing)));
+        assert!(screen.contains(t(lang, Msg::DepNoCommand)));
+        assert!(screen.contains("brew install ffmpeg"));
     }
 }
 
@@ -340,7 +614,7 @@ mod disc_screen_tests {
     }
 
     fn with_titles() -> App {
-        let mut app = App::new();
+        let mut app = crate::app::tests::empty_app();
         app.current_screen = Screen::DiscTitles;
         app.disc_state = DiscState::Ready;
         app.disc_titles = vec![DiscTitle {
@@ -381,13 +655,15 @@ mod disc_screen_tests {
         let mut app = with_titles();
         app.start_disc_rip();
         assert!(app.message.is_some());
-        assert!(app.disc_receiver.is_none());
+        assert!(!app.disc_operation_active());
     }
 
     /// An unmarked title uses the terminal's default foreground.
     #[test]
     fn unmarked_titles_use_the_default_foreground() {
+        use super::theme::{ColorDepth, Theme};
         let mut app = with_titles();
+        app.palette = Theme::TerminalDefault.palette(ColorDepth::TrueColor);
         let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
         terminal
             .draw(|f| super::render_disc_titles(f, &mut app))

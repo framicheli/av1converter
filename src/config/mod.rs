@@ -1,8 +1,9 @@
+pub mod appearance;
 pub mod encoder_detect;
 pub mod settings;
 pub mod types;
 
-pub use encoder_detect::Encoder;
+pub use encoder_detect::{CodecSupport, Encoder, ProbeStatus, VideoCodec};
 pub use types::*;
 
 use crate::error::AppError;
@@ -13,41 +14,29 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use tracing::{info, warn};
 
-/// Main application configuration
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
-    /// UI language
-    #[serde(default)]
     pub language: Language,
-    /// Selected encoder
     pub encoder: Encoder,
     /// Overall quality preset. New configs and `Default` use `Medium`; a
     /// missing TOML key deserializes as `Custom` for legacy files (see
     /// [`default_quality_preset`]).
     #[serde(default = "default_quality_preset")]
     pub quality_preset: QualityPreset,
-    /// Quality settings
     pub quality: QualityConfig,
-    /// Performance settings
     pub performance: PerformanceConfig,
+    /// Experimental H.266 encoding
+    pub vvc: VvcConfig,
     /// Encoding presets per resolution tier
     pub presets: EncodingPresetsConfig,
-    /// Output settings
     pub output: OutputConfig,
     /// Track selection presets
     pub tracks: TrackPresetConfig,
-    /// Audio transcoding settings
-    #[serde(default)]
     pub audio: AudioConfig,
     /// Crop and deinterlace settings
-    #[serde(default)]
     pub video: VideoConfig,
-    /// Daemon / web UI settings
-    #[serde(default)]
     pub daemon: DaemonConfig,
-    /// Disc ripping settings
-    #[serde(default)]
     pub disc: DiscConfig,
 }
 
@@ -161,43 +150,45 @@ fn strip_path_separators(value: &mut String) {
 }
 
 impl AppConfig {
-    /// Load configuration from TOML file, or create default if not found.
-    /// Reports a parse failure on stderr, for the command-line entry points.
-    pub fn load() -> Self {
-        let (config, error) = Self::load_reporting();
-        if let Some(error) = error {
-            eprintln!(
-                "{} ({})",
-                crate::i18n::t(config.language, crate::i18n::Msg::ConfigLoadFailed),
-                error.lines().next().unwrap_or_default()
-            );
-        }
-        config
-    }
-
-    /// [`AppConfig::load`], plus the parse error when the file exists but
-    /// could not be read.
-    pub fn load_reporting() -> (Self, Option<String>) {
-        if let Some(loaded) = Self::read_existing() {
-            return loaded;
-        }
-
-        let config = Self {
-            encoder: encoder_detect::detect_encoder(),
-            ..Self::default()
-        };
-        if let Err(e) = config.save() {
-            warn!("Failed to save default config: {e:?}");
-        }
-        (config, None)
-    }
-
     /// Load the configuration file without creating it; defaults when there is
     /// none.
     pub fn load_existing() -> Self {
-        Self::read_existing()
-            .map(|(config, _)| config)
-            .unwrap_or_default()
+        Self::read_existing().map_or_default(|(config, _)| config)
+    }
+
+    /// Validate before sanitizing so an invalid listener never starts on a fallback address.
+    pub fn load_for_daemon() -> Result<(Self, Option<bool>), String> {
+        let path = Self::config_path();
+        if matches!(path.try_exists(), Ok(false)) {
+            return Ok((Self::default(), None));
+        }
+        let parse = || -> Result<_, AppError> {
+            let text = std::fs::read_to_string(path)?;
+            let mut table: toml::Table = toml::from_str(&text)?;
+            let enabled = table
+                .get_mut("daemon")
+                .and_then(toml::Value::as_table_mut)
+                .and_then(|daemon| daemon.remove("enabled"))
+                .map(toml::Value::try_into::<bool>)
+                .transpose()?;
+            Ok((table.try_into::<Self>()?, enabled))
+        };
+        let (mut config, legacy_enabled) = parse().map_err(|error| {
+            format!(
+                "{} ({})",
+                t(Self::default().language, Msg::ConfigUnreadableRefused),
+                error.to_string().lines().next().unwrap_or_default()
+            )
+        })?;
+        let token = config.daemon.auth_token.trim();
+        config.daemon.auth_token = if token.len() < 32 {
+            String::new()
+        } else {
+            token.to_owned()
+        };
+        config.validate_settings()?;
+        config.sanitize();
+        Ok((config, legacy_enabled))
     }
 
     /// `daemon.auth_token` of the configuration file at `path`, sanitized;
@@ -239,14 +230,27 @@ impl AppConfig {
     }
 
     fn save_to_path(&self, config_path: &std::path::Path) -> Result<(), AppError> {
+        Self::ensure_config_dir(config_path)?;
+        Self::preserve_unreadable(config_path)?;
+        Self::write_private_toml(config_path, self, true)
+    }
+
+    fn ensure_config_dir(config_path: &Path) -> Result<(), AppError> {
         if let Some(parent) = config_path.parent() {
             crate::utils::ensure_private_dir(parent)
                 .map_err(|e| AppError::Config(format!("Failed to create config directory: {e}")))?;
         }
 
-        Self::preserve_unreadable(config_path)?;
+        Ok(())
+    }
 
-        let toml_string = toml::to_string_pretty(self)?;
+    /// Both config files use private, synced temporary files in the destination directory.
+    fn write_private_toml(
+        config_path: &Path,
+        value: &impl Serialize,
+        sweep_temps: bool,
+    ) -> Result<(), AppError> {
+        let toml_string = toml::to_string_pretty(value)?;
         let nonce = crate::utils::random_hex(8)
             .map_err(|e| AppError::Config(format!("Failed to create config temp file: {e}")))?;
         let tmp = config_path.with_extension(format!("toml.{nonce}.tmp"));
@@ -268,16 +272,15 @@ impl AppConfig {
             let _ = std::fs::remove_file(&tmp);
         }
         result.map_err(|e| AppError::Config(format!("Failed to write config file: {e}")))?;
-        Self::settle_directory(config_path);
+        Self::settle_directory(config_path, sweep_temps);
         Ok(())
     }
 
-    /// Flush the renamed entry to disk and remove the temporary files left by
-    /// interrupted saves.
-    fn settle_directory(config_path: &std::path::Path) {
+    /// Flush the renamed entry to disk.
+    fn settle_directory(config_path: &Path, sweep_temps: bool) {
         let parent = match config_path.parent() {
             Some(parent) if !parent.as_os_str().is_empty() => parent,
-            Some(_) => std::path::Path::new("."),
+            Some(_) => Path::new("."),
             None => return,
         };
         #[cfg(unix)]
@@ -286,6 +289,10 @@ impl AppConfig {
                 "Could not flush the config directory {}: {e}",
                 parent.display()
             );
+        }
+        // A second TUI may still be writing a different appearance temp file.
+        if !sweep_temps {
+            return;
         }
         let prefix = format!(
             "{}.",
@@ -312,6 +319,10 @@ impl AppConfig {
         if !path.exists() || Self::load_from_file(path).is_ok() {
             return Ok(());
         }
+        Self::backup_unreadable(path)
+    }
+
+    fn backup_unreadable(path: &Path) -> Result<(), AppError> {
         let contents = std::fs::read(path).map_err(|e| {
             AppError::Config(format!("Could not read {} for backup: {e}", path.display()))
         })?;
@@ -364,8 +375,7 @@ impl AppConfig {
     fn load_from_file(path: &std::path::Path) -> Result<Self, AppError> {
         let content = std::fs::read_to_string(path)
             .map_err(|e| AppError::Config(format!("Failed to read config file: {e}")))?;
-        let config: AppConfig = toml::from_str(&content)?;
-        Ok(config)
+        Ok(toml::from_str(&content)?)
     }
 
     /// Get the default configuration file path
@@ -389,6 +399,8 @@ impl AppConfig {
         }
         self.quality.vmaf_threshold = self.quality.vmaf_threshold.clamp(0.0, 100.0);
         self.performance.svt_preset = self.performance.svt_preset.min(13);
+        self.vvc.qp = self.vvc.qp.min(Encoder::Vvenc.max_quality());
+        self.vvc.preset = self.vvc.preset.min(VvcConfig::MAX_PRESET);
         if !PerformanceConfig::valid_nvenc_preset(&self.performance.nvenc_preset) {
             self.performance.nvenc_preset = PerformanceConfig::default().nvenc_preset;
         }
@@ -441,6 +453,12 @@ impl AppConfig {
         if let Some(directory) = self.output.output_directory.as_mut() {
             expand_home(directory);
         }
+        for path in [
+            &mut self.disc.makemkvcon_path,
+            &mut self.disc.staging_directory,
+        ] {
+            *path = crate::utils::non_blank(path.as_deref()).map(str::to_owned);
+        }
     }
 
     /// Validate values that settings interfaces accept from users.
@@ -458,6 +476,12 @@ impl AppConfig {
         }
         if self.performance.svt_preset > 13 {
             return Err("SVT preset must be between 0 and 13".to_string());
+        }
+        if self.vvc.qp > Encoder::Vvenc.max_quality() {
+            return Err("VVC QP must be between 0 and 63".to_string());
+        }
+        if self.vvc.preset > VvcConfig::MAX_PRESET {
+            return Err("VVC preset must be between 0 and 4".to_string());
         }
         if !PerformanceConfig::valid_nvenc_preset(&self.performance.nvenc_preset) {
             return Err("NVENC preset must be between p1 and p7".to_string());
@@ -512,17 +536,25 @@ impl AppConfig {
         Ok(())
     }
 
+    /// Only an empty setting allows an unrestricted filesystem.
+    pub fn resolved_browse_root(&self) -> Result<Option<PathBuf>, String> {
+        if self.daemon.browse_root.is_empty() {
+            return Ok(None);
+        }
+        let root = Path::new(&self.daemon.browse_root)
+            .canonicalize()
+            .map_err(|_| t(self.language, Msg::BrowseRootInvalid).to_string())?;
+        if !root.is_dir() {
+            return Err(t(self.language, Msg::BrowseRootInvalid).to_string());
+        }
+        Ok(Some(root))
+    }
+
     /// Validate changed host paths and store their resolved forms.
     pub fn normalize_changed_host_paths(&mut self, previous: &Self) -> Result<(), String> {
         if self.daemon.browse_root != previous.daemon.browse_root
-            && !self.daemon.browse_root.is_empty()
+            && let Some(root) = self.resolved_browse_root()?
         {
-            let root = std::path::Path::new(&self.daemon.browse_root)
-                .canonicalize()
-                .map_err(|_| t(self.language, Msg::BrowseRootInvalid).to_string())?;
-            if !root.is_dir() {
-                return Err(t(self.language, Msg::BrowseRootInvalid).to_string());
-            }
             self.daemon.browse_root = root.to_string_lossy().into_owned();
         }
         if self.disc.staging_directory != previous.disc.staging_directory
@@ -598,6 +630,61 @@ mod tests {
         assert!(!there.exists());
     }
 
+    #[test]
+    fn av2_preserves_saved_container_preferences() {
+        let mut config = AppConfig {
+            encoder: Encoder::SvtAv2,
+            ..Default::default()
+        };
+        config.output.container = "webm".into();
+        config.save().unwrap();
+        let loaded = AppConfig::load_existing();
+        assert_eq!(loaded.encoder, Encoder::SvtAv2);
+        assert_eq!(
+            loaded.output.for_codec(loaded.encoder.codec()).container,
+            "mp4"
+        );
+        assert_eq!(loaded.output.container, "webm");
+        std::fs::write(AppConfig::config_path(), "encoder = [").unwrap();
+        assert!(AppConfig::read_existing().unwrap().1.is_some());
+    }
+
+    #[test]
+    fn vvc_config_preserves_fixed_quality() {
+        let mut config = AppConfig {
+            encoder: Encoder::Vvenc,
+            vvc: VvcConfig { qp: 31, preset: 4 },
+            ..AppConfig::default()
+        };
+        config.presets.uhd.crf = 41;
+        config.quality_preset = QualityPreset::Custom;
+        config.save().unwrap();
+        let mut loaded = AppConfig::load_existing();
+        assert_eq!(loaded.presets.uhd.crf, 41);
+        loaded.quality_preset = QualityPreset::High;
+        loaded.sanitize();
+        loaded.save().unwrap();
+        let loaded = AppConfig::load_existing();
+        assert_eq!(loaded.encoder, Encoder::Vvenc);
+        assert_eq!((loaded.vvc.qp, loaded.vvc.preset), (31, 4));
+
+        for (qp, preset, valid) in [(0, 0, true), (63, 4, true), (64, 4, false), (63, 5, false)] {
+            let config = AppConfig {
+                vvc: VvcConfig { qp, preset },
+                ..AppConfig::default()
+            };
+            assert_eq!(config.validate_settings().is_ok(), valid, "{qp} {preset}");
+        }
+
+        std::fs::write(AppConfig::config_path(), "encoder = \"SvtAv1\"\n").unwrap();
+        let (old, error) = AppConfig::read_existing().unwrap();
+        assert_eq!(error, None);
+        assert_eq!(old.vvc, VvcConfig { qp: 24, preset: 2 });
+        std::fs::write(AppConfig::config_path(), "[vvc]\nqp = \"best\"\n").unwrap();
+        let (_, error) = AppConfig::read_existing().unwrap();
+        assert!(error.is_some());
+    }
+
     /// A `[presets.<tier>]` table with only some values keeps that tier's
     /// defaults for the others and leaves the rest of the file intact.
     #[test]
@@ -618,14 +705,14 @@ mod tests {
             config.presets.sd,
             EncodingPreset {
                 crf: 20,
-                ..defaults.sd.clone()
+                ..defaults.sd
             }
         );
         assert_eq!(
             config.presets.uhd_dv,
             EncodingPreset {
                 film_grain: 9,
-                ..defaults.uhd_dv.clone()
+                ..defaults.uhd_dv
             }
         );
         assert_eq!(config.presets.hd, defaults.hd);
@@ -646,6 +733,22 @@ mod tests {
         cfg.output.output_directory = Some(" /data/out ".to_string());
         cfg.sanitize();
         assert_eq!(cfg.output.output_directory.as_deref(), Some("/data/out"));
+    }
+
+    #[test]
+    fn blank_disc_paths_count_as_unset() {
+        let mut cfg = AppConfig::default();
+        cfg.disc.makemkvcon_path = Some("  ".to_string());
+        cfg.disc.staging_directory = Some("  ".to_string());
+        cfg.sanitize();
+        assert_eq!(cfg.disc.makemkvcon_path, None);
+        assert_eq!(cfg.disc.staging_directory, None);
+
+        cfg.disc.makemkvcon_path = Some(" /opt/makemkvcon ".to_string());
+        cfg.disc.staging_directory = Some(" /data/rips ".to_string());
+        cfg.sanitize();
+        assert_eq!(cfg.disc.makemkvcon_path.as_deref(), Some("/opt/makemkvcon"));
+        assert_eq!(cfg.disc.staging_directory.as_deref(), Some("/data/rips"));
     }
 
     #[test]
@@ -701,14 +804,23 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("av1c_cfg_save_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("config.toml");
-        let cfg = AppConfig {
-            language: Language::Italian,
-            ..AppConfig::default()
-        };
-
-        cfg.save_to_path(&path).unwrap();
-
-        assert_eq!(AppConfig::load_from_file(&path).unwrap(), cfg);
+        let codes = ["en", "it", "es", "fr", "de", "zh", "ja", "ru", "pt", "ar"];
+        assert_eq!(Language::ALL.len(), codes.len());
+        for (language, code) in Language::ALL.into_iter().zip(codes) {
+            let cfg = AppConfig {
+                language,
+                ..AppConfig::default()
+            };
+            cfg.save_to_path(&path).unwrap();
+            let expected = format!("language = \"{code}\"");
+            assert!(
+                std::fs::read_to_string(&path)
+                    .unwrap()
+                    .lines()
+                    .any(|line| line == expected)
+            );
+            assert_eq!(AppConfig::load_from_file(&path).unwrap(), cfg);
+        }
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         #[cfg(unix)]
         {
@@ -722,6 +834,8 @@ mod tests {
                 0
             );
         }
+        std::fs::write(&path, "language = \"xx\"").unwrap();
+        assert!(AppConfig::load_from_file(&path).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -812,10 +926,36 @@ mod tests {
 
     #[test]
     fn crf_modes_cycle_both_ways() {
-        assert_eq!(CrfMode::Fixed.next(), CrfMode::Auto);
-        assert_eq!(CrfMode::Auto.next(), CrfMode::Fixed);
-        assert_eq!(CrfMode::Fixed.prev(), CrfMode::Auto);
-        assert_eq!(CrfMode::Auto.prev(), CrfMode::Fixed);
+        assert_eq!(CrfMode::Fixed.cycle(true), CrfMode::Auto);
+        assert_eq!(CrfMode::Auto.cycle(true), CrfMode::Fixed);
+        assert_eq!(CrfMode::Fixed.cycle(false), CrfMode::Auto);
+        assert_eq!(CrfMode::Auto.cycle(false), CrfMode::Fixed);
+    }
+
+    #[test]
+    fn migration_preserves_every_other_setting() {
+        let mut original = AppConfig::default();
+        original.daemon.port = 9938;
+        original.daemon.auth_token = "b".repeat(32);
+        original.output.suffix = "_custom".into();
+        original.quality.vmaf_threshold = 93.75;
+        original.sanitize();
+        original.save().unwrap();
+        let path = AppConfig::config_path();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        for enabled in [true, false] {
+            let legacy = saved.replace("[daemon]", &format!("[daemon]\nenabled = {enabled}"));
+            std::fs::write(&path, legacy).unwrap();
+            let (loaded, flag) = AppConfig::load_for_daemon().unwrap();
+            assert_eq!(flag, Some(enabled));
+            assert_eq!(loaded, original);
+            loaded.save().unwrap();
+            assert_eq!(
+                AppConfig::load_for_daemon().unwrap(),
+                (original.clone(), None)
+            );
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
+        }
     }
 
     /// Reading without creating leaves no file behind.
@@ -830,20 +970,22 @@ mod tests {
     /// A section with only some keys keeps the rest at their defaults.
     #[test]
     fn a_partial_section_keeps_the_other_defaults() {
-        let loaded: AppConfig = toml::from_str("[daemon]\nenabled = true\n").unwrap();
-        assert!(loaded.daemon.enabled);
-        assert_eq!(loaded.daemon.port, DaemonConfig::default().port);
+        let loaded: AppConfig = toml::from_str("[daemon]\nport = 9234\n").unwrap();
+        assert_eq!(loaded.daemon.port, 9234);
+        assert_eq!(
+            loaded.daemon.bind_address,
+            DaemonConfig::default().bind_address
+        );
         assert_eq!(loaded.quality, QualityConfig::default());
     }
 
     /// A config file written before the `[daemon]` section existed must still
-    /// load, with the daemon disabled and default bind address/port.
+    /// load with the default bind address and port.
     #[test]
     fn daemon_defaults_on_legacy_config() {
         let full = toml::to_string_pretty(&AppConfig::default()).unwrap();
         let legacy = full.split("[daemon]").next().unwrap();
         let loaded: AppConfig = toml::from_str(legacy).unwrap();
-        assert!(!loaded.daemon.enabled);
         assert_eq!(loaded.daemon, DaemonConfig::default());
     }
 
@@ -1053,30 +1195,6 @@ mod tests {
         cfg.performance.nvenc_preset = "slowest".to_string();
         cfg.sanitize();
         assert_eq!(cfg.performance.nvenc_preset, "p4");
-    }
-
-    /// The printed URL is a link the user can open; a wildcard bind address
-    /// is shown as loopback.
-    #[test]
-    fn wildcard_binds_are_shown_as_loopback() {
-        let mut cfg = DaemonConfig::default();
-        assert_eq!(cfg.url(), "http://127.0.0.1:8399/");
-
-        cfg.bind_address = "0.0.0.0".to_string();
-        assert_eq!(cfg.url(), "http://127.0.0.1:8399/");
-        cfg.bind_address = "::".to_string();
-        assert_eq!(cfg.url(), "http://[::1]:8399/");
-
-        // A real address is kept, and IPv6 stays bracketed.
-        cfg.bind_address = "192.168.1.10".to_string();
-        assert_eq!(cfg.url(), "http://192.168.1.10:8399/");
-        cfg.bind_address = "::1".to_string();
-        assert_eq!(cfg.url(), "http://[::1]:8399/");
-
-        cfg.auth_token = "abc".to_string();
-        assert_eq!(cfg.url(), "http://[::1]:8399/#token=abc");
-        cfg.auth_token = "a&b #+%".to_string();
-        assert_eq!(cfg.url(), "http://[::1]:8399/#token=a%26b%20%23%2B%25");
     }
 
     /// Only a non-loopback bind address counts as reaching the network.

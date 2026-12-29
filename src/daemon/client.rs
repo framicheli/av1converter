@@ -6,6 +6,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -194,7 +195,15 @@ pub struct RemoteSnapshot {
     pub progress: Vec<JobProgress>,
     /// Encoding time of the current or last session.
     pub elapsed_secs: Option<u64>,
+    /// The codec of the encoder in the daemon's settings.
+    #[serde(default)]
+    pub live_codec: crate::config::VideoCodec,
+    /// Which experimental outputs the daemon's `FFmpeg` produces.
+    #[serde(default)]
+    pub codec_support: crate::config::CodecSupport,
     pub encoding_active: bool,
+    /// Path of the queue file that could not be read and was kept, if any.
+    pub unreadable_queue: Option<String>,
     pub disc: RemoteDisc,
 }
 
@@ -287,7 +296,8 @@ pub enum ClientRequest {
         path: String,
         mode: &'static str,
     },
-    /// One `file` add per path, in order, stopping at the first error.
+    /// One `file` add per path, in order. Refused files are left out and
+    /// the first one is named in the error.
     Add {
         paths: Vec<String>,
     },
@@ -296,6 +306,8 @@ pub enum ClientRequest {
         mode: &'static str,
     },
     Remove(u64),
+    Retry(Vec<u64>),
+    Skip(u64),
     MoveUp(u64),
     Cancel,
     CancelAnalysis,
@@ -319,6 +331,8 @@ pub enum RequestKind {
     Add,
     AddFolder,
     Remove,
+    Retry,
+    Skip,
     MoveUp,
     Cancel,
     CancelAnalysis,
@@ -334,6 +348,21 @@ pub enum RequestKind {
     ServiceSet,
 }
 
+impl RequestKind {
+    /// Losing the answer loses none of the user's changes.
+    pub fn only_reads(self) -> bool {
+        matches!(
+            self,
+            Self::Browse
+                | Self::AddPreview
+                | Self::DiscsList
+                | Self::DiscsScan
+                | Self::SettingsGet
+                | Self::SettingsAccess
+        )
+    }
+}
+
 impl ClientRequest {
     #[must_use]
     pub fn kind(&self) -> RequestKind {
@@ -343,6 +372,8 @@ impl ClientRequest {
             Self::Add { .. } => RequestKind::Add,
             Self::AddFolder { .. } => RequestKind::AddFolder,
             Self::Remove(_) => RequestKind::Remove,
+            Self::Retry(_) => RequestKind::Retry,
+            Self::Skip(_) => RequestKind::Skip,
             Self::MoveUp(_) => RequestKind::MoveUp,
             Self::Cancel => RequestKind::Cancel,
             Self::CancelAnalysis => RequestKind::CancelAnalysis,
@@ -385,6 +416,8 @@ impl ClientRequest {
                 post("/api/queue/add", json!({"path": path, "mode": mode}))
             }
             Self::Remove(id) => post("/api/queue/remove", json!({"id": id})),
+            Self::Retry(ids) => post("/api/queue/retry", json!({"ids": ids})),
+            Self::Skip(id) => post("/api/queue/skip", json!({"id": id})),
             Self::MoveUp(id) => post("/api/queue/move_up", json!({"id": id})),
             Self::Cancel => post("/api/queue/cancel", json!({})),
             Self::CancelAnalysis => post("/api/queue/cancel_analysis", json!({})),
@@ -421,12 +454,33 @@ fn percent_encode(s: &str) -> String {
 fn perform(client: &DaemonClient, request: ClientRequest) -> Result<Value, ClientError> {
     let mut reply = Value::Null;
     let mut added = 0;
+    let several_files = matches!(request, ClientRequest::Add { .. });
+    let mut refused: Vec<(u16, String)> = Vec::new();
     for (path, body) in request.calls() {
-        reply = match body {
-            Some(body) => client.post(&path, &body)?,
-            None => client.get(&path)?,
+        let answer = match &body {
+            Some(body) => client.post(&path, body),
+            None => client.get(&path),
+        };
+        reply = match (answer, body) {
+            // One file the daemon refuses must not hold back the others.
+            (Err(ClientError::Http { status, error }), Some(body))
+                if several_files && status != 401 && status < 500 =>
+            {
+                let file = Path::new(body["path"].as_str().unwrap_or_default());
+                let name = file.file_name().unwrap_or_default().to_string_lossy();
+                refused.push((status, format!("{name}: {error}")));
+                continue;
+            }
+            (answer, _) => answer?,
         };
         added += reply["added"].as_u64().unwrap_or(0);
+    }
+    let others = refused.len().saturating_sub(1);
+    if let Some((status, mut error)) = refused.into_iter().next() {
+        if others > 0 {
+            error = format!("{error} (+{others})");
+        }
+        return Err(ClientError::Http { status, error });
     }
     if reply.get("added").is_some() {
         reply["added"] = json!(added);
@@ -448,6 +502,8 @@ pub enum ClientEvent {
     TokenRejected,
     /// A snapshot request succeeded after an outage.
     Reachable,
+    /// Every request sent before the sender was dropped has been performed.
+    Finished,
 }
 
 /// Spawns the long-poll and action threads. Dropping the returned sender
@@ -469,6 +525,7 @@ fn spawn_threads(
     let poller = std::thread::spawn(move || run_poller(&client, &poll_events, &poll_stop));
     std::thread::spawn(move || {
         run_actions(&action_client, &requests, &events);
+        let _ = events.send(ClientEvent::Finished);
         stop.store(true, Ordering::SeqCst);
     });
     (requests_tx, poller)
@@ -923,6 +980,32 @@ mod tests {
     }
 
     #[test]
+    fn requests_sent_before_the_sender_is_dropped_are_all_performed() {
+        let (shared, ids) = shared_with_jobs(vec![JobStatus::Ready; 5]);
+        let (addr, shutdown, handles) = real_server(&shared);
+        let (events_tx, events) = mpsc::channel();
+        let requests = spawn(DaemonClient::new(addr, TOKEN.to_string()), events_tx);
+        for id in ids {
+            requests.send(ClientRequest::Remove(id)).unwrap();
+        }
+        drop(requests);
+
+        let mut replies = 0;
+        loop {
+            match events.recv_timeout(HANG_GUARD).expect("Finished") {
+                ClientEvent::Reply { result, .. } => {
+                    result.expect("removed");
+                    replies += 1;
+                }
+                ClientEvent::Finished => break,
+                _ => {}
+            }
+        }
+        assert_eq!(replies, 5);
+        stop_server(&shutdown, handles);
+    }
+
+    #[test]
     fn browse_sends_the_path_percent_encoded() {
         assert_eq!(
             ClientRequest::Browse {
@@ -961,7 +1044,7 @@ mod tests {
     }
 
     #[test]
-    fn add_posts_each_file_in_order_and_stops_at_the_first_error() {
+    fn add_posts_each_file_in_order_and_names_those_refused() {
         let dir = std::env::temp_dir().join(format!("av1c-client-add-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("a temp dir");
         let (a, b) = (dir.join("a.mkv"), dir.join("b.mkv"));
@@ -971,12 +1054,17 @@ mod tests {
         let (addr, shutdown, handles) = real_server(&shared);
         let client = DaemonClient::new(addr, TOKEN.to_string());
 
-        let paths = [&a, &dir.join("missing.mkv"), &b]
+        let missing = [dir.join("missing.mkv"), dir.join("gone.mkv")];
+        let paths = [&a, &missing[0], &missing[1], &b]
             .map(|p| p.to_string_lossy().into_owned())
             .to_vec();
         let result = perform(&client, ClientRequest::Add { paths });
 
-        assert!(matches!(result, Err(ClientError::Http { status: 400, .. })));
+        let Err(ClientError::Http { status: 400, error }) = result else {
+            panic!("expected a refusal, got {result:?}");
+        };
+        assert!(error.starts_with("missing.mkv: "), "{error}");
+        assert!(error.ends_with(" (+1)"), "{error}");
         let queued: Vec<String> = lock(&shared)
             .queue
             .state
@@ -984,7 +1072,7 @@ mod tests {
             .iter()
             .map(|job| job.path.file_name().unwrap().to_string_lossy().into_owned())
             .collect();
-        assert_eq!(queued, vec!["a.mkv".to_string()]);
+        assert_eq!(queued, ["a.mkv", "b.mkv"]);
         stop_server(&shutdown, handles);
         let _ = std::fs::remove_dir_all(&dir);
     }

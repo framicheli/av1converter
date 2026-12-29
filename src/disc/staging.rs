@@ -30,12 +30,7 @@ pub const ACTIVE_RIP_WINDOW: Duration = Duration::from_mins(30);
 
 /// The configured staging directory, if one is set.
 fn configured_root(config: &AppConfig) -> Option<&str> {
-    config
-        .disc
-        .staging_directory
-        .as_deref()
-        .map(str::trim)
-        .filter(|dir| !dir.is_empty())
+    crate::utils::non_blank(config.disc.staging_directory.as_deref())
 }
 
 /// The staging root: the configured directory, or a per-user one under the
@@ -72,12 +67,7 @@ fn prepare_private_root(root: &Path) -> std::io::Result<()> {
 /// The directory encoded output goes to. A rip refuses to start without one;
 /// a staged rip ignores `same_directory`.
 pub fn require_destination(config: &AppConfig) -> Result<PathBuf, DiscError> {
-    let configured = config
-        .output
-        .output_directory
-        .as_deref()
-        .map(str::trim)
-        .filter(|dir| !dir.is_empty())
+    let configured = crate::utils::non_blank(config.output.output_directory.as_deref())
         .ok_or(DiscError::NoDestination)?;
     let path = PathBuf::from(configured);
     if path.is_dir() {
@@ -220,21 +210,14 @@ fn sanitize_label(label: Option<&str>) -> String {
     }
 }
 
-/// Delete the staging file of every temporary job whose encode has finished.
-///
-/// | Status | Staging file |
-/// |---|---|
-/// | `Done`, `DoneWithVmaf` | deleted with its directory |
-/// | `DoneVmafFailed`, `QualityWarning`, `Error`, `Skipped` | kept, its path still on the job |
-pub fn cleanup_finished(root: &Path, jobs: &mut [EncodingJob]) {
-    for path in release_finished(jobs) {
-        discard_staged(root, &path);
-    }
-}
-
 /// Mark the staging file of every finished temporary job as released and
 /// return those files. The caller deletes them with [`discard_staged`], which
 /// can run outside any lock the jobs live under.
+///
+/// | Status | Staging file |
+/// |---|---|
+/// | `Done`, `DoneWithVmaf` | released |
+/// | `DoneVmafFailed`, `QualityWarning`, `Error`, `Skipped` | kept, its path still on the job |
 pub fn release_finished(jobs: &mut [EncodingJob]) -> Vec<PathBuf> {
     let mut released = Vec::new();
     for job in jobs.iter_mut().filter(|job| job.temporary) {
@@ -261,7 +244,7 @@ pub fn discard_staged(root: &Path, file: &Path) {
 /// Delete staging directories that no job points into and that nothing has
 /// written to for `min_age`.
 ///
-/// Runs at TUI and daemon startup and whenever a disc run settles, where a rip
+/// Runs at daemon startup and whenever a disc run settles, where a rip
 /// cut short by a kill has nothing left tracking its file. This process's own
 /// leftovers are swept like any other; `jobs` names the directories it still
 /// needs. In the default root, a directory whose owner has exited is
@@ -492,6 +475,13 @@ mod tests {
         job.temporary = true;
         job.status = status;
         job
+    }
+
+    /// Release and delete finished rips, as the daemon does.
+    fn cleanup_finished(root: &Path, jobs: &mut [EncodingJob]) {
+        for path in release_finished(jobs) {
+            discard_staged(root, &path);
+        }
     }
 
     #[test]
@@ -1058,14 +1048,14 @@ mod tests {
     fn a_staged_job_encodes_outside_its_staging_directory() {
         let root = scratch("output");
         let file = staged_rip(&root, DEAD_PID);
-        let mut job = temporary_job(file.clone(), JobStatus::Ready);
+        let mut job = temporary_job(file, JobStatus::Ready);
         let config = OutputConfig {
             same_directory: true,
             output_directory: Some("/library".to_string()),
             ..OutputConfig::default()
         };
 
-        job.generate_output_path(&config);
+        job.generate_output_path(&config, crate::config::VideoCodec::Av1);
         let output = job.output_path.clone().unwrap();
         assert_eq!(output, PathBuf::from("/library/DISC_t00_av1.mkv"));
         assert!(!output.starts_with(&root));

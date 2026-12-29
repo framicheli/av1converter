@@ -1,7 +1,6 @@
 # Releases the version in Cargo.toml when its tag does not exist yet: builds, tags, publishes the
-# GitHub release, then updates the Homebrew tap (HOMEBREW_TAP_DEPLOY_KEY secret) and publishes to
-# crates.io (CARGO_REGISTRY_TOKEN secret). A manual run on an existing tag repeats only the tap
-# update and the crates.io publish.
+# GitHub release, then updates Homebrew, the AUR and crates.io. A manual run on an existing
+# tag retries only the package publications.
 name: Release
 
 on:
@@ -241,6 +240,71 @@ jobs:
           git -C tap add Formula/av1converter.rb
           git -C tap diff --cached --quiet || git -C tap commit -m "av1converter $VERSION"
           git -C tap push
+
+  aur:
+    needs: [check-version, release]
+    if: >-
+      always()
+      && needs.check-version.outputs.should_publish == 'true'
+      && (needs.release.result == 'success'
+        || (needs.release.result == 'skipped' && needs.check-version.outputs.should_release == 'false'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ needs.check-version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: refs/tags/${{ needs.check-version.outputs.tag }}
+          persist-credentials: false
+      - name: Render the released AUR recipe
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo '::error::Invalid release tag'; exit 1; }
+          version=$(awk -F'"' '/^version = / {print $2; exit}' Cargo.toml)
+          test "$TAG" = "v$version"
+          test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = false
+          sed "s/^pkgver=@VERSION@$/pkgver=$version/" packaging/aur/PKGBUILD.in > PKGBUILD
+      - name: Generate and verify .SRCINFO as an unprivileged Arch user
+        run: |
+          docker run --rm -i --network none --user nobody -e HOME=/tmp -w /tmp \
+            archlinux:base-devel@sha256:754e5935939a70ad97ee24578ecab61bd0d04575d9d6ad0a4063bda57c825d36 \
+            bash -ec 'cat > PKGBUILD; makepkg --printsrcinfo' < PKGBUILD > .SRCINFO
+          grep -Fx "pkgver=${TAG#v}" PKGBUILD
+          grep -Fx $'\tpkgver = '"${TAG#v}" .SRCINFO
+          grep -Fx $'\tpkgrel = 1' .SRCINFO
+          grep -Fx $'\tsource = av1converter::git+https://github.com/framicheli/av1converter.git#tag='"$TAG" .SRCINFO
+      - name: Publish new versions to the AUR
+        env:
+          AUR_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+        run: |
+          if [ -z "$AUR_KEY" ]; then
+            echo '::notice::AUR_SSH_PRIVATE_KEY is unset; skipping AUR publication.'
+            exit 0
+          fi
+          ssh_dir=$(mktemp -d)
+          trap 'rm -rf "$ssh_dir"' EXIT
+          (umask 077; printf '%s\n' "$AUR_KEY" > "$ssh_dir/key")
+          unset AUR_KEY
+          ssh-keyscan -T 10 -t ed25519 aur.archlinux.org > "$ssh_dir/known_hosts"
+          # Ed25519 fingerprint published at https://aur.archlinux.org/
+          test "$(ssh-keygen -lf "$ssh_dir/known_hosts" | awk '{print $2}')" = 'SHA256:RFzBCUItH9LZS0cKB5UE6ceAYhBD5C8GeOBip8Z11+4'
+          export GIT_SSH_COMMAND="ssh -i $ssh_dir/key -o IdentitiesOnly=yes -o UserKnownHostsFile=$ssh_dir/known_hosts -o StrictHostKeyChecking=yes"
+          git clone aur@aur.archlinux.org:av1converter.git aur
+          if git -C aur rev-parse --verify -q HEAD; then
+            current=$(awk '$1 == "epoch" && $3 != 0 {exit 1} $1 == "pkgver" {print $3}' aur/.SRCINFO)
+            [[ $current =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo '::error::Unrecognized AUR version'; exit 1; }
+            if ! dpkg --compare-versions "$current" lt "${TAG#v}"; then
+              echo "AUR already has $current; skipping $TAG."
+              exit 0
+            fi
+          fi
+          cp PKGBUILD .SRCINFO aur/
+          git -C aur add -- PKGBUILD .SRCINFO
+          git -C aur -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m "av1converter ${TAG#v}"
+          git -C aur push origin HEAD:refs/heads/master
 
   publish-crate:
     needs: [check-version, release]

@@ -1,5 +1,93 @@
 # Changelog
 
+## [4.0.0] - Unreleased
+
+### Added
+
+- **AV2 (Experimental)** writes SDR movies with selected audio and subtitles to MP4 using a [compatible FFmpeg build](docs/installation.md#av2-experimental). Playback support is limited. VMAF can score the result if that build includes `libvmaf`. The original is always kept.
+- Choose Japanese, Russian, Brazilian Portuguese or Arabic for the interface and daemon messages. Arabic needs a terminal that supports Arabic letter shaping and bidirectional text.
+- The daemon starts in the background on Windows too: `--start` detaches a console-free child that outlives the launching terminal, and `--stop` and `--restart` shut it down gracefully through a per-run stop event recorded in the PID file. A daemon started by an older release has no stop event and is reported as unstoppable instead of being force-killed.
+- The terminal UI reports, once per daemon run, where the saved queue was kept when the daemon could not read it.
+- Choose from eight themes under **Configuration → Appearance → Theme**. Preview with the arrow keys and save the choice to your own `appearance.toml` without changing daemon settings.
+- Choose Unicode, ASCII or Nerd Font icons and rounded or plain borders, and turn the activity spinner on or off, under **Configuration → Appearance**. These are saved with the theme for your user only.
+- A file that your FFmpeg cannot decode now stops at analysis with the reason and, where available, the install command, instead of failing when the encode starts. **Dependencies** lists the HEVC, H.264 and VC-1 decoders, and on Fedora its command replaces `ffmpeg-free` with the full build. AV1 files copied without re-encoding are unaffected.
+- Track configuration warns when a file has audio tracks but none is selected.
+- Encode SDR, HDR10 and HLG files to H.266 / VVC with the experimental VVenC encoder, if the daemon's FFmpeg includes it. Dolby Vision profiles 5, 8.1 and 8.4 are converted to HDR10 or HLG; other profiles are refused. It is much slower than AV1 and only sometimes smaller, is never selected automatically and never deletes the source. Set its quality and speed under `[vvc]` or in Settings. See [Experimental H.266 / VVC](docs/usage.md#experimental-h266--vvc).
+- Press `?` on any screen to list every key it accepts. Track configuration now shows its less common keys only there, so its footer stays short.
+- Press `/` in the file browser to search the open folder by name. `↑` and `↓` move between matches.
+- Press `x` or `Delete` in file review to take a file off the list before adding the rest.
+- Press `r` in the queue or results to retry a failed or cancelled file, or `R` to retry all of them. Files that have not changed keep their track choices.
+- Press `S` in the queue to skip the file being encoded without cancelling the others.
+- Results show the full path of each output. Press `y` to copy it.
+- Press `Enter` on a number in Settings to type it. The VMAF threshold takes decimals, such as `93.25`; the other numbers must be whole.
+- Settings describes the highlighted setting below the list.
+- `Tab` and `Shift+Tab` in Settings go to the next or previous section.
+- `Home` and `End` jump to the first or last row of file, disc, queue, result, Settings and Dependencies lists. `PgUp` and `PgDn` move 10 rows in the file browser and file review.
+
+### Changed
+
+- Home and Queue now show connection status and concurrent work. The queue keeps active jobs visible above the list while you inspect another file, with details alongside the list on wide terminals or below it on smaller screens.
+- File and disc selection, Track configuration, Settings, dialogs and Finish use the same layout as the dashboard. Warnings and long names stay readable on small terminals, and the footer lists only keys that work for the current row.
+- Finish puts failures and what happened to the source before file sizes, and shows the highlighted file's details beside the list on wide terminals.
+- The terminal UI defaults to Tokyo Night with rounded borders across screens and dialogs on truecolor and 256-color terminals. Basic terminals keep their own foreground and background colors.
+- Saving a newly selected encoder that FFmpeg does not include now shows a warning.
+- Quitting asks for confirmation only if you would lose unsaved settings, files in review or unconfirmed track choices. It waits for changes you have just confirmed to reach the daemon. If work is still running, a message after closing says that it continues.
+- `A` in Track configuration asks before applying your choices to the other waiting files, and says how many of them have different tracks.
+- Results with both converted and failed files are headed **Finished with errors** instead of **Errors**.
+- Going up in the file browser highlights the folder you left. If the daemon refuses a folder, the current one stays open.
+- The file browser no longer lists hidden files and folders. Press `.` to show or hide them.
+- Settings shows only the preset and quality values of the selected encoder. The values of the others are kept.
+- Settings lines up its values, marks unsaved changes with `*` and shows `‹ ›` around a value that `←` and `→` change.
+- Settings warns that turning on **Behind a reverse proxy** makes the Daemon and Disc settings read-only in the terminal too, and says how to undo it.
+- Settings says that **Run at Startup** applies immediately, without saving.
+- All terminal sessions share the daemon’s queue. Leaving track configuration keeps the job waiting, and closing a terminal leaves staged rips intact.
+- Building from source now requires Rust 1.100.
+- `av1converter --start`, `--status` and `--install-service` print the bare listening address; no printed URL carries the access token any more.
+
+### Fixed
+
+- VMAF no longer compares frames with their neighbours when the source and output store timestamps differently, such as an MP4 source converted to MKV, or when automatic CRF scores a sample of a 23.976 fps film. Good encodes scored too low, which caused false quality warnings, kept sources whose encodes should have passed and made automatic CRF choose larger files than needed.
+- Cycling **Quality Preset** in Settings no longer replaces your custom values. Returning to Custom restores them until you close the terminal UI.
+- Track choices you have not confirmed are kept when you switch files, return to the queue or the daemon refuses them. Before, the next update from the daemon discarded them.
+- In the file picker, `Enter` adds only the files marked with `Space`. It no longer adds the highlighted file as well.
+- Returning to the queue keeps the highlighted file instead of jumping to the first one. After Track configuration, the file you were on is highlighted.
+- Empty settings say what they mean, such as **Automatic** or **All tracks**, instead of showing a dash.
+- Settings can no longer be changed while the daemon is unreachable.
+- The file browser no longer offers `Enter Proceed` and `Space Toggle` on folders.
+- When you add several files and the daemon refuses one, the others are still added and the message names the refused file.
+- File review shows the total size only if it knows the size of every file.
+- Moving up in Settings and Dependencies moves the cursor before the list scrolls.
+- Finish no longer reports success for a job that is still running, and says that the source was kept when verification fails.
+- Settings always shows the Picture and Rate factors headings, whichever encoder is selected.
+- The Dolby Vision dialog no longer offers `Esc Use recommended` when `Esc` keeps an earlier choice.
+- Forced subtitles are marked once, in the interface language, in Track configuration.
+- Scrolling the details of a disc title or result stops at the last line.
+- The queue shows `Enter Continue` only when the Finish summary is available.
+- `Esc` on Home returns to an active disc rip even before the first title reaches the queue.
+- Queue `Enter` skips already confirmed jobs when another job needs track confirmation. Use `t` to edit the highlighted job.
+- Quitting from Dependencies or the settings folder browser now warns about unsaved settings, even during a conversion.
+- The Nix package and development shell now pick a compiler from the pinned `nixpkgs` that meets the minimum Rust version, and stop with an explanation when it has none.
+- `x` and `Delete` remove finished and cancelled jobs from the queue while another file is encoding.
+- Selecting a folder with no videos no longer leaves the file explorer waiting for results.
+- Concurrent launches now wait for one daemon to initialize. `--status` reports when it is still starting. A busy port, invalid configuration or unavailable `browse_root` no longer triggers queue recovery or staging cleanup.
+- On Windows, a script or pipe that reads the output of `--start` or `--restart` no longer waits until the daemon exits.
+- On Windows, `--stop` and `--restart` check that the stop event still belongs to the selected daemon before signalling it.
+- The error for an output file that appears during an encode uses the interface language on filesystems without hard links too.
+
+### Breaking changes
+
+- `Esc` in the queue goes back to Home and no longer cancels work. Use `D` to cancel the disc rip, `A` for the analysis and `E` for the encode.
+- Opening the TUI starts or joins a persistent daemon. Closing the last client no longer stops conversions. Use `av1converter --stop` to shut it down. Login autostart remains optional.
+- Removed `daemon.enabled`. If it was false and a queue or backup exists, run `av1converter --start` once to resume. Network listeners require an explicit start or login service.
+- Daemon startup now rejects invalid settings instead of silently substituting defaults. A configured `browse_root` must resolve to a directory at startup.
+- The embedded web UI is gone. The routes `GET /`, `/style.css`, `/app.js`, `/favicon.png`, `/api/status`, `/api/queue`, `GET /api/job/tracks`, `/api/settings/deps` and `/api/strings` now answer a JSON 404, and `GET /api/settings/access` answers only `{"local": bool}`. Scripts that drove the dashboard must use the TUI or the retained snapshot and action routes.
+
+## [3.3.0] - Unreleased
+
+### Added
+
+- A **Dependencies** view in the settings of both UIs (TUI: `d` on the Settings screen; web UI: top of the Settings tab). It lists every prerequisite — FFmpeg/FFprobe, the SVT-AV1 encoder, VMAF, Opus, libplacebo and MakeMKV — with its installed status and the install command for the current platform, copyable with `y` or a Copy button. It installs nothing itself; prerequisites outside `PATH` (a custom `makemkvcon_path`, for instance) can show as missing here while still working.
+
 ## [3.2.0] - Unreleased
 
 ### Added

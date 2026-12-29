@@ -13,9 +13,19 @@
       let
         pkgs = nixpkgs.legacyPackages.${system};
         cargoToml = builtins.fromTOML (builtins.readFile ./Cargo.toml);
+        minimum = cargoToml.package.rust-version;
+        series = pkgs.lib.versions.majorMinor minimum;
+        versioned = "rustPackages_${builtins.replaceStrings [ "." ] [ "_" ] series}";
+        rust =
+          if pkgs.lib.versionAtLeast pkgs.rustc.version minimum then
+            pkgs.rustPackages
+          else if pkgs ? ${versioned} && pkgs.lib.versionAtLeast pkgs.${versioned}.rustc.version minimum then
+            pkgs.${versioned}
+          else
+            throw "AV1Converter requires Rust ${minimum} or newer. Run `nix flake update nixpkgs` to refresh the compiler.";
       in
       {
-        packages.default = pkgs.rustPlatform.buildRustPackage {
+        packages.default = rust.rustPlatform.buildRustPackage {
           pname = cargoToml.package.name;
           version = cargoToml.package.version;
 
@@ -43,11 +53,11 @@
 
         devShells.default = pkgs.mkShell {
           buildInputs = [
-            pkgs.cargo
-            pkgs.rustc
+            rust.cargo
+            rust.rustc
             pkgs.rust-analyzer
-            pkgs.rustfmt
-            pkgs.clippy
+            rust.rustfmt
+            rust.clippy
             pkgs.ffmpeg-full
           ];
         };
